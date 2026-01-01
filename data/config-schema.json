@@ -1,0 +1,88 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OBS Projection Mapping Configuration",
+  "description": "Configuration schema for projection mapping display layouts",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "string",
+      "description": "Configuration format version",
+      "default": "1.0"
+    },
+    "logicalDisplays": {
+      "type": "array",
+      "description": "Array of logical display configurations",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Unique identifier for the logical display"
+          },
+          "name": {
+            "type": "string",
+            "description": "Human-readable name for the logical display"
+          },
+          "scene": {
+            "type": "string",
+            "description": "Name of the OBS scene to display on this logical display"
+          },
+          "logicalResolution": {
+            "type": "object",
+            "properties": {
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": ["width", "height"]
+          },
+          "physicalDisplays": {
+            "type": "array",
+            "description": "Array of physical displays that make up this logical display",
+            "items": {
+              "type": "object",
+              "properties": {
+                "displayId": {
+                  "type": "integer",
+                  "description": "ID of the physical display (from DisplayManager)"
+                },
+                "cropRegion": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "y": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  },
+                  "required": ["x", "y", "width", "height"]
+                }
+              },
+              "required": ["displayId", "cropRegion"]
+            },
+            "minItems": 1
+          }
+        },
+        "required": ["id", "name", "scene", "logicalResolution", "physicalDisplays"]
+      }
+    }
+  },
+  "required": ["version", "logicalDisplays"]
+}
+
