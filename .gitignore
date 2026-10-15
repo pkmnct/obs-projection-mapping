@@ -43,6 +43,6 @@ obs-projection-mapping.dll
 obs-projection-mapping.so
 obs-projection-mapping.dylib
 
-# Configuration files (user-specific)
-!data/config-schema.json
+# Prebuilt OBS SDK and dependencies
+.deps/
 
