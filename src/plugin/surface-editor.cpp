@@ -69,6 +69,13 @@ SurfaceEditor::SurfaceEditor(MappingController *controller, QWidget *parent)
 	connect(refreshTimer_, &QTimer::timeout, this, qOverload<>(&QWidget::update));
 	connect(controller_, &MappingController::layoutChanged, this, qOverload<>(&QWidget::update));
 	connect(controller_, &MappingController::sliceEdited, this, qOverload<>(&QWidget::update));
+	// A layout replaced mid-drag (e.g. a scene collection switch) ends the
+	// drag; otherwise later mouse moves would each become an undo step.
+	connect(controller_, &MappingController::layoutChanged, this, [this] {
+		if (drag_ != Drag::None) {
+			finishDrag();
+		}
+	});
 	connect(controller_, &MappingController::monitorsChanged, this, qOverload<>(&QWidget::update));
 	connect(controller_, &MappingController::shuttingDown, this, [this] {
 		refreshTimer_->stop();
@@ -458,11 +465,14 @@ void SurfaceEditor::focusOutEvent(QFocusEvent *event)
 
 void SurfaceEditor::finishDrag()
 {
-	if (drag_ != Drag::None) {
-		controller_->endSliceEdit();
-	}
+	// Clear local state first: endSliceEdit emits layoutChanged, which
+	// calls back into finishDrag.
+	const bool dragging = drag_ != Drag::None;
 	drag_ = Drag::None;
 	dragCorner_ = -1;
+	if (dragging) {
+		controller_->endSliceEdit();
+	}
 }
 
 void SurfaceEditor::keyPressEvent(QKeyEvent *event)

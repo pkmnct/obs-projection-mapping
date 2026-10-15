@@ -308,8 +308,7 @@ void MappingController::previewSliceInput(const std::string &outputId, int slice
 		pushUndo(); // snapshot taken before this first change
 		sliceEditChanged_ = true;
 	}
-	o = layout_.find(outputId); // pushUndo copied the layout; re-find
-	o->slices[slice].input = input;
+	current = input;
 	updateRenders();
 	emit sliceEdited();
 	if (!inSliceEdit_) {
