@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(PM_BUILD_PLUGIN "Build the OBS plugin (requires the libobs SDK and Qt6)" ON)
 option(PM_WARNINGS_AS_ERRORS "Treat compiler warnings as errors (used in CI)" OFF)
+option(PM_PACKAGE_LAYOUT "Install as a self-contained plugin folder (bin/64bit, data) instead of the OBS rundir layout" OFF)
 
 include(CTest)
 
@@ -50,6 +51,15 @@ if(OBS_SOURCE_DIR)
   list(APPEND CMAKE_PREFIX_PATH "${OBS_SOURCE_DIR}/build_x64/sdk" ${_obs_deps})
 endif()
 
+# Or the SDK from scripts/setup-obs-sdk.ps1, which records where it put the
+# SDK and its prebuilt dependencies.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/prefix-path.txt")
+  file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/prefix-path.txt" _pm_sdk_prefix)
+  list(APPEND CMAKE_PREFIX_PATH ${_pm_sdk_prefix})
+  list(FILTER _pm_sdk_prefix INCLUDE REGEX "/obs-deps-[^/]*$")
+  list(APPEND _obs_deps ${_pm_sdk_prefix})
+endif()
+
 find_package(libobs REQUIRED)
 find_package(obs-frontend-api REQUIRED)
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
@@ -79,7 +89,10 @@ target_sources(
     src/plugin/surface-editor.hpp
 )
 set_target_properties(obs-projection-mapping PROPERTIES AUTOMOC ON PREFIX "")
-target_compile_definitions(obs-projection-mapping PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_definitions(
+  obs-projection-mapping
+  PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN PM_VERSION="${PROJECT_VERSION}"
+)
 
 # Layout serialization only needs libobs's obs_data, so it is a separate
 # library that tests can link without the frontend or Qt.
@@ -107,9 +120,16 @@ if(BUILD_TESTING)
   set_tests_properties(layout-store-tests PROPERTIES ENVIRONMENT_MODIFICATION "${_test_path}")
 endif()
 
-# Installs with the same layout as an OBS install or build rundir, so
-#   cmake --install <build> --prefix <obs rundir>
-# drops the plugin straight into a development OBS.
-install(TARGETS obs-projection-mapping LIBRARY DESTINATION obs-plugins/64bit RUNTIME DESTINATION obs-plugins/64bit)
-install(FILES $<TARGET_PDB_FILE:obs-projection-mapping> DESTINATION obs-plugins/64bit OPTIONAL)
-install(DIRECTORY data/ DESTINATION data/obs-plugins/obs-projection-mapping)
+if(PM_PACKAGE_LAYOUT)
+  # Release layout: the install prefix is the plugin folder OBS loads from
+  # %ProgramData%/obs-studio/plugins/obs-projection-mapping.
+  install(TARGETS obs-projection-mapping LIBRARY DESTINATION bin/64bit RUNTIME DESTINATION bin/64bit)
+  install(DIRECTORY data/ DESTINATION data)
+else()
+  # Installs with the same layout as an OBS install or build rundir, so
+  #   cmake --install <build> --prefix <obs rundir>
+  # drops the plugin straight into a development OBS.
+  install(TARGETS obs-projection-mapping LIBRARY DESTINATION obs-plugins/64bit RUNTIME DESTINATION obs-plugins/64bit)
+  install(FILES $<TARGET_PDB_FILE:obs-projection-mapping> DESTINATION obs-plugins/64bit OPTIONAL)
+  install(DIRECTORY data/ DESTINATION data/obs-plugins/obs-projection-mapping)
+endif()

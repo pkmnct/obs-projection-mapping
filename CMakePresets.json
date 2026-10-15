@@ -4,8 +4,8 @@
   "configurePresets": [
     {
       "name": "windows-x64",
-      "displayName": "Windows x64 (OBS source build)",
-      "description": "Builds against an OBS source checkout given by the OBS_SOURCE_DIR environment variable; it must be built and have its SDK installed to build_x64/sdk (see README).",
+      "displayName": "Windows x64",
+      "description": "Builds against the OBS SDK from scripts/setup-obs-sdk.ps1, or an OBS source checkout given by the OBS_SOURCE_DIR environment variable (see CONTRIBUTING.md).",
       "architecture": "x64",
       "binaryDir": "${sourceDir}/build_x64"
     },
