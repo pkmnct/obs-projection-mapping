@@ -126,8 +126,8 @@ bool isConvex(const Quad &q)
 {
 	// Cross products scale with the square of the quad size, so compare
 	// against a tolerance relative to it.
-	auto b = quadBounds(q);
-	const double size = std::max(b[2], b[3]);
+	auto bounds = quadBounds(q);
+	const double size = std::max(bounds[2], bounds[3]);
 	if (size <= 0) {
 		return false;
 	}

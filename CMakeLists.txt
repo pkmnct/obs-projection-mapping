@@ -6,11 +6,22 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(PM_BUILD_PLUGIN "Build the OBS plugin (requires the libobs SDK and Qt6)" ON)
+option(PM_WARNINGS_AS_ERRORS "Treat compiler warnings as errors (used in CI)" OFF)
 
 include(CTest)
 
 if(MSVC)
-  add_compile_options(/W3 /permissive- /utf-8)
+  # Third-party headers (<obs.h>, Qt, Windows SDK) are external and not
+  # held to our warning level.
+  add_compile_options(/W4 /permissive- /utf-8 /external:anglebrackets /external:W0)
+  if(PM_WARNINGS_AS_ERRORS)
+    add_compile_options(/WX)
+  endif()
+else()
+  add_compile_options(-Wall -Wextra -Wpedantic)
+  if(PM_WARNINGS_AS_ERRORS)
+    add_compile_options(-Werror)
+  endif()
 endif()
 
 # Mapping core: geometry and data model with no OBS or Qt dependency.
@@ -31,6 +42,14 @@ if(NOT WIN32)
   message(FATAL_ERROR "The plugin currently targets Windows only (set PM_BUILD_PLUGIN=OFF to build the core)")
 endif()
 
+# Building against an OBS source checkout: find its installed SDK and the
+# prebuilt dependencies (including Qt) it downloaded, whatever their date.
+set(OBS_SOURCE_DIR "$ENV{OBS_SOURCE_DIR}" CACHE PATH "OBS source checkout (built, SDK installed to build_x64/sdk)")
+if(OBS_SOURCE_DIR)
+  file(GLOB _obs_deps LIST_DIRECTORIES true "${OBS_SOURCE_DIR}/.deps/obs-deps-*-x64")
+  list(APPEND CMAKE_PREFIX_PATH "${OBS_SOURCE_DIR}/build_x64/sdk" ${_obs_deps})
+endif()
+
 find_package(libobs REQUIRED)
 find_package(obs-frontend-api REQUIRED)
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
@@ -46,8 +65,6 @@ target_sources(
     src/plugin/control-dock.hpp
     src/plugin/identify-overlay.cpp
     src/plugin/identify-overlay.hpp
-    src/plugin/layout-store.cpp
-    src/plugin/layout-store.hpp
     src/plugin/mapping-controller.cpp
     src/plugin/mapping-controller.hpp
     src/plugin/mapping-editor.cpp
@@ -63,10 +80,32 @@ target_sources(
 )
 set_target_properties(obs-projection-mapping PROPERTIES AUTOMOC ON PREFIX "")
 target_compile_definitions(obs-projection-mapping PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+
+# Layout serialization only needs libobs's obs_data, so it is a separate
+# library that tests can link without the frontend or Qt.
+add_library(projection-store STATIC src/plugin/layout-store.cpp src/plugin/layout-store.hpp)
+target_link_libraries(projection-store PUBLIC projection-core OBS::libobs)
+
 target_link_libraries(
   obs-projection-mapping
-  PRIVATE projection-core OBS::libobs OBS::obs-frontend-api Qt6::Widgets
+  PRIVATE projection-core projection-store OBS::libobs OBS::obs-frontend-api Qt6::Widgets
 )
+
+if(BUILD_TESTING)
+  add_executable(layout-store-tests tests/layout-store-tests.cpp)
+  target_link_libraries(layout-store-tests PRIVATE projection-store)
+  add_test(NAME layout-store-tests COMMAND layout-store-tests)
+  # obs.dll is in the SDK; its own dependencies (FFmpeg, zlib, ...) are in
+  # the OBS prebuilt dependencies. Without them Windows shows a loader
+  # dialog and the test hangs.
+  set(_test_path "PATH=path_list_prepend:$<TARGET_FILE_DIR:OBS::libobs>")
+  foreach(_dep IN LISTS _obs_deps)
+    if(EXISTS "${_dep}/bin")
+      list(APPEND _test_path "PATH=path_list_prepend:${_dep}/bin")
+    endif()
+  endforeach()
+  set_tests_properties(layout-store-tests PROPERTIES ENVIRONMENT_MODIFICATION "${_test_path}")
+endif()
 
 # Installs with the same layout as an OBS install or build rundir, so
 #   cmake --install <build> --prefix <obs rundir>
