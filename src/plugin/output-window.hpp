@@ -30,6 +30,7 @@ public:
 	QPaintEngine *paintEngine() const override { return nullptr; }
 
 protected:
+	bool eventFilter(QObject *watched, QEvent *event) override;
 	void paintEvent(QPaintEvent *event) override;
 	void resizeEvent(QResizeEvent *event) override;
 	void closeEvent(QCloseEvent *event) override;
@@ -37,6 +38,7 @@ protected:
 private:
 	static void drawCallback(void *param, uint32_t cx, uint32_t cy);
 	void createDisplay();
+	void destroyDisplay();
 	void placeOnScreen();
 	QSize pixelSize() const;
 

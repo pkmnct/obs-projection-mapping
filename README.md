@@ -31,7 +31,6 @@ and resizes slices; corner-pin editing is not built yet.
 - `src/plugin/` - OBS module: dock, output windows, renderer, persistence
 - `data/effects/projection.effect` - slice mapping shader
 - `tests/` - core tests
-- `legacy/` - the original projector-cropping prototype, kept for reference
 
 ## Building
 
@@ -84,6 +83,27 @@ The core library builds without OBS: `cmake --preset core-only`.
 Precise values, extra slices (for video-wall splitters) and a fullscreen
 **preview** output are in the details panel beside the arrangement view. The control dock
 keeps **Outputs live**, **Test pattern** and **Identify** at hand during a show.
+
+### Safety
+
+Output windows are borderless, always on top and hide the cursor. To get
+out of them at any time, press **Ctrl+Shift+F12** (the "Projection
+Mapping: Turn outputs off" hotkey; rebind it, or bind "Toggle outputs
+live" and "Toggle test pattern", in **Settings > Hotkeys**). Projection
+outputs never default to the monitor OBS is on, choosing it asks for
+confirmation, and outputs are not turned back on at startup while one would
+cover OBS.
+
+### Frame rate
+
+OBS draws the outputs once per canvas frame. Set **Settings > Video >
+Common FPS Values** to match the displays' refresh rate (usually 60);
+at 30 FPS motion judders on 60 Hz displays and projectors.
+
+### HDR
+
+Outputs are drawn as SDR. With an HDR canvas color space (Rec. 2100 PQ or
+HLG) highlights clip; the plugin logs a warning when going live.
 
 ## License
 

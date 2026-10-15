@@ -2,8 +2,6 @@
 #include "plugin/canvas-snapshot.hpp"
 #include "plugin/mapping-controller.hpp"
 
-#include <obs.h>
-
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -70,6 +68,7 @@ SurfaceEditor::SurfaceEditor(MappingController *controller, QWidget *parent)
 	refreshTimer_->setInterval(100);
 	connect(refreshTimer_, &QTimer::timeout, this, qOverload<>(&QWidget::update));
 	connect(controller_, &MappingController::layoutChanged, this, qOverload<>(&QWidget::update));
+	connect(controller_, &MappingController::sliceEdited, this, qOverload<>(&QWidget::update));
 	connect(controller_, &MappingController::monitorsChanged, this, qOverload<>(&QWidget::update));
 	connect(controller_, &MappingController::shuttingDown, this, [this] {
 		refreshTimer_->stop();
@@ -145,11 +144,7 @@ std::vector<SurfaceEditor::Item> SurfaceEditor::items() const
 
 QSize SurfaceEditor::canvasPixels() const
 {
-	struct obs_video_info ovi;
-	if (obs_get_video_info(&ovi) && ovi.base_width && ovi.base_height) {
-		return QSize((int)ovi.base_width, (int)ovi.base_height);
-	}
-	return QSize(1920, 1080);
+	return controller_->canvasSize();
 }
 
 QRectF SurfaceEditor::canvasRect() const
@@ -308,13 +303,10 @@ Quad SurfaceEditor::resized(QPointF mouse, bool snap, bool keepAspect) const
 
 void SurfaceEditor::applyInput(const Quad &input)
 {
-	const Output *o = controller_->layout().find(selectedOutput_);
-	if (!o || selectedSlice_ < 0 || selectedSlice_ >= (int)o->slices.size()) {
-		return;
-	}
-	Output copy = *o;
-	copy.slices[selectedSlice_].input = input;
-	controller_->updateOutput(copy);
+	// Live preview on the outputs; the controller records undo when the
+	// edit begins and commits (save, list refresh) when it ends.
+	controller_->previewSliceInput(selectedOutput_, selectedSlice_, input);
+	update();
 }
 
 void SurfaceEditor::paintEvent(QPaintEvent *)
@@ -417,6 +409,7 @@ void SurfaceEditor::mousePressEvent(QMouseEvent *event)
 	if (const Slice *s = selectedSlice()) {
 		dragStart_ = pos;
 		dragStartQuad_ = s->input;
+		controller_->beginSliceEdit();
 	} else {
 		drag_ = Drag::None;
 	}
@@ -451,6 +444,9 @@ void SurfaceEditor::mouseMoveEvent(QMouseEvent *event)
 
 void SurfaceEditor::mouseReleaseEvent(QMouseEvent *)
 {
+	if (drag_ != Drag::None) {
+		controller_->endSliceEdit();
+	}
 	drag_ = Drag::None;
 	dragCorner_ = -1;
 }
@@ -482,7 +478,9 @@ void SurfaceEditor::keyPressEvent(QKeyEvent *event)
 		QWidget::keyPressEvent(event);
 		return;
 	}
+	controller_->beginSliceEdit();
 	applyInput(offsetQuad(s->input, dx / canvas.width(), dy / canvas.height()));
+	controller_->endSliceEdit();
 }
 
 } // namespace pm

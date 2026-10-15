@@ -94,10 +94,20 @@ Layout layoutFromData(obs_data_t *data)
 		return layout;
 	}
 
+	const long long version = obs_data_get_int(data, "version");
+	if (version > kFormatVersion) {
+		blog(LOG_WARNING,
+		     "[projection-mapping] layout was saved by a newer version (format %lld, this build reads %d); "
+		     "unknown settings will be dropped on save",
+		     version, kFormatVersion);
+	}
+
 	obs_data_array_t *outputs = obs_data_get_array(data, "outputs");
 	size_t outputCount = obs_data_array_count(outputs);
 	for (size_t i = 0; i < outputCount; ++i) {
 		obs_data_t *od = obs_data_array_item(outputs, i);
+		// Older or hand-edited files may omit keys; missing must not mean off.
+		obs_data_set_default_bool(od, "enabled", true);
 		Output o;
 		o.id = obs_data_get_string(od, "id");
 		o.name = obs_data_get_string(od, "name");
@@ -110,6 +120,7 @@ Layout layoutFromData(obs_data_t *data)
 		size_t sliceCount = obs_data_array_count(slices);
 		for (size_t j = 0; j < sliceCount; ++j) {
 			obs_data_t *sd = obs_data_array_item(slices, j);
+			obs_data_set_default_bool(sd, "enabled", true);
 			Slice s;
 			s.name = obs_data_get_string(sd, "name");
 			s.enabled = obs_data_get_bool(sd, "enabled");
@@ -124,8 +135,9 @@ Layout layoutFromData(obs_data_t *data)
 		}
 		obs_data_array_release(slices);
 
-		if (o.id.empty()) {
-			o.id = layout.uniqueId("output");
+		// Output windows are keyed by id, so ids must be unique.
+		if (o.id.empty() || layout.find(o.id)) {
+			o.id = layout.uniqueId(o.kind == OutputKind::Preview ? "preview" : "output");
 		}
 		layout.outputs.push_back(std::move(o));
 		obs_data_release(od);

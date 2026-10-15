@@ -17,6 +17,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
@@ -48,12 +49,27 @@ void setRect(std::array<QSpinBox *, 4> &spins, const Quad &normalized, QSize siz
 	}
 }
 
-Quad readRect(const std::array<QSpinBox *, 4> &spins, QSize size)
+// True when the spin boxes still show the quad's bounds (nothing typed).
+bool spinsMatch(const std::array<QSpinBox *, 4> &spins, const Quad &normalized, QSize size)
+{
+	auto b = quadBounds(normalized);
+	const double scale[4] = {(double)size.width(), (double)size.height(), (double)size.width(),
+				 (double)size.height()};
+	for (int i = 0; i < 4; ++i) {
+		if (spins[i]->value() != (int)std::lround(b[i] * scale[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Moves/scales the quad to the bounds in the spin boxes, keeping its shape.
+Quad applySpins(const std::array<QSpinBox *, 4> &spins, const Quad &normalized, QSize size)
 {
 	double w = std::max(1, size.width());
 	double h = std::max(1, size.height());
-	return rectQuad(spins[0]->value() / w, spins[1]->value() / h, std::max(1, spins[2]->value()) / w,
-			std::max(1, spins[3]->value()) / h);
+	return remapToBounds(normalized, spins[0]->value() / w, spins[1]->value() / h,
+			     std::max(1, spins[2]->value()) / w, std::max(1, spins[3]->value()) / h);
 }
 
 QWidget *rectRow(std::array<QSpinBox *, 4> &spins)
@@ -76,7 +92,14 @@ MappingEditor::MappingEditor(MappingController *controller, QWidget *parent) : Q
 {
 	buildUi();
 
+	{
+		QSignalBlocker b1(liveCheck_), b2(testPatternCheck_);
+		liveCheck_->setChecked(controller_->live());
+		testPatternCheck_->setChecked(controller_->testPattern());
+	}
+
 	connect(controller_, &MappingController::layoutChanged, this, &MappingEditor::refreshAll);
+	connect(controller_, &MappingController::sliceEdited, this, &MappingEditor::refreshSliceEditor);
 	connect(controller_, &MappingController::monitorsChanged, this, &MappingEditor::refreshAll);
 	connect(controller_, &MappingController::liveChanged, this, [this](bool live) {
 		QSignalBlocker block(liveCheck_);
@@ -102,10 +125,31 @@ void MappingEditor::buildUi()
 	testPatternCheck_->setToolTip("Draw an alignment grid in every slice instead of content");
 	auto *identify = new QPushButton("Identify");
 	identify->setToolTip("Show each display's output name on that display");
+	auto *undo = new QPushButton("Undo");
+	auto *redo = new QPushButton("Redo");
+	undo->setToolTip("Undo the last layout change (Ctrl+Z)");
+	redo->setToolTip("Redo (Ctrl+Y)");
 	toggles->addWidget(liveCheck_);
 	toggles->addWidget(testPatternCheck_);
 	toggles->addStretch();
+	toggles->addWidget(undo);
+	toggles->addWidget(redo);
 	toggles->addWidget(identify);
+
+	connect(undo, &QPushButton::clicked, controller_, &MappingController::undo);
+	connect(redo, &QPushButton::clicked, controller_, &MappingController::redo);
+	auto *undoShortcut = new QShortcut(QKeySequence::Undo, this);
+	auto *redoShortcut = new QShortcut(QKeySequence::Redo, this);
+	undoShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+	redoShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+	connect(undoShortcut, &QShortcut::activated, controller_, &MappingController::undo);
+	connect(redoShortcut, &QShortcut::activated, controller_, &MappingController::redo);
+	auto updateUndo = [this, undo, redo] {
+		undo->setEnabled(controller_->canUndo());
+		redo->setEnabled(controller_->canRedo());
+	};
+	connect(controller_, &MappingController::undoStateChanged, this, updateUndo);
+	updateUndo();
 	outer->addLayout(toggles);
 	connect(liveCheck_, &QCheckBox::toggled, controller_, &MappingController::setLive);
 	connect(testPatternCheck_, &QCheckBox::toggled, controller_, &MappingController::setTestPattern);
@@ -160,15 +204,29 @@ void MappingEditor::buildUi()
 	showCanvas(controller_->canvasSize());
 	connect(controller_, &MappingController::canvasChanged, this, showCanvas);
 
-	const QString canvasWarning =
-		"Changing the canvas size does not move or resize sources in your scenes; "
-		"you may need to reposition them afterwards.\n\nContinue?";
-	connect(applyCanvas, &QPushButton::clicked, this, [this, canvasWidth, canvasHeight, canvasWarning, showCanvas] {
+	// Spells out exactly what changes, including the streaming/recording
+	// (output) resolution, which follows the canvas proportionally.
+	auto confirmCanvas = [this](const QString &title, QSize base) {
+		const QSize current = controller_->canvasSize();
+		const QSize output = controller_->plannedOutputSize(base);
+		QString text = QString("Canvas (base) resolution: %1x%2 to %3x%4.\n"
+				       "Output (scaled) resolution for streaming and recording: %5x%6.\n\n"
+				       "Sources in your scenes are not moved or resized; you may need to "
+				       "reposition them afterwards.\n\nContinue?")
+				       .arg(current.width())
+				       .arg(current.height())
+				       .arg(base.width())
+				       .arg(base.height())
+				       .arg(output.width())
+				       .arg(output.height());
+		return QMessageBox::question(this, title, text) == QMessageBox::Yes;
+	};
+	connect(applyCanvas, &QPushButton::clicked, this, [this, canvasWidth, canvasHeight, confirmCanvas, showCanvas] {
 		QSize size(canvasWidth->value(), canvasHeight->value());
 		if (size == controller_->canvasSize()) {
 			return;
 		}
-		if (QMessageBox::question(this, "Canvas size", canvasWarning) != QMessageBox::Yes) {
+		if (!confirmCanvas("Canvas size", size)) {
 			showCanvas(controller_->canvasSize());
 			return;
 		}
@@ -178,8 +236,11 @@ void MappingEditor::buildUi()
 			showCanvas(controller_->canvasSize());
 		}
 	});
-	connect(fitCanvas, &QPushButton::clicked, this, [this, canvasWarning] {
-		if (QMessageBox::question(this, "Fit canvas to boxes", canvasWarning) != QMessageBox::Yes) {
+	connect(fitCanvas, &QPushButton::clicked, this, [this] {
+		const QString text = "Resize the canvas to wrap the boxes at native resolution?\n\n"
+				     "The output (scaled) resolution for streaming and recording changes in "
+				     "proportion. Sources in your scenes are not moved or resized.";
+		if (QMessageBox::question(this, "Fit canvas to boxes", text) != QMessageBox::Yes) {
 			return;
 		}
 		QString error;
@@ -315,7 +376,7 @@ void MappingEditor::buildUi()
 		refreshSliceEditor();
 	});
 	connect(addSlice, &QPushButton::clicked, this, [this] {
-		Output *o = selectedOutput();
+		const Output *o = selectedOutput();
 		if (!o) {
 			return;
 		}
@@ -327,7 +388,7 @@ void MappingEditor::buildUi()
 		controller_->updateOutput(copy);
 	});
 	connect(removeSliceButton_, &QPushButton::clicked, this, [this] {
-		Output *o = selectedOutput();
+		const Output *o = selectedOutput();
 		if (!o || selectedSlice_ >= (int)o->slices.size()) {
 			return;
 		}
@@ -345,26 +406,17 @@ void MappingEditor::buildUi()
 	}
 }
 
-Output *MappingEditor::selectedOutput()
+const Output *MappingEditor::selectedOutput() const
 {
-	return const_cast<Layout &>(controller_->layout()).find(selectedOutputId_);
+	return controller_->layout().find(selectedOutputId_);
 }
 
-Slice *MappingEditor::selectedSlice(Output &output)
+const Slice *MappingEditor::selectedSlice(const Output &output) const
 {
 	if (selectedSlice_ < 0 || selectedSlice_ >= (int)output.slices.size()) {
 		return nullptr;
 	}
 	return &output.slices[selectedSlice_];
-}
-
-QSize MappingEditor::canvasSize() const
-{
-	struct obs_video_info ovi;
-	if (obs_get_video_info(&ovi)) {
-		return QSize((int)ovi.base_width, (int)ovi.base_height);
-	}
-	return QSize(1920, 1080);
 }
 
 QSize MappingEditor::outputPixelSize(const Output &output) const
@@ -418,7 +470,7 @@ void MappingEditor::refreshOutputList()
 
 void MappingEditor::refreshOutputEditor()
 {
-	Output *o = selectedOutput();
+	const Output *o = selectedOutput();
 	outputGroup_->setEnabled(o != nullptr);
 	sliceGroup_->setVisible(o && o->kind == OutputKind::Projection);
 	if (!o) {
@@ -462,8 +514,8 @@ void MappingEditor::refreshOutputEditor()
 
 void MappingEditor::refreshSliceEditor()
 {
-	Output *o = selectedOutput();
-	Slice *s = o ? selectedSlice(*o) : nullptr;
+	const Output *o = selectedOutput();
+	const Slice *s = o ? selectedSlice(*o) : nullptr;
 	editor_->setSelection(selectedOutputId_, s ? selectedSlice_ : -1);
 	removeSliceButton_->setEnabled(s != nullptr);
 	sliceEnabledCheck_->setEnabled(s != nullptr);
@@ -477,7 +529,7 @@ void MappingEditor::refreshSliceEditor()
 		return;
 	}
 
-	QSize canvas = canvasSize();
+	QSize canvas = controller_->canvasSize();
 	QSize out = outputPixelSize(*o);
 	inputLabel_->setText(QString("Source region on canvas (%1x%2 px)").arg(canvas.width()).arg(canvas.height()));
 	outputLabel_->setText(QString("Placement on output (%1x%2 px)").arg(out.width()).arg(out.height()));
@@ -490,7 +542,7 @@ void MappingEditor::refreshSliceEditor()
 
 void MappingEditor::commitOutputFields()
 {
-	Output *o = selectedOutput();
+	const Output *o = selectedOutput();
 	if (!o) {
 		return;
 	}
@@ -506,21 +558,46 @@ void MappingEditor::commitOutputFields()
 				copy.monitor = m.ref();
 			}
 		}
+		if (copy.kind == OutputKind::Projection && controller_->isConsoleMonitor(copy.monitor)) {
+			const auto answer = QMessageBox::warning(
+				this, "Monitor OBS is on",
+				"This is the monitor OBS is on. A live projection output covers it completely "
+				"(no border, always on top, no cursor).\n\n"
+				"To get back, press Ctrl+Shift+F12 (the \"Turn outputs off\" hotkey). Outputs are "
+				"not turned back on automatically at startup while this is set.\n\n"
+				"Use this monitor anyway?",
+				QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+			if (answer != QMessageBox::Yes) {
+				refreshOutputEditor(); // put the combo back
+				return;
+			}
+		}
+	}
+	if (copy.name == o->name && copy.enabled == o->enabled && copy.monitor.devicePath == o->monitor.devicePath) {
+		return; // nothing changed (e.g. focus left the name field)
 	}
 	controller_->updateOutput(copy);
 }
 
 void MappingEditor::commitSliceFields()
 {
-	Output *o = selectedOutput();
+	const Output *o = selectedOutput();
 	if (!o || !selectedSlice(*o)) {
 		return;
 	}
 	Output copy = *o;
-	Slice &s = *selectedSlice(copy);
+	Slice &s = copy.slices[selectedSlice_];
 	s.enabled = sliceEnabledCheck_->isChecked();
-	s.input = readRect(inputSpins_, canvasSize());
-	s.output = readRect(outputSpins_, outputPixelSize(copy));
+	// Only rewrite a quad whose numbers were edited, and keep its shape so
+	// toggling "enabled" or nudging X never flattens a warp.
+	const QSize canvas = controller_->canvasSize();
+	const QSize out = outputPixelSize(copy);
+	if (!spinsMatch(inputSpins_, s.input, canvas)) {
+		s.input = applySpins(inputSpins_, s.input, canvas);
+	}
+	if (!spinsMatch(outputSpins_, s.output, out)) {
+		s.output = applySpins(outputSpins_, s.output, out);
+	}
 	controller_->updateOutput(copy);
 }
 

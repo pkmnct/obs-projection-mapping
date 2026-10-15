@@ -2,6 +2,7 @@
 #include "plugin/renderer.hpp"
 
 #include <QCloseEvent>
+#include <QPlatformSurfaceEvent>
 #include <QScreen>
 #include <QWindow>
 #include <QtGui/qscreen_platform.h>
@@ -39,6 +40,25 @@ OutputWindow::OutputWindow(QScreen *screen, OutputKind kind)
 	setGeometry(screen->geometry());
 	show();
 	placeOnScreen();
+
+	// Qt can recreate the native window (e.g. on some screen changes); the
+	// display must follow the surface, as in OBS's own OBSQTDisplay.
+	windowHandle()->installEventFilter(this);
+}
+
+bool OutputWindow::eventFilter(QObject *watched, QEvent *event)
+{
+	if (watched == windowHandle() && event->type() == QEvent::PlatformSurface) {
+		switch (static_cast<QPlatformSurfaceEvent *>(event)->surfaceEventType()) {
+		case QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed:
+			destroyDisplay();
+			break;
+		case QPlatformSurfaceEvent::SurfaceCreated:
+			createDisplay();
+			break;
+		}
+	}
+	return QWidget::eventFilter(watched, event);
 }
 
 void OutputWindow::placeOnScreen()
@@ -66,6 +86,11 @@ void OutputWindow::placeOnScreen()
 }
 
 OutputWindow::~OutputWindow()
+{
+	destroyDisplay();
+}
+
+void OutputWindow::destroyDisplay()
 {
 	if (display_) {
 		obs_display_remove_draw_callback(display_, drawCallback, this);

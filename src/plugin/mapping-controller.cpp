@@ -12,8 +12,22 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <cmath>
 
 namespace pm {
+
+namespace {
+
+constexpr size_t kUndoLimit = 100;
+
+Slice defaultSlice()
+{
+	Slice s;
+	s.name = "Slice 1";
+	return s;
+}
+
+} // namespace
 
 MappingController::MappingController(QObject *parent) : QObject(parent), saveTimer_(new QTimer(this))
 {
@@ -23,11 +37,15 @@ MappingController::MappingController(QObject *parent) : QObject(parent), saveTim
 	saveTimer_->setInterval(1000);
 	connect(saveTimer_, &QTimer::timeout, this, [] { obs_frontend_save(); });
 
-	connect(qApp, &QGuiApplication::screenAdded, this, [this](QScreen *) {
+	connect(qApp, &QGuiApplication::screenAdded, this, [this](QScreen *screen) {
+		watchScreen(screen);
 		refreshMonitors();
 		sync();
 	});
 	connect(qApp, &QGuiApplication::screenRemoved, this, &MappingController::onScreenRemoved);
+	for (QScreen *screen : QGuiApplication::screens()) {
+		watchScreen(screen);
+	}
 
 	refreshMonitors();
 }
@@ -40,13 +58,53 @@ MappingController::~MappingController()
 void MappingController::setLayout(Layout layout)
 {
 	layout_ = std::move(layout);
+	undo_.clear();
+	redo_.clear();
 	sync();
 	emit layoutChanged();
+	emit undoStateChanged();
+}
+
+// --- Undoable edits ----------------------------------------------------------
+
+void MappingController::pushUndo()
+{
+	undo_.push_back(layout_);
+	if (undo_.size() > kUndoLimit) {
+		undo_.erase(undo_.begin());
+	}
+	redo_.clear();
+	emit undoStateChanged();
+}
+
+void MappingController::undo()
+{
+	if (undo_.empty()) {
+		return;
+	}
+	redo_.push_back(std::move(layout_));
+	layout_ = std::move(undo_.back());
+	undo_.pop_back();
+	edited();
+	emit undoStateChanged();
+}
+
+void MappingController::redo()
+{
+	if (redo_.empty()) {
+		return;
+	}
+	undo_.push_back(std::move(layout_));
+	layout_ = std::move(redo_.back());
+	redo_.pop_back();
+	edited();
+	emit undoStateChanged();
 }
 
 void MappingController::updateOutput(const Output &output)
 {
 	if (Output *existing = layout_.find(output.id)) {
+		pushUndo();
 		*existing = output;
 		edited();
 	}
@@ -54,6 +112,8 @@ void MappingController::updateOutput(const Output &output)
 
 std::string MappingController::addOutput(OutputKind kind)
 {
+	pushUndo();
+
 	Output o;
 	o.kind = kind;
 	o.id = layout_.uniqueId(kind == OutputKind::Preview ? "preview" : "output");
@@ -61,27 +121,17 @@ std::string MappingController::addOutput(OutputKind kind)
 					     [kind](const Output &x) { return x.kind == kind; });
 	o.name = (kind == OutputKind::Preview ? "Preview " : "Output ") + std::to_string(number);
 	if (kind == OutputKind::Projection) {
-		Slice s;
-		s.name = "Slice 1";
-		o.slices.push_back(s);
+		o.slices.push_back(defaultSlice());
 	}
 
-	// Default to the first monitor no other output uses yet, preferring
-	// anything other than the console monitor OBS is on.
+	// Default to the first monitor no other output uses yet. Projection
+	// outputs never default to the console monitor (they would cover OBS);
+	// if nothing else is free they start unassigned.
 	QScreen *console = consoleScreen();
-	std::vector<const MonitorInfo *> candidates;
 	for (const MonitorInfo &m : monitors_) {
-		if (m.screen != console || kind == OutputKind::Preview) {
-			candidates.push_back(&m);
+		if (kind == OutputKind::Projection && m.screen == console) {
+			continue;
 		}
-	}
-	for (const MonitorInfo &m : monitors_) {
-		if (m.screen == console && kind == OutputKind::Projection) {
-			candidates.push_back(&m);
-		}
-	}
-	for (const MonitorInfo *mp : candidates) {
-		const MonitorInfo &m = *mp;
 		bool used = std::any_of(layout_.outputs.begin(), layout_.outputs.end(),
 					[&m](const Output &x) { return x.monitor.devicePath == m.devicePath; });
 		if (!used) {
@@ -97,20 +147,16 @@ std::string MappingController::addOutput(OutputKind kind)
 
 void MappingController::removeOutput(const std::string &id)
 {
+	pushUndo();
 	auto &outputs = layout_.outputs;
 	outputs.erase(std::remove_if(outputs.begin(), outputs.end(), [&id](const Output &o) { return o.id == id; }),
 		      outputs.end());
 	edited();
 }
 
-QScreen *MappingController::consoleScreen() const
-{
-	auto *mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());
-	return mainWindow ? mainWindow->screen() : nullptr;
-}
-
 int MappingController::setUpDisplays()
 {
+	Layout before = layout_;
 	QScreen *console = consoleScreen();
 	int added = 0;
 	for (const MonitorInfo &m : monitors_) {
@@ -128,25 +174,34 @@ int MappingController::setUpDisplays()
 		o.name = m.friendlyName.isEmpty() ? "Display " + std::to_string(added + 1)
 						  : m.friendlyName.toStdString();
 		o.monitor = m.ref();
-		Slice s;
-		s.name = "Slice 1";
-		o.slices.push_back(s);
+		o.slices.push_back(defaultSlice());
 		layout_.outputs.push_back(o);
 		++added;
 	}
-	if (added) {
-		arrangeAll();
+	if (!added) {
+		return 0;
 	}
+
+	// One undo step covers both adding and arranging.
+	std::swap(before, layout_);
+	pushUndo();
+	std::swap(before, layout_);
+	arrangeSlices(ArrangeMode::MatchDesktop);
+	edited();
 	return added;
 }
 
 void MappingController::arrangeAll(ArrangeMode mode)
 {
-	struct obs_video_info ovi;
-	Size canvas{1920, 1080};
-	if (obs_get_video_info(&ovi) && ovi.base_width && ovi.base_height) {
-		canvas = {(double)ovi.base_width, (double)ovi.base_height};
-	}
+	pushUndo();
+	arrangeSlices(mode);
+	edited();
+}
+
+void MappingController::arrangeSlices(ArrangeMode mode)
+{
+	const QSize canvasPx = canvasSize();
+	const Size canvas{(double)canvasPx.width(), (double)canvasPx.height()};
 
 	std::vector<Slice *> slices;
 	std::vector<Size> sizes;
@@ -157,18 +212,15 @@ void MappingController::arrangeAll(ArrangeMode mode)
 			continue;
 		}
 		const MonitorInfo *m = findMonitor(monitors_, o.monitor);
-		const double mw = m ? m->pixelSize.width() : 1920.0;
-		const double mh = m ? m->pixelSize.height() : 1080.0;
-		const double dpr = m ? m->screen->devicePixelRatio() : 1.0;
-		const double mx = m ? m->geometry.x() * dpr : 0.0;
-		const double my = m ? m->geometry.y() * dpr : 0.0;
+		const QRect r = m ? m->desktopRect : QRect(0, 0, 1920, 1080);
 		allConnected = allConnected && m;
 		for (Slice &s : o.slices) {
 			// A slice filling half the window needs half the monitor of canvas.
 			auto b = quadBounds(s.output);
+			const double w = std::max(1.0, b[2] * r.width()), h = std::max(1.0, b[3] * r.height());
 			slices.push_back(&s);
-			sizes.push_back({std::max(1.0, b[2] * mw), std::max(1.0, b[3] * mh)});
-			desktop.push_back({mx + b[0] * mw, my + b[1] * mh, std::max(1.0, b[2] * mw), std::max(1.0, b[3] * mh)});
+			sizes.push_back({w, h});
+			desktop.push_back({r.x() + b[0] * r.width(), r.y() + b[1] * r.height(), w, h});
 		}
 	}
 
@@ -177,81 +229,30 @@ void MappingController::arrangeAll(ArrangeMode mode)
 	std::vector<Quad> rects = mode == ArrangeMode::MatchDesktop && allConnected ? arrangeLikeDesktop(desktop, canvas)
 										    : arrangeOnCanvas(sizes, canvas);
 	for (size_t i = 0; i < rects.size(); ++i) {
-		slices[i]->input = rects[i];
+		// Keep any corner-pin shape; only move and scale it.
+		auto b = quadBounds(rects[i]);
+		slices[i]->input = remapToBounds(slices[i]->input, b[0], b[1], b[2], b[3]);
 	}
-	edited();
-}
-
-QSize MappingController::canvasSize() const
-{
-	struct obs_video_info ovi;
-	if (obs_get_video_info(&ovi) && ovi.base_width && ovi.base_height) {
-		return QSize((int)ovi.base_width, (int)ovi.base_height);
-	}
-	return QSize(1920, 1080);
-}
-
-bool MappingController::setCanvasSize(QSize size, QString *error)
-{
-	if (obs_video_active()) {
-		*error = "Stop streaming, recording, replay buffer and virtual camera before changing the canvas size.";
-		return false;
-	}
-	// Even dimensions keep 4:2:0 output formats happy; 16384 is the D3D11
-	// texture limit.
-	const int width = std::clamp(size.width() & ~1, 32, 16384);
-	const int height = std::clamp(size.height() & ~1, 32, 16384);
-
-	config_t *config = obs_frontend_get_profile_config();
-	if (!config) {
-		*error = "No active OBS profile.";
-		return false;
-	}
-	// The rig shows the canvas 1:1, so the output (scaled) resolution
-	// follows the base resolution.
-	config_set_uint(config, "Video", "BaseCX", width);
-	config_set_uint(config, "Video", "BaseCY", height);
-	config_set_uint(config, "Video", "OutputCX", width);
-	config_set_uint(config, "Video", "OutputCY", height);
-	config_save_safe(config, "tmp", nullptr);
-	obs_frontend_reset_video();
-
-	QSize applied = canvasSize();
-	if (applied != QSize(width, height)) {
-		*error = QString("OBS did not accept %1x%2 (canvas is %3x%4); check the OBS log.")
-				 .arg(width)
-				 .arg(height)
-				 .arg(applied.width())
-				 .arg(applied.height());
-		return false;
-	}
-	blog(LOG_INFO, "[projection-mapping] canvas set to %dx%d", width, height);
-	sync();
-	emit canvasChanged(applied);
-	emit layoutChanged();
-	return true;
 }
 
 bool MappingController::fitCanvasToSlices(QString *error)
 {
-	std::vector<Slice *> slices;
 	std::vector<Quad> inputs;
 	std::vector<Size> native;
-	for (Output &o : layout_.outputs) {
+	for (const Output &o : layout_.outputs) {
 		if (o.kind != OutputKind::Projection) {
 			continue;
 		}
 		const MonitorInfo *m = findMonitor(monitors_, o.monitor);
 		const double mw = m ? m->pixelSize.width() : 1920.0;
 		const double mh = m ? m->pixelSize.height() : 1080.0;
-		for (Slice &s : o.slices) {
+		for (const Slice &s : o.slices) {
 			auto b = quadBounds(s.output);
-			slices.push_back(&s);
 			inputs.push_back(s.input);
 			native.push_back({std::max(1.0, b[2] * mw), std::max(1.0, b[3] * mh)});
 		}
 	}
-	if (slices.empty()) {
+	if (inputs.empty()) {
 		*error = "There are no slices to fit the canvas to.";
 		return false;
 	}
@@ -262,11 +263,155 @@ bool MappingController::fitCanvasToSlices(QString *error)
 	if (target != current && !setCanvasSize(target, error)) {
 		return false;
 	}
-	for (size_t i = 0; i < slices.size(); ++i) {
-		slices[i]->input = fit.inputs[i];
+
+	pushUndo();
+	size_t i = 0;
+	for (Output &o : layout_.outputs) {
+		if (o.kind != OutputKind::Projection) {
+			continue;
+		}
+		for (Slice &s : o.slices) {
+			s.input = fit.inputs[i++];
+		}
 	}
 	edited();
 	return true;
+}
+
+void MappingController::beginSliceEdit()
+{
+	if (!inSliceEdit_) {
+		pushUndo();
+		inSliceEdit_ = true;
+	}
+}
+
+void MappingController::previewSliceInput(const std::string &outputId, int slice, const Quad &input)
+{
+	Output *o = layout_.find(outputId);
+	if (!o || slice < 0 || slice >= (int)o->slices.size()) {
+		return;
+	}
+	o->slices[slice].input = input;
+	updateRenders();
+	emit sliceEdited();
+}
+
+void MappingController::endSliceEdit()
+{
+	if (!inSliceEdit_) {
+		return;
+	}
+	inSliceEdit_ = false;
+	emit layoutChanged();
+	saveTimer_->start();
+}
+
+// --- Canvas ------------------------------------------------------------------
+
+QSize MappingController::canvasSize() const
+{
+	struct obs_video_info ovi;
+	if (obs_get_video_info(&ovi) && ovi.base_width && ovi.base_height) {
+		return QSize((int)ovi.base_width, (int)ovi.base_height);
+	}
+	return QSize(1920, 1080);
+}
+
+QSize MappingController::plannedOutputSize(QSize base) const
+{
+	config_t *config = obs_frontend_get_profile_config();
+	if (!config) {
+		return base;
+	}
+	const uint64_t baseW = config_get_uint(config, "Video", "BaseCX");
+	const uint64_t baseH = config_get_uint(config, "Video", "BaseCY");
+	const uint64_t outW = config_get_uint(config, "Video", "OutputCX");
+	const uint64_t outH = config_get_uint(config, "Video", "OutputCY");
+	if (!baseW || !baseH || !outW || !outH || (outW == baseW && outH == baseH)) {
+		return base;
+	}
+	// Keep the user's downscale ratio so streams and recordings keep a
+	// comparable size instead of silently jumping to the canvas size.
+	auto even = [](double v) { return std::max(2, (int)std::lround(v / 2.0) * 2); };
+	return QSize(even(base.width() * (double)outW / baseW), even(base.height() * (double)outH / baseH));
+}
+
+bool MappingController::setCanvasSize(QSize size, QString *error)
+{
+	if (obs_video_active()) {
+		*error = "Stop streaming, recording, replay buffer and virtual camera before changing the canvas size.";
+		return false;
+	}
+	config_t *config = obs_frontend_get_profile_config();
+	if (!config) {
+		*error = "No active OBS profile.";
+		return false;
+	}
+
+	// Even dimensions keep 4:2:0 output formats happy; 16384 is the D3D11
+	// texture limit.
+	const QSize base(std::clamp(size.width() & ~1, 32, 16384), std::clamp(size.height() & ~1, 32, 16384));
+	const QSize output = plannedOutputSize(base);
+
+	struct VideoSize {
+		uint64_t baseW, baseH, outW, outH;
+	};
+	auto read = [config] {
+		return VideoSize{config_get_uint(config, "Video", "BaseCX"), config_get_uint(config, "Video", "BaseCY"),
+				 config_get_uint(config, "Video", "OutputCX"), config_get_uint(config, "Video", "OutputCY")};
+	};
+	auto write = [config](const VideoSize &v) {
+		config_set_uint(config, "Video", "BaseCX", v.baseW);
+		config_set_uint(config, "Video", "BaseCY", v.baseH);
+		config_set_uint(config, "Video", "OutputCX", v.outW);
+		config_set_uint(config, "Video", "OutputCY", v.outH);
+	};
+
+	const VideoSize previous = read();
+	write({(uint64_t)base.width(), (uint64_t)base.height(), (uint64_t)output.width(), (uint64_t)output.height()});
+	obs_frontend_reset_video();
+
+	const QSize applied = canvasSize();
+	if (applied != base) {
+		// Put the profile back the way it was, in memory and in effect.
+		write(previous);
+		obs_frontend_reset_video();
+		*error = QString("OBS did not accept a %1x%2 canvas; the previous settings were restored. "
+				 "Check the OBS log for details.")
+				 .arg(base.width())
+				 .arg(base.height());
+		return false;
+	}
+	config_save_safe(config, "tmp", nullptr);
+
+	blog(LOG_INFO, "[projection-mapping] canvas set to %dx%d (output %dx%d)", base.width(), base.height(),
+	     output.width(), output.height());
+	sync();
+	emit canvasChanged(applied);
+	emit layoutChanged();
+	return true;
+}
+
+// --- Monitors and live state ---------------------------------------------------
+
+QScreen *MappingController::consoleScreen() const
+{
+	auto *mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	return mainWindow ? mainWindow->screen() : nullptr;
+}
+
+bool MappingController::isConsoleMonitor(const MonitorRef &ref) const
+{
+	const MonitorInfo *m = findMonitor(monitors_, ref);
+	return m && m->screen == consoleScreen();
+}
+
+bool MappingController::coversConsole() const
+{
+	return std::any_of(layout_.outputs.begin(), layout_.outputs.end(), [this](const Output &o) {
+		return o.kind == OutputKind::Projection && o.enabled && isConsoleMonitor(o.monitor);
+	});
 }
 
 void MappingController::identify()
@@ -293,8 +438,22 @@ void MappingController::setLive(bool live)
 		return;
 	}
 	live_ = live;
+	if (live_) {
+		warnIfHdr();
+	}
 	sync();
 	emit liveChanged(live);
+}
+
+void MappingController::restoreLive(bool live)
+{
+	if (live && coversConsole()) {
+		blog(LOG_WARNING, "[projection-mapping] not restoring live outputs: a projection output is on the "
+				  "monitor OBS is on and would cover it");
+		setLive(false);
+		return;
+	}
+	setLive(live);
 }
 
 void MappingController::setTestPattern(bool enabled)
@@ -303,7 +462,7 @@ void MappingController::setTestPattern(bool enabled)
 		return;
 	}
 	testPattern_ = enabled;
-	sync();
+	updateRenders();
 	emit testPatternChanged(enabled);
 }
 
@@ -312,12 +471,30 @@ bool MappingController::isConnected(const MonitorRef &ref) const
 	return findMonitor(monitors_, ref) != nullptr;
 }
 
-void MappingController::closeAll()
+void MappingController::warnIfHdr()
 {
-	for (auto &[id, window] : windows_) {
-		delete window;
+	struct obs_video_info ovi;
+	if (hdrWarned_ || !obs_get_video_info(&ovi)) {
+		return;
 	}
-	windows_.clear();
+	if (ovi.colorspace == VIDEO_CS_2100_PQ || ovi.colorspace == VIDEO_CS_2100_HLG) {
+		blog(LOG_WARNING, "[projection-mapping] the canvas uses an HDR color space; outputs are drawn as SDR "
+				  "without tone mapping, so highlights will clip");
+		hdrWarned_ = true;
+	}
+}
+
+void MappingController::resetForCollectionChange()
+{
+	saveTimer_->stop();
+	inSliceEdit_ = false;
+	setLive(false);
+	closeAll();
+	layout_ = {};
+	undo_.clear();
+	redo_.clear();
+	emit layoutChanged();
+	emit undoStateChanged();
 }
 
 void MappingController::shutdown()
@@ -333,17 +510,25 @@ void MappingController::refreshMonitors()
 	emit monitorsChanged();
 }
 
+void MappingController::watchScreen(QScreen *screen)
+{
+	// Resolution and scaling changes (e.g. a CRT switched from 640x480 to
+	// 800x600) need the monitor list refreshed and windows re-placed.
+	connect(screen, &QScreen::geometryChanged, this, [this, screen] { onScreenChanged(screen); });
+	connect(screen, &QScreen::logicalDotsPerInchChanged, this, [this, screen] { onScreenChanged(screen); });
+}
+
+void MappingController::onScreenChanged(QScreen *screen)
+{
+	closeWindowsOn(screen);
+	refreshMonitors();
+	sync();
+}
+
 void MappingController::onScreenRemoved(QScreen *screen)
 {
 	// Tear down windows on the departing screen before Qt deletes it.
-	for (auto it = windows_.begin(); it != windows_.end();) {
-		if (it->second->targetScreen() == screen) {
-			delete it->second;
-			it = windows_.erase(it);
-		} else {
-			++it;
-		}
-	}
+	closeWindowsOn(screen);
 	monitors_.erase(std::remove_if(monitors_.begin(), monitors_.end(),
 				       [screen](const MonitorInfo &m) { return m.screen == screen; }),
 			monitors_.end());
@@ -355,16 +540,40 @@ void MappingController::onScreenRemoved(QScreen *screen)
 	});
 }
 
+void MappingController::closeWindowsOn(QScreen *screen)
+{
+	for (auto it = windows_.begin(); it != windows_.end();) {
+		if (it->second->targetScreen() == screen) {
+			delete it->second;
+			it = windows_.erase(it);
+		} else {
+			++it;
+		}
+	}
+}
+
+void MappingController::closeAll()
+{
+	for (auto &[id, window] : windows_) {
+		delete window;
+	}
+	windows_.clear();
+}
+
 void MappingController::sync()
 {
 	std::map<std::string, OutputWindow *> keep;
 
 	if (live_) {
 		for (const Output &o : layout_.outputs) {
-			const MonitorInfo *monitor = findMonitor(monitors_, o.monitor);
 			if (!o.enabled) {
 				continue;
 			}
+			if (keep.count(o.id)) {
+				blog(LOG_WARNING, "[projection-mapping] duplicate output id %s ignored", o.id.c_str());
+				continue;
+			}
+			const MonitorInfo *monitor = findMonitor(monitors_, o.monitor);
 			if (!monitor) {
 				blog(LOG_INFO, "[projection-mapping] %s: monitor not connected (%s)", o.name.c_str(),
 				     o.monitor.devicePath.empty() ? "none assigned" : o.monitor.label.c_str());
@@ -389,6 +598,15 @@ void MappingController::sync()
 
 	closeAll(); // anything not kept
 	windows_ = std::move(keep);
+}
+
+void MappingController::updateRenders()
+{
+	for (auto &[id, window] : windows_) {
+		if (const Output *o = layout_.find(id)) {
+			window->setRender(buildRender(layout_, *o, testPattern_));
+		}
+	}
 }
 
 void MappingController::edited()

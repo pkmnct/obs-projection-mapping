@@ -21,8 +21,11 @@ struct MonitorInfo {
 	QString friendlyName; // from EDID, may be empty for analog displays
 	QString gdiName;      // \.\DISPLAYn, changes with enumeration order
 	QScreen *screen = nullptr;
-	QRect geometry;  // desktop coordinates, device-independent pixels
-	QSize pixelSize; // physical pixels
+	// Monitor rectangle on the Windows desktop in physical pixels, from
+	// GetMonitorInfo. Qt's geometry() mixes physical positions with scaled
+	// sizes under mixed DPI, so positions and sizes come from here.
+	QRect desktopRect;
+	QSize pixelSize; // desktopRect.size()
 
 	QString label() const;
 	MonitorRef ref() const;

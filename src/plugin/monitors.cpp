@@ -22,17 +22,25 @@ std::map<QString, TargetInfo> queryDisplayConfig()
 {
 	std::map<QString, TargetInfo> result;
 
-	UINT32 pathCount = 0, modeCount = 0;
-	if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS) {
+	// The display layout can change between sizing and querying, in which
+	// case QueryDisplayConfig reports ERROR_INSUFFICIENT_BUFFER; retry.
+	std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+	std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+	LONG status = ERROR_INSUFFICIENT_BUFFER;
+	for (int attempt = 0; attempt < 5 && status == ERROR_INSUFFICIENT_BUFFER; ++attempt) {
+		UINT32 pathCount = 0, modeCount = 0;
+		if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS) {
+			return result;
+		}
+		paths.resize(pathCount);
+		modes.resize(modeCount);
+		status = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount, modes.data(),
+					    nullptr);
+		paths.resize(pathCount);
+	}
+	if (status != ERROR_SUCCESS) {
 		return result;
 	}
-	std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
-	std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
-	if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount, modes.data(), nullptr) !=
-	    ERROR_SUCCESS) {
-		return result;
-	}
-	paths.resize(pathCount);
 
 	for (const DISPLAYCONFIG_PATH_INFO &path : paths) {
 		DISPLAYCONFIG_SOURCE_DEVICE_NAME source = {};
@@ -62,18 +70,19 @@ std::map<QString, TargetInfo> queryDisplayConfig()
 	return result;
 }
 
-QString gdiNameForScreen(QScreen *screen)
+// GDI device name and physical desktop rect for a Qt screen.
+bool queryScreen(QScreen *screen, QString &gdiName, QRect &desktopRect)
 {
 	auto *native = screen->nativeInterface<QNativeInterface::QWindowsScreen>();
-	if (!native) {
-		return screen->name();
-	}
 	MONITORINFOEXW info = {};
 	info.cbSize = sizeof(info);
-	if (!GetMonitorInfoW(native->handle(), &info)) {
-		return screen->name();
+	if (!native || !GetMonitorInfoW(native->handle(), &info)) {
+		return false;
 	}
-	return QString::fromWCharArray(info.szDevice);
+	gdiName = QString::fromWCharArray(info.szDevice);
+	const RECT &r = info.rcMonitor;
+	desktopRect = QRect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+	return true;
 }
 
 } // namespace
@@ -99,9 +108,12 @@ std::vector<MonitorInfo> enumerateMonitors()
 	for (QScreen *screen : QGuiApplication::screens()) {
 		MonitorInfo m;
 		m.screen = screen;
-		m.gdiName = gdiNameForScreen(screen);
-		m.geometry = screen->geometry();
-		m.pixelSize = screen->geometry().size() * screen->devicePixelRatio();
+		if (!queryScreen(screen, m.gdiName, m.desktopRect)) {
+			m.gdiName = screen->name();
+			const qreal dpr = screen->devicePixelRatio();
+			m.desktopRect = QRect(screen->geometry().topLeft(), screen->geometry().size() * dpr);
+		}
+		m.pixelSize = m.desktopRect.size();
 
 		auto it = targets.find(m.gdiName);
 		if (it != targets.end() && !it->second.devicePath.empty()) {

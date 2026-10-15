@@ -37,9 +37,8 @@ private:
 	void refreshOutputEditor();
 	void refreshSliceEditor();
 
-	Output *selectedOutput();
-	Slice *selectedSlice(Output &output);
-	QSize canvasSize() const;
+	const Output *selectedOutput() const;
+	const Slice *selectedSlice(const Output &output) const;
 	QSize outputPixelSize(const Output &output) const;
 
 	void commitOutputFields();

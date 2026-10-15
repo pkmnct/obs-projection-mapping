@@ -24,6 +24,8 @@ IdentifyOverlay::IdentifyOverlay(QScreen *screen, const QString &title, const QS
 	setAttribute(Qt::WA_TranslucentBackground);
 	setAttribute(Qt::WA_ShowWithoutActivating);
 	setAttribute(Qt::WA_DeleteOnClose);
+	// setScreen first so mixed-DPI desktops place it on the right monitor.
+	setScreen(screen);
 	setGeometry(screen->geometry());
 }
 

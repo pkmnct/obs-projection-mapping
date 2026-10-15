@@ -73,6 +73,7 @@ ControlDock::ControlDock(MappingController *controller, QWidget *openEditorTarge
 	root->addWidget(status_);
 	root->addStretch();
 
+	status_->setToolTip("Ctrl+Shift+F12 turns outputs off (configurable in Settings > Hotkeys)");
 	connect(liveCheck_, &QCheckBox::toggled, controller_, &MappingController::setLive);
 	connect(testPatternCheck_, &QCheckBox::toggled, controller_, &MappingController::setTestPattern);
 	connect(identify, &QPushButton::clicked, controller_, &MappingController::identify);
@@ -87,6 +88,8 @@ ControlDock::ControlDock(MappingController *controller, QWidget *openEditorTarge
 		QSignalBlocker block(testPatternCheck_);
 		testPatternCheck_->setChecked(on);
 	});
+	liveCheck_->setChecked(controller_->live());
+	testPatternCheck_->setChecked(controller_->testPattern());
 	connect(controller_, &MappingController::layoutChanged, this, &ControlDock::refreshStatus);
 	connect(controller_, &MappingController::monitorsChanged, this, &ControlDock::refreshStatus);
 	refreshStatus();
