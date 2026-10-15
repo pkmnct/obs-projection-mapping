@@ -3,6 +3,7 @@
 #include "core/geometry.hpp"
 #include "core/layout.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
