@@ -1,13 +1,14 @@
 # Build directories
 build/
 build-*/
+build_*/
+CMakeUserPresets.json
 *.build/
 
 # CMake
 CMakeCache.txt
 CMakeFiles/
 cmake_install.cmake
-*.cmake
 !CMakeLists.txt
 
 # Compiled files
@@ -42,7 +43,6 @@ obs-projection-mapping.dll
 obs-projection-mapping.so
 obs-projection-mapping.dylib
 
-# Configuration files (user-specific)
-*.json
-!data/config-schema.json
+# Prebuilt OBS SDK and dependencies
+.deps/
 

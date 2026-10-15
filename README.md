@@ -1,121 +1,110 @@
-# OBS Projection Mapping Extension
+# OBS Projection Mapping
 
-An OBS Studio plugin that enables advanced projection mapping by automatically managing projection output windows across multiple displays.
+An OBS Studio plugin that maps regions of the OBS canvas onto physical
+displays and projectors. Compose content in ordinary OBS scenes; the plugin
+renders slices of the program canvas into its own fullscreen output windows.
 
-## Features
+Windows only for now. Targets the latest OBS release (currently 32.2.2).
 
-- Automatically open projection windows on configured physical displays
-- Crop each window to show only the relevant portion of the logical display
-- Position windows correctly on target displays
-- Support for different scenes per logical display
-- Save/load display mapping configurations
-- Intuitive GUI for managing display mappings
-- Cross-platform support (Windows, macOS, Linux)
+## Model
 
-## Requirements
+```
+Surface (the OBS canvas)
+ +- Output: one fullscreen window on one monitor
+     +- Slice: input quad on the surface -> output quad in the window
+```
 
-- OBS Studio (latest version)
-- CMake 3.16 or higher
-- Qt6 (Core, Widgets)
-- C++17 compatible compiler
+- One CRT per monitor = one output with one slice.
+- A 2x2 video-wall controller = one output with four slices.
+- A **preview** output shows the whole surface with every slice outlined.
+- Monitors are identified by their Windows connector device path, so outputs
+  stay on the right display across reboots even when monitors share a name.
+- The layout is saved inside the OBS scene collection.
+
+Slices are full quads with a projective (homography) mapping in the shader,
+so corner-pin keystone needs only an editor. The arrangement view moves
+and resizes slices; corner-pin editing is not built yet.
+
+## Layout
+
+- `src/core/` - geometry and data model, no OBS or Qt dependency (unit tested)
+- `src/plugin/` - OBS module: dock, output windows, renderer, persistence
+- `data/effects/projection.effect` - slice mapping shader
+- `tests/` - core tests
 
 ## Building
 
-### Windows
+Build OBS from source first (see the OBS wiki "Build Instructions For
+Windows"), then install its SDK into the build tree:
 
-```bash
-mkdir build
-cd build
-cmake .. -DCMAKE_PREFIX_PATH="path/to/obs-studio" -DQt6_DIR="path/to/qt6"
-cmake --build . --config Release
+```
+cmake --install <obs>/build_x64 --config RelWithDebInfo --component Development --prefix <obs>/build_x64/sdk
 ```
 
-### macOS
+With CMake 4.x the OBS dependency step can fail with "Can't restore time"
+while extracting the Qt6 or CEF zips. Verify the zip against the hash in
+the OBS `CMakePresets.json`, extract it with `tar -xmf <zip> -C <dest>`, and
+write that hash to `.deps/.dependency_<name>_x64.sha256`.
 
-```bash
-mkdir build
-cd build
-cmake .. -DCMAKE_PREFIX_PATH="path/to/obs-studio" -DQt6_DIR="path/to/qt6"
-cmake --build . --config Release
+Then build the plugin:
+
+```
+set OBS_SOURCE_DIR=D:\Repositories\obs-studio
+cmake --preset windows-x64
+cmake --build --preset windows-x64
+ctest --test-dir build_x64 -C RelWithDebInfo
+cmake --install build_x64 --config RelWithDebInfo --prefix %OBS_SOURCE_DIR%\build_x64\rundir\RelWithDebInfo
 ```
 
-### Linux
+Run the development OBS with `obs64.exe --portable` from
+`rundir\RelWithDebInfo\bin\64bit` to keep its config separate from an
+installed OBS.
 
-```bash
-mkdir build
-cd build
-cmake .. -DCMAKE_PREFIX_PATH="path/to/obs-studio" -DQt6_DIR="path/to/qt6"
-cmake --build . --config Release
-```
-
-## Installation
-
-Copy the built plugin library to your OBS Studio plugins directory:
-- Windows: `%APPDATA%\obs-studio\plugins\obs-projection-mapping\`
-- macOS: `~/Library/Application Support/obs-studio/plugins/obs-projection-mapping/`
-- Linux: `~/.config/obs-studio/plugins/obs-projection-mapping/`
+The core library builds without OBS: `cmake --preset core-only`.
 
 ## Usage
 
-1. Open OBS Studio
-2. Access the Projection Mapping panel from the Tools menu
-3. Configure your logical displays by mapping physical displays
-4. Assign scenes to each logical display
-5. Set crop regions for each physical display in a logical display group
-6. Click "Apply Mapping" to automatically open projection windows
+1. Open **Tools > Projection Mapping Editor** (or **Open editor** in the
+   **Docks > Projection Mapping** control dock).
+2. Click **Set up displays**. Every connected display except the one OBS is
+   on gets an output, laid out on the canvas at its native size.
+3. Click **Identify** to flash each output's name on its physical display.
+4. In the arrangement view, drag each box to the part of the canvas that
+   display should show. Drag corners to resize (aspect locked; hold Shift to
+   free it), hold Alt to disable snapping, and nudge with the arrow keys.
+   The canvas thumbnail behind the boxes is live.
+5. Optionally size the canvas to the screens: **Fit to boxes** sets the OBS
+   base resolution to wrap the arranged boxes with every display at native
+   resolution (e.g. three 1024x768 CRTs in an L become 2048x1536), or type a
+   size and click **Apply**. Existing scene sources are not moved or scaled.
+6. Tick **Outputs live**. **Test pattern** draws an alignment grid instead
+   of content.
 
-## Configuration
+Precise values, extra slices (for video-wall splitters) and a fullscreen
+**preview** output are in the details panel beside the arrangement view. The control dock
+keeps **Outputs live**, **Test pattern** and **Identify** at hand during a show.
 
-Display mappings are saved as JSON files in the plugin's data directory. Each configuration includes:
-- Logical display definitions
-- Physical display mappings with crop regions
-- Scene assignments
-- Display layout information
+### Safety
 
-## Implementation Status
+Output windows are borderless, always on top and hide the cursor. To get
+out of them at any time, use the "Projection Mapping: Turn outputs off"
+hotkey (default **Ctrl+Shift+F12**; rebind it, or bind "Toggle outputs
+live" and "Toggle test pattern", in **Settings > Hotkeys**). Projection
+outputs never default to the monitor OBS is on, choosing it asks for
+confirmation, and outputs are not turned back on at startup while one would
+cover OBS.
 
-### Completed
-- ✅ Core plugin infrastructure
-- ✅ Display detection (Windows, macOS, Linux)
-- ✅ Configuration system (JSON save/load)
-- ✅ GUI panel for display mapping
-- ✅ Projection window manager framework
+### Frame rate
 
-### Platform-Specific Notes
+OBS draws the outputs once per canvas frame. Set **Settings > Video >
+Common FPS Values** to match the displays' refresh rate (usually 60);
+at 30 FPS motion judders on 60 Hz displays and projectors.
 
-**Windows:**
-- Full implementation of display detection using Win32 APIs
-- Window positioning and cropping using `SetWindowPos` and `SetWindowRgn`
-- DPI scaling considerations included
+### HDR
 
-**macOS:**
-- Display detection implemented using Core Graphics
-- Window management code structure in place (may need refinement with actual OBS window handles)
-- Objective-C bridging may need adjustment based on OBS's actual window structure
-
-**Linux:**
-- Display detection using XRandR
-- Window management using X11 APIs
-- May need adjustments for Wayland support
-
-### Known Limitations
-
-1. **Window Handle Retrieval**: Getting the actual window handle from OBS projection windows may require platform-specific window enumeration or OBS API extensions. The current implementation provides the framework but may need refinement.
-
-2. **macOS Objective-C Integration**: The macOS window management code uses placeholders for Objective-C runtime calls. These will need to be tested and refined with actual OBS projection windows.
-
-3. **Window Cropping**: The cropping implementation uses platform-specific APIs (`SetWindowRgn` on Windows, viewport clipping on macOS/Linux). This may need adjustment based on how OBS renders projection windows.
-
-4. **Scene Updates**: The plugin tracks scene changes, but OBS may handle scene updates automatically in projection windows. This behavior should be verified.
-
-## Development Notes
-
-- The plugin uses OBS's `obs_frontend_open_projector()` API to create projection windows
-- Window handles are tracked but retrieval from OBS may need platform-specific implementation
-- Configuration is saved in JSON format in the plugin's data directory
-- The GUI provides visual feedback for display mapping configuration
+Outputs are drawn as SDR. With an HDR canvas color space (Rec. 2100 PQ or
+HLG) highlights clip; the plugin logs a warning when going live.
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0 - see the [LICENSE](LICENSE) file for details.
-
+GPL-3.0, see [LICENSE](LICENSE).
