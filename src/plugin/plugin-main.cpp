@@ -2,6 +2,9 @@
 #include "plugin/layout-store.hpp"
 #include "plugin/mapping-controller.hpp"
 #include "plugin/renderer.hpp"
+#include "plugin/mixer/channel-manager.hpp"
+#include "plugin/mixer/mixer-dock.hpp"
+#include "plugin/mixer/mixer-store.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-hotkey.h>
@@ -14,6 +17,8 @@
 #include <QPointer>
 
 #include <functional>
+#include <string>
+#include <vector>
 
 OBS_DECLARE_MODULE()
 
@@ -30,11 +35,14 @@ MODULE_EXPORT const char *obs_module_description(void)
 namespace {
 
 constexpr const char *kSaveKey = "projection-mapping";
+constexpr const char *kMixerSaveKey = "vj-mixer";
+constexpr int kSnapshotHotkeys = 8;
 
 // Owned by the OBS main window, which Qt destroys before OBS unloads
 // modules; QPointer turns that into a null check instead of a dangling
 // pointer.
 QPointer<pm::MappingController> controller;
+QPointer<pm::ChannelManager> mixer;
 
 // Global hotkeys. Output windows are frameless, topmost and hide the
 // cursor, so there must always be a way to turn them off from the keyboard.
@@ -55,6 +63,46 @@ Hotkey hotkeys[] = {
 	{"projection_mapping.toggle_test_pattern", "Projection Mapping: Toggle test pattern",
 	 "hotkey_toggle_test_pattern", nullptr, [](pm::MappingController *c) { c->setTestPattern(!c->testPattern()); }},
 };
+
+// VJ mixer hotkeys: blackout and snapshot recall. Built at load, since the
+// snapshot ones are numbered; unbound by default.
+struct MixerHotkey {
+	std::string name;
+	std::string description;
+	std::string saveKey;
+	std::function<void(pm::ChannelManager *)> action;
+	obs_hotkey_id id = OBS_INVALID_HOTKEY_ID;
+};
+
+std::vector<MixerHotkey> mixerHotkeys;
+
+void buildMixerHotkeys()
+{
+	mixerHotkeys.push_back({"vj_mixer.blackout", "VJ Mixer: Blackout", "hotkey_blackout",
+				[](pm::ChannelManager *m) { m->toggleBlackout(); }});
+	for (int n = 1; n <= kSnapshotHotkeys; ++n) {
+		const std::string number = std::to_string(n);
+		mixerHotkeys.push_back({"vj_mixer.recall_snapshot_" + number, "VJ Mixer: Recall snapshot " + number,
+					"hotkey_recall_snapshot_" + number,
+					[n](pm::ChannelManager *m) { m->recallSnapshot(n - 1); }});
+	}
+}
+
+void onMixerHotkey(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
+{
+	if (!pressed) {
+		return;
+	}
+	auto *hotkey = static_cast<MixerHotkey *>(data);
+	QMetaObject::invokeMethod(
+		qApp,
+		[hotkey] {
+			if (mixer) {
+				hotkey->action(mixer);
+			}
+		},
+		Qt::QueuedConnection);
+}
 
 void onHotkey(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
 {
@@ -92,8 +140,38 @@ void loadHotkey(Hotkey &hotkey, obs_data_t *data)
 	}
 }
 
+void onMixerSave(obs_data_t *saveData, bool saving)
+{
+	if (!mixer) {
+		return;
+	}
+	if (saving) {
+		obs_data_t *data = pm::mixerToData(mixer->stateForSave());
+		for (MixerHotkey &hotkey : mixerHotkeys) {
+			obs_data_array_t *bindings = obs_hotkey_save(hotkey.id);
+			obs_data_set_array(data, hotkey.saveKey.c_str(), bindings);
+			obs_data_array_release(bindings);
+		}
+		obs_data_set_obj(saveData, kMixerSaveKey, data);
+		obs_data_release(data);
+		return;
+	}
+
+	obs_data_t *data = obs_data_get_obj(saveData, kMixerSaveKey);
+	mixer->setState(pm::mixerFromData(data));
+	for (MixerHotkey &hotkey : mixerHotkeys) {
+		obs_data_array_t *bindings = data ? obs_data_get_array(data, hotkey.saveKey.c_str()) : nullptr;
+		if (bindings) {
+			obs_hotkey_load(hotkey.id, bindings);
+			obs_data_array_release(bindings);
+		}
+	}
+	obs_data_release(data);
+}
+
 void onSave(obs_data_t *saveData, bool saving, void *)
 {
+	onMixerSave(saveData, saving);
 	if (!controller) {
 		return;
 	}
@@ -143,15 +221,25 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 	switch (event) {
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
 		controller->resetForCollectionChange();
+		if (mixer) {
+			mixer->resetForCollectionChange();
+		}
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
 		// Displays, textures and the effect must be released while
 		// graphics is alive. The frontend drops save callbacks after
 		// this, so unhook here.
 		controller->shutdown();
+		if (mixer) {
+			mixer->shutdown();
+		}
 		pm::render::shutdown();
 		obs_frontend_remove_save_callback(onSave, nullptr);
 		for (Hotkey &hotkey : hotkeys) {
+			obs_hotkey_unregister(hotkey.id);
+			hotkey.id = OBS_INVALID_HOTKEY_ID;
+		}
+		for (MixerHotkey &hotkey : mixerHotkeys) {
 			obs_hotkey_unregister(hotkey.id);
 			hotkey.id = OBS_INVALID_HOTKEY_ID;
 		}
@@ -175,6 +263,10 @@ bool obs_module_load(void)
 	auto *dock = new pm::ControlDock(controller, mainWindow, mainWindow);
 	obs_frontend_add_dock_by_id("projection-mapping", "Projection Mapping", dock);
 
+	mixer = new pm::ChannelManager(mainWindow);
+	auto *mixerDock = new pm::MixerDock(mixer, mainWindow);
+	obs_frontend_add_dock_by_id("vj-mixer", "VJ Mixer", mixerDock);
+
 	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("Projection Mapping Editor"));
 	QObject::connect(action, &QAction::triggered, [mainWindow] {
 		if (controller) {
@@ -184,6 +276,11 @@ bool obs_module_load(void)
 
 	for (Hotkey &hotkey : hotkeys) {
 		hotkey.id = obs_hotkey_register_frontend(hotkey.name, hotkey.description, onHotkey, &hotkey);
+	}
+	buildMixerHotkeys();
+	for (MixerHotkey &hotkey : mixerHotkeys) {
+		hotkey.id = obs_hotkey_register_frontend(hotkey.name.c_str(), hotkey.description.c_str(),
+							 onMixerHotkey, &hotkey);
 	}
 
 	obs_frontend_add_save_callback(onSave, nullptr);

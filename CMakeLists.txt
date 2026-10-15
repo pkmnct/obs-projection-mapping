@@ -81,6 +81,12 @@ target_sources(
     src/plugin/renderer.hpp
     src/plugin/surface-editor.cpp
     src/plugin/surface-editor.hpp
+    src/plugin/mixer/channel-manager.cpp
+    src/plugin/mixer/channel-manager.hpp
+    src/plugin/mixer/mixer-dock.cpp
+    src/plugin/mixer/mixer-dock.hpp
+    src/plugin/mixer/preview-atlas.cpp
+    src/plugin/mixer/preview-atlas.hpp
 )
 set_target_properties(obs-projection-mapping PROPERTIES AUTOMOC ON PREFIX "")
 target_compile_definitions(obs-projection-mapping PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

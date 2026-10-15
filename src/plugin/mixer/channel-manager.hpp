@@ -1,0 +1,241 @@
+#pragma once
+
+#include "core/mixer.hpp"
+
+#include <obs.hpp>
+
+#include <QObject>
+#include <QSize>
+#include <QString>
+
+#include <atomic>
+#include <map>
+#include <string>
+#include <vector>
+
+class QTimer;
+
+namespace pm {
+
+// Live values of one channel, read from its OBS scenes and filters.
+struct ChannelControls {
+	int number = 0;
+	bool exists = false; // CH n and CH n FX scenes are present
+	std::string sourceUuid;
+	QString sourceName;
+	bool sourceMissing = false; // assigned, but the source was deleted
+
+	double opacity = 1.0; // Opacity filter on CH n (F faders)
+	bool visible = true;  // CH n item in the mix scene (mute)
+	bool inMix = false;   // CH n has an item in the mix scene
+	double hue = 0.0;     // Color Correction on CH n FX (K knobs)
+
+	bool gridAvailable = false;
+	bool gridEnabled = false;
+	int gridWidth = 2, gridHeight = 2;
+	bool distortAvailable = false;
+	bool distortEnabled = false;
+	double distortAmount = 0.0; // the shader's threshold, 0..100
+
+	std::string blend = "normal";
+	int transitionMs = 0; // effective (channel or global default)
+	bool transitionIsDefault = true;
+	FitMode fit = FitMode::Fit;
+
+	bool media = false; // loaded source has media controls
+	bool hasSpeed = false;
+	double speed = 100.0;
+	obs_media_state mediaState = OBS_MEDIA_STATE_NONE;
+};
+
+// A filter on the mix scene shown on the master strip, with the one
+// parameter worth a knob during a show.
+struct MasterFilter {
+	std::string name;
+	bool enabled = false;
+	std::string key; // empty: on/off only
+	double value = 0.0, minimum = 0.0, maximum = 1.0;
+	bool integer = false;
+};
+
+// Keeps the channel scenes, their filters and the mix scene items in step
+// with the mixer state, and implements every mixer action. UI-thread only.
+//
+// Structure (created by name, only what is missing):
+//   <mix scene> holds CH 1..CH n as nested scene items, CH 1 at the bottom,
+//               and the Master filter last
+//   CH n        Opacity filter; holds CH n FX
+//   CH n FX     Color Correction, Grid, Distort filters; holds the source
+//   VJ Library  holds every library source so none is destroyed while
+//               not loaded anywhere
+class ChannelManager : public QObject {
+	Q_OBJECT
+
+public:
+	explicit ChannelManager(QObject *parent = nullptr);
+	~ChannelManager() override;
+
+	// --- State and lifecycle ----------------------------------------------
+
+	const MixerState &state() const { return state_; }
+	bool configured() const { return state_.configured; }
+
+	// The state to save: current item placements are captured first, so
+	// moving a source by hand in OBS is remembered.
+	MixerState stateForSave();
+
+	// Replaces the state (collection load). OBS objects are looked up and
+	// watched on the next event loop turn.
+	void setState(MixerState state);
+
+	void setSettings(const MixerSettings &settings);
+
+	// One-time migration from a scene that holds sources directly: backs
+	// up the collection file, seeds channels from "N - " prefixes, moves
+	// every raw source into the library and replaces the raw items in the
+	// mix scene with channel items. Returns false (with a reason) if it
+	// cannot run. `report` lists what was done.
+	bool setUpFromExisting(QString *report);
+
+	// Creates empty channels without touching the mix scene's sources.
+	bool createChannels(QString *report);
+
+	// Scene collection is being unloaded.
+	void resetForCollectionChange();
+	// OBS is exiting.
+	void shutdown();
+
+	// --- Channels ---------------------------------------------------------
+
+	int shownCount() const;
+	// Shown channel numbers in the mix scene's order (bottom first); the
+	// dock follows this, so reordering CH items in OBS reorders lanes.
+	std::vector<int> laneOrder() const;
+	ChannelControls controls(int channel) const;
+
+	void assign(int channel, const std::string &sourceUuid);
+	void clearChannel(int channel);
+
+	void setOpacity(int channel, double opacity);
+	void setVisible(int channel, bool visible);
+	void setHue(int channel, double hue);
+	void setGridEnabled(int channel, bool enabled);
+	void setGridSize(int channel, int width, int height);
+	void setDistortEnabled(int channel, bool enabled);
+	void setDistortAmount(int channel, double amount);
+	void setBlend(int channel, const std::string &blend);
+	void setTransitionMs(int channel, int ms); // -1 = global default
+	void setFit(int channel, FitMode fit);
+
+	void openChannelFilters(int channel);
+	void openSourceFilters(int channel);
+
+	void mediaPlayPause(int channel);
+	void mediaRestart(int channel);
+	void mediaPrevious(int channel);
+	void mediaNext(int channel);
+	void setSpeed(int channel, double percent);
+
+	// CH n FX, rendered by the lane previews (pre-fader).
+	OBSSource previewSource(int channel) const;
+
+	// --- Library ------------------------------------------------------------
+
+	// Every video input, plus scenes that are not the plugin's own or the
+	// mix scene, sorted by name.
+	std::vector<OBSSource> librarySources() const;
+	std::vector<int> channelsWithSource(const std::string &uuid) const;
+
+	// --- Master -------------------------------------------------------------
+
+	std::vector<MasterFilter> masterFilters() const;
+	void setMasterFilterEnabled(const std::string &name, bool enabled);
+	void setMasterFilterValue(const std::string &name, double value);
+
+	double masterLevel() const { return state_.masterLevel; }
+	void setMasterLevel(double level);
+	bool blackedOut() const { return blackout_; }
+	void toggleBlackout();
+
+	// --- Snapshots ----------------------------------------------------------
+
+	void saveSnapshot(const std::string &name);
+	void overwriteSnapshot(int index);
+	void recallSnapshot(int index);
+	void renameSnapshot(int index, const std::string &name);
+	void deleteSnapshot(int index);
+
+	// --- Status -------------------------------------------------------------
+
+	bool shaderFilterAvailable() const;
+	bool gridShaderFound() const;
+	bool distortShaderFound() const;
+	QSize canvasSize() const;
+
+signals:
+	void structureChanged(); // configured, channels, assignments, lane order
+	void controlsChanged();  // values changed in OBS (MIDI, dock, filters dialog)
+	void masterChanged();
+	void snapshotsChanged();
+	void canvasChanged(QSize size);
+
+private:
+	struct PendingSwap {
+		int64_t outgoingItem = 0;
+		QTimer *timer = nullptr;
+	};
+
+	void attach();  // look up and watch OBS objects for the current state
+	void detach();  // stop watching
+	void ensureStructure();
+	void ensureChannel(int channel);
+	void ensureLibrary();
+	void ensureMaster();
+	void applyHiddenChannels();
+	void watch();
+	static void onObsChange(void *data, calldata_t *);
+	static void onObsStructure(void *data, calldata_t *);
+	void queueRefresh(bool structure);
+	void edited(); // state changed: schedule a collection save
+
+	OBSSourceAutoRelease sceneSource(const std::string &name) const;
+	OBSSourceAutoRelease mixSource() const;
+	OBSSourceAutoRelease filter(int channel, const char *name) const;
+	obs_sceneitem_t *mixItem(int channel) const;    // not referenced
+	obs_sceneitem_t *loadedItem(int channel) const; // not referenced
+	OBSSourceAutoRelease loadedSource(int channel) const;
+	void updateFilter(obs_source_t *filter, const char *key, double value, bool integer = false);
+
+	CanvasSize canvas() const;
+	void capturePlacement(int channel);
+	void applyPlacement(obs_sceneitem_t *item, const std::string &uuid);
+	void finishPendingSwap(int channel);
+	void addToLibraryScene(obs_source_t *source);
+	void checkCanvas();
+	void refitAll();
+
+	ChannelSnapshot captureChannel(int channel) const;
+	Snapshot captureAll(const std::string &name) const;
+	void applyFx(int channel, const ChannelSnapshot &target);
+
+	void animateMaster(double target, int ms);
+
+	MixerState state_;
+	std::vector<OBSSignal> signals_;
+	std::atomic<bool> refreshQueued_ = false;
+	std::atomic<bool> structureQueued_ = false;
+	std::map<int, PendingSwap> pendingSwaps_;
+	QTimer *saveTimer_;
+	QTimer *canvasTimer_;
+	QTimer *masterTimer_;
+	QSize lastCanvas_;
+
+	bool blackout_ = false;
+	double masterFrom_ = 1.0, masterTo_ = 1.0;
+	qint64 masterStartMs_ = 0;
+	int masterDurationMs_ = 0;
+	bool attaching_ = false;
+	std::atomic<unsigned> generation_ = 0; // bumped on collection change, cancels queued work
+};
+
+} // namespace pm
