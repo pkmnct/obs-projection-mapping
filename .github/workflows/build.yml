@@ -15,6 +15,26 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  core:
+    name: Core (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux checks that the OBS-independent core stays portable.
+        os: [windows-2025-vs2026, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure
+        run: cmake --preset ci-core
+
+      - name: Build
+        run: cmake --build --preset ci-core
+
+      - name: Test
+        run: ctest --preset ci-core
+
   build:
     name: Build (Windows x64)
     runs-on: windows-2025-vs2026
@@ -76,7 +96,7 @@ jobs:
 
   release:
     name: Publish release
-    needs: build
+    needs: [core, build]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:

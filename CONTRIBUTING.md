@@ -41,7 +41,8 @@ ctest --test-dir build_x64 -C RelWithDebInfo
 The core library and its tests build without OBS:
 `cmake --preset core-only`, `cmake --build --preset core-only`,
 `ctest --test-dir build_core -C Debug`. The `ci-core` preset builds the
-same with warnings as errors; CI builds everything that way.
+same with warnings as errors (`cmake --preset ci-core`,
+`cmake --build --preset ci-core`, `ctest --preset ci-core`).
 
 ## Running it
 
@@ -87,9 +88,11 @@ installed OBS.
 ## Continuous integration
 
 `.github/workflows/build.yml` runs on every pull request and every push to
-`main`. It builds the OBS SDK (cached until `buildspec.json` or the setup
-script changes), builds the plugin, runs the tests, and uploads the release
-zip as a workflow artifact, so any PR build can be downloaded and tried.
+`main`. A quick job builds and tests the core with the `ci-core` preset on
+Windows and Linux. The main job builds the OBS SDK (cached until
+`buildspec.json` or the setup script changes), builds the plugin with
+warnings as errors, runs all the tests, and uploads the release zip as a
+workflow artifact, so any PR build can be downloaded and tried.
 
 ## Releasing
 
