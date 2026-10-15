@@ -8,17 +8,17 @@ namespace pm {
 
 Output *Layout::find(const std::string &id)
 {
-	for (Output &o : outputs) {
+	return const_cast<Output *>(static_cast<const Layout *>(this)->find(id));
+}
+
+const Output *Layout::find(const std::string &id) const
+{
+	for (const Output &o : outputs) {
 		if (o.id == id) {
 			return &o;
 		}
 	}
 	return nullptr;
-}
-
-const Output *Layout::find(const std::string &id) const
-{
-	return const_cast<Layout *>(this)->find(id);
 }
 
 std::string Layout::uniqueId(const std::string &prefix) const
@@ -54,7 +54,9 @@ OutputRender buildRender(const Layout &layout, const Output &output, bool testPa
 	}
 
 	for (const Slice &s : output.slices) {
-		if (!s.enabled) {
+		// Concave or self-intersecting quads would render folded through
+		// the two-triangle strip, so they are skipped rather than drawn.
+		if (!s.enabled || !isConvex(s.output) || !isConvex(s.input)) {
 			continue;
 		}
 		if (auto h = quadToQuad(s.output, s.input)) {
@@ -138,22 +140,20 @@ std::vector<Quad> arrangeOnCanvas(const std::vector<Size> &sizes, Size canvas)
 
 namespace {
 
-// Snaps values that lie within tolerance of an earlier value onto it.
+// Groups values lying within tolerance of the smallest value in their group
+// and snaps the group onto that value. Sorting first makes the result
+// independent of input order; measuring from the group start (not the
+// previous value) stops long chains from collapsing together.
 void alignValues(const std::vector<double *> &values, double tolerance)
 {
-	std::vector<double> anchors;
-	for (double *v : values) {
-		bool snapped = false;
-		for (double a : anchors) {
-			if (std::abs(*v - a) <= tolerance) {
-				*v = a;
-				snapped = true;
-				break;
-			}
+	std::vector<double *> sorted = values;
+	std::sort(sorted.begin(), sorted.end(), [](const double *a, const double *b) { return *a < *b; });
+	double groupStart = 0.0;
+	for (size_t i = 0; i < sorted.size(); ++i) {
+		if (i == 0 || *sorted[i] - groupStart > tolerance) {
+			groupStart = *sorted[i];
 		}
-		if (!snapped) {
-			anchors.push_back(*v);
-		}
+		*sorted[i] = groupStart;
 	}
 }
 

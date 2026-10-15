@@ -46,6 +46,10 @@ std::optional<Mat3> quadToQuad(const Quad &from, const Quad &to);
 // the condition for a well-behaved projective mapping across its interior.
 bool isConvex(const Quad &q);
 
+// Moves and scales a quad so its bounding box becomes (x, y, w, h), keeping
+// its shape (e.g. a corner-pin warp) intact.
+Quad remapToBounds(const Quad &q, double x, double y, double w, double h);
+
 // Largest rect with the source aspect ratio centered inside dstW x dstH,
 // returned as a quad in dst units (letterbox / pillarbox).
 Quad fitQuad(double srcW, double srcH, double dstW, double dstH);

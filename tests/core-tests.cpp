@@ -20,7 +20,7 @@ static void check(bool ok, const char *expr, int line)
 
 #define CHECK(cond) check((cond), #cond, __LINE__)
 
-static bool near(Vec2 a, Vec2 b, double eps = 1e-9)
+static bool approx(Vec2 a, Vec2 b, double eps = 1e-9)
 {
 	return std::abs(a.x - b.x) < eps && std::abs(a.y - b.y) < eps;
 }
@@ -32,7 +32,7 @@ static void testCornersMapExactly()
 	auto h = quadToQuad(from, to);
 	CHECK(h.has_value());
 	for (int i = 0; i < 4; ++i) {
-		CHECK(near(h->apply(from[i]), to[i]));
+		CHECK(approx(h->apply(from[i]), to[i]));
 	}
 }
 
@@ -40,7 +40,7 @@ static void testRectToRectIsAffineScale()
 {
 	auto h = quadToQuad(rectQuad(0, 0, 1, 1), rectQuad(0.25, 0.5, 0.5, 0.25));
 	CHECK(h.has_value());
-	CHECK(near(h->apply({0.5, 0.5}), {0.5, 0.625}));
+	CHECK(approx(h->apply({0.5, 0.5}), {0.5, 0.625}));
 	CHECK(std::abs((*h)(2, 0)) < 1e-12);
 	CHECK(std::abs((*h)(2, 1)) < 1e-12);
 }
@@ -53,7 +53,7 @@ static void testInverseRoundTrip()
 	auto hi = quadToQuad(b, a);
 	CHECK(h && hi);
 	Vec2 p{0.7, 0.4};
-	CHECK(near(hi->apply(h->apply(p)), p, 1e-7));
+	CHECK(approx(hi->apply(h->apply(p)), p, 1e-7));
 }
 
 static void testDegenerateQuadFails()
@@ -74,8 +74,8 @@ static void testFitQuadLetterbox()
 {
 	// 4:3 surface in a 16:9 window -> pillarbox.
 	Quad q = fitQuad(640, 480, 1920, 1080);
-	CHECK(near(q[0], {240, 0}));
-	CHECK(near(q[2], {1680, 1080}));
+	CHECK(approx(q[0], {240, 0}));
+	CHECK(approx(q[2], {1680, 1080}));
 }
 
 static void testBuildRenderSkipsDisabledSlices()
@@ -93,7 +93,7 @@ static void testBuildRenderSkipsDisabledSlices()
 	OutputRender r = buildRender(layout, layout.outputs[0], false);
 	CHECK(r.slices.size() == 1);
 	// Window centre samples the centre of the input quad.
-	CHECK(near(r.slices[0].outputToInput.apply({0.5, 0.5}), {0.25, 0.25}));
+	CHECK(approx(r.slices[0].outputToInput.apply({0.5, 0.5}), {0.25, 0.25}));
 
 	Output preview;
 	preview.kind = OutputKind::Preview;
@@ -115,8 +115,8 @@ static void testArrangeNativeSizeWhenItFits()
 	// Three 640x480 CRTs on a 1920x1080 canvas sit side by side at 1:1.
 	auto rects = arrangeOnCanvas({{640, 480}, {640, 480}, {640, 480}}, {1920, 1080});
 	CHECK(rects.size() == 3);
-	CHECK(near(rects[1][0], {640.0 / 1920, 0}));
-	CHECK(near(rects[2][2], {1.0, 480.0 / 1080}));
+	CHECK(approx(rects[1][0], {640.0 / 1920, 0}));
+	CHECK(approx(rects[2][2], {1.0, 480.0 / 1080}));
 }
 
 static void testArrangeWrapsAndScales()
@@ -159,9 +159,9 @@ static void testArrangeLikeDesktop()
 	// After alignment the span is 2048 x 1536 (top row snapped to the left
 	// edge and bottom row top), scaled by 1080 / 1536.
 	const double s = 1080.0 / 1536.0;
-	CHECK(near(rects[2][0], {0, 0}));
-	CHECK(near(rects[0][0], {0, 768 * s / 1080}));
-	CHECK(near(rects[1][0], {1024 * s / 1920, 768 * s / 1080}));
+	CHECK(approx(rects[2][0], {0, 0}));
+	CHECK(approx(rects[0][0], {0, 768 * s / 1080}));
+	CHECK(approx(rects[1][0], {1024 * s / 1920, 768 * s / 1080}));
 	CHECK(std::abs(rects[0][0].y - rects[1][0].y) < 1e-12);
 }
 
@@ -180,8 +180,8 @@ static void testFitCanvasToSlices()
 	CHECK(std::abs(fit.canvas.height - 1536) < 1e-9);
 	// Arrangement kept, margin trimmed: the bottom-right box fills the
 	// bottom-right quadrant.
-	CHECK(near(fit.inputs[2][0], {0.5, 0.5}));
-	CHECK(near(fit.inputs[2][2], {1.0, 1.0}));
+	CHECK(approx(fit.inputs[2][0], {0.5, 0.5}));
+	CHECK(approx(fit.inputs[2][2], {1.0, 1.0}));
 }
 
 static void testFitCanvasRespectsMaxSide()
@@ -192,8 +192,102 @@ static void testFitCanvasRespectsMaxSide()
 	CHECK(std::fmod(fit.canvas.width, 2.0) == 0 && std::fmod(fit.canvas.height, 2.0) == 0);
 }
 
+static void testConcaveQuadIsNotConvex()
+{
+	// Arrow head: one corner pushed inside.
+	Quad concave = {Vec2{0, 0}, Vec2{1, 0}, Vec2{0.3, 0.3}, Vec2{0, 1}};
+	CHECK(!isConvex(concave));
+	// Same shape at a tiny scale is judged the same way.
+	Quad tiny = concave;
+	for (Vec2 &p : tiny) {
+		p = {p.x * 1e-4, p.y * 1e-4};
+	}
+	CHECK(!isConvex(tiny));
+	CHECK(isConvex(rectQuad(0, 0, 1e-4, 1e-4)));
+}
+
+static void testBuildRenderRejectsBadQuads()
+{
+	Layout layout;
+	Output out;
+	out.id = "output-1";
+	Slice bowtie;
+	bowtie.output = {Vec2{0, 0}, Vec2{1, 1}, Vec2{1, 0}, Vec2{0, 1}};
+	Slice degenerate;
+	degenerate.input = {Vec2{0, 0}, Vec2{1, 0}, Vec2{2, 0}, Vec2{0, 1}};
+	Slice concave;
+	concave.output = {Vec2{0, 0}, Vec2{1, 0}, Vec2{0.3, 0.3}, Vec2{0, 1}};
+	Slice good;
+	out.slices = {bowtie, degenerate, concave, good};
+	layout.outputs.push_back(out);
+	CHECK(buildRender(layout, layout.outputs[0], false).slices.size() == 1);
+}
+
+static void testApplyOnHorizonIsFinite()
+{
+	Mat3 h;
+	h.m = {1, 0, 0, 0, 1, 0, 1, 0, 0}; // w = x, zero at x = 0
+	Vec2 p = h.apply({0, 1});
+	CHECK(std::isfinite(p.x) && std::isfinite(p.y));
+}
+
+static void testRemapToBoundsKeepsShape()
+{
+	Quad warp = {Vec2{0.1, 0}, Vec2{1, 0.2}, Vec2{0.9, 1}, Vec2{0, 0.8}};
+	Quad r = remapToBounds(warp, 2, 3, 4, 5);
+	CHECK(approx(r[0], {2 + 0.4, 3}));
+	CHECK(approx(r[1], {6, 3 + 1}));
+	auto b = quadBounds(r);
+	CHECK(std::abs(b[0] - 2) < 1e-12 && std::abs(b[1] - 3) < 1e-12);
+	CHECK(std::abs(b[2] - 4) < 1e-12 && std::abs(b[3] - 5) < 1e-12);
+}
+
+static void testAlignToleranceBoundary()
+{
+	// Tops 32 px apart align (tolerance is inclusive); 33 px apart do not.
+	auto aligned = arrangeLikeDesktop({{0, 0, 100, 100}, {100, 32, 100, 100}}, {1000, 1000}, 32.0);
+	CHECK(std::abs(aligned[0][0].y - aligned[1][0].y) < 1e-12);
+	auto apart = arrangeLikeDesktop({{0, 0, 100, 100}, {100, 33, 100, 100}}, {1000, 1000}, 32.0);
+	CHECK(std::abs(apart[0][0].y - apart[1][0].y) > 1e-6);
+}
+
+static void testAlignIsOrderIndependent()
+{
+	// 0, 30, 60 with tolerance 32: 0 and 30 group, 60 stays separate,
+	// whatever order the displays are listed in.
+	std::vector<Rect> forward = {{0, 0, 10, 10}, {0, 30, 10, 10}, {0, 60, 10, 10}};
+	std::vector<Rect> reverse = {forward[2], forward[1], forward[0]};
+	auto a = arrangeLikeDesktop(forward, {1000, 1000}, 32.0);
+	auto b = arrangeLikeDesktop(reverse, {1000, 1000}, 32.0);
+	for (int i = 0; i < 3; ++i) {
+		CHECK(approx(a[i][0], b[2 - i][0]));
+	}
+	CHECK(std::abs(a[0][0].y - a[1][0].y) < 1e-12);
+	CHECK(std::abs(a[1][0].y - a[2][0].y) > 1e-6);
+}
+
+static void testFitCanvasWithWarpedInput()
+{
+	// A keystoned input still fits by its bounding box and keeps its shape.
+	Quad warp = {Vec2{0.1, 0.1}, Vec2{0.5, 0.15}, Vec2{0.45, 0.6}, Vec2{0.15, 0.55}};
+	CanvasFit fit = fitCanvasToSlices({warp}, {{800, 600}}, {1920, 1080});
+	auto b = quadBounds(fit.inputs[0]);
+	CHECK(approx({b[0], b[1]}, {0, 0}) && approx({b[2], b[3]}, {1, 1}));
+	CHECK(isConvex(fit.inputs[0]));
+	// Bounding box was 0.4 x 0.5 of 1920x1080 = 768 x 540; needs 800x600.
+	const double scale = std::max(800.0 / 768.0, 600.0 / 540.0);
+	CHECK(std::abs(fit.canvas.width - 2.0 * std::round(768 * scale / 2.0)) < 1e-9);
+}
+
 int main()
 {
+	testConcaveQuadIsNotConvex();
+	testBuildRenderRejectsBadQuads();
+	testApplyOnHorizonIsFinite();
+	testRemapToBoundsKeepsShape();
+	testAlignToleranceBoundary();
+	testAlignIsOrderIndependent();
+	testFitCanvasWithWarpedInput();
 	testFitCanvasToSlices();
 	testFitCanvasRespectsMaxSide();
 	testArrangeLikeDesktop();

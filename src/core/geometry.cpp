@@ -32,6 +32,11 @@ Vec2 Mat3::apply(Vec2 p) const
 	double x = a(0, 0) * p.x + a(0, 1) * p.y + a(0, 2);
 	double y = a(1, 0) * p.x + a(1, 1) * p.y + a(1, 2);
 	double w = a(2, 0) * p.x + a(2, 1) * p.y + a(2, 2);
+	// Points on the horizon line (w == 0) map to infinity; clamp so callers
+	// get a large finite value instead of inf/NaN.
+	if (std::abs(w) < kEpsilon) {
+		w = w < 0 ? -kEpsilon : kEpsilon;
+	}
 	return {x / w, y / w};
 }
 
@@ -119,13 +124,22 @@ std::optional<Mat3> quadToQuad(const Quad &from, const Quad &to)
 
 bool isConvex(const Quad &q)
 {
+	// Cross products scale with the square of the quad size, so compare
+	// against a tolerance relative to it.
+	auto b = quadBounds(q);
+	const double size = std::max(b[2], b[3]);
+	if (size <= 0) {
+		return false;
+	}
+	const double tolerance = 1e-9 * size * size;
+
 	int sign = 0;
 	for (size_t i = 0; i < 4; ++i) {
 		const Vec2 &a = q[i];
 		const Vec2 &b = q[(i + 1) % 4];
 		const Vec2 &c = q[(i + 2) % 4];
 		double cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
-		if (std::abs(cross) < kEpsilon) {
+		if (std::abs(cross) < tolerance) {
 			return false;
 		}
 		int s = cross > 0 ? 1 : -1;
@@ -136,6 +150,18 @@ bool isConvex(const Quad &q)
 		}
 	}
 	return true;
+}
+
+Quad remapToBounds(const Quad &q, double x, double y, double w, double h)
+{
+	auto b = quadBounds(q);
+	Quad r;
+	for (size_t i = 0; i < 4; ++i) {
+		double u = b[2] > 0 ? (q[i].x - b[0]) / b[2] : 0.0;
+		double v = b[3] > 0 ? (q[i].y - b[1]) / b[3] : 0.0;
+		r[i] = {x + u * w, y + v * h};
+	}
+	return r;
 }
 
 Quad fitQuad(double srcW, double srcH, double dstW, double dstH)
