@@ -85,9 +85,16 @@ target_sources(
 set_target_properties(obs-projection-mapping PROPERTIES AUTOMOC ON PREFIX "")
 target_compile_definitions(obs-projection-mapping PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 
-# Layout serialization only needs libobs's obs_data, so it is a separate
-# library that tests can link without the frontend or Qt.
-add_library(projection-store STATIC src/plugin/layout-store.cpp src/plugin/layout-store.hpp)
+# Layout and mixer serialization only need libobs's obs_data, so they are a
+# separate library that tests can link without the frontend or Qt.
+add_library(
+  projection-store
+  STATIC
+  src/plugin/layout-store.cpp
+  src/plugin/layout-store.hpp
+  src/plugin/mixer/mixer-store.cpp
+  src/plugin/mixer/mixer-store.hpp
+)
 target_link_libraries(projection-store PUBLIC projection-core OBS::libobs)
 
 target_link_libraries(
@@ -99,6 +106,9 @@ if(BUILD_TESTING)
   add_executable(layout-store-tests tests/layout-store-tests.cpp)
   target_link_libraries(layout-store-tests PRIVATE projection-store)
   add_test(NAME layout-store-tests COMMAND layout-store-tests)
+  add_executable(mixer-store-tests tests/mixer-store-tests.cpp)
+  target_link_libraries(mixer-store-tests PRIVATE projection-store)
+  add_test(NAME mixer-store-tests COMMAND mixer-store-tests)
   # obs.dll is in the SDK; its own dependencies (FFmpeg, zlib, ...) are in
   # the OBS prebuilt dependencies. Without them Windows shows a loader
   # dialog and the test hangs.
@@ -108,7 +118,7 @@ if(BUILD_TESTING)
       list(APPEND _test_path "PATH=path_list_prepend:${_dep}/bin")
     endif()
   endforeach()
-  set_tests_properties(layout-store-tests PROPERTIES ENVIRONMENT_MODIFICATION "${_test_path}")
+  set_tests_properties(layout-store-tests mixer-store-tests PROPERTIES ENVIRONMENT_MODIFICATION "${_test_path}")
 endif()
 
 # Installs with the same layout as an OBS install or build rundir, so
