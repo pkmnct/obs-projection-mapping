@@ -1,0 +1,59 @@
+// Draws one slice: geometry is the slice output quad in window pixels, and
+// each fragment is mapped back to a surface UV through a homography.
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+// Rows of the 3x3 normalized window -> normalized surface homography H.
+// Passed as vectors rather than a matrix so there is no row/column-major
+// ambiguity between backends (OBS uploads matrices raw; HLSL reads them
+// column-major).
+uniform float3 h_row0;
+uniform float3 h_row1;
+uniform float3 h_row2;
+
+sampler_state linear_clamp {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertIn {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0; // normalized window coordinates of the vertex
+};
+
+struct VertOut {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertOut VSMapped(VertIn v)
+{
+	VertOut o;
+	o.pos = mul(float4(v.pos.xyz, 1.0), ViewProj);
+	o.uv = v.uv;
+	return o;
+}
+
+float4 PSMapped(VertOut v) : TARGET
+{
+	float3 p = float3(v.uv, 1.0);
+	float3 h = float3(dot(h_row0, p), dot(h_row1, p), dot(h_row2, p));
+	float2 uv = h.xy / h.z;
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+		return float4(0.0, 0.0, 0.0, 1.0);
+
+	// The canvas texture is premultiplied; composite over black.
+	float4 rgba = image.Sample(linear_clamp, uv);
+	return float4(rgba.rgb, 1.0);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSMapped(v);
+		pixel_shader  = PSMapped(v);
+	}
+}

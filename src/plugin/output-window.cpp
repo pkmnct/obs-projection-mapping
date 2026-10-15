@@ -1,0 +1,137 @@
+#include "plugin/output-window.hpp"
+#include "plugin/renderer.hpp"
+
+#include <QCloseEvent>
+#include <QScreen>
+#include <QWindow>
+#include <QtGui/qscreen_platform.h>
+
+#include <windows.h>
+
+namespace pm {
+
+OutputWindow::OutputWindow(QScreen *screen, OutputKind kind)
+	: QWidget(nullptr, Qt::Window | Qt::FramelessWindowHint | (kind == OutputKind::Projection
+									   ? Qt::Tool | Qt::WindowStaysOnTopHint
+									   : Qt::WindowFlags())),
+	  screen_(screen),
+	  kind_(kind)
+{
+	setAttribute(Qt::WA_PaintOnScreen);
+	setAttribute(Qt::WA_StaticContents);
+	setAttribute(Qt::WA_NoSystemBackground);
+	setAttribute(Qt::WA_OpaquePaintEvent);
+	setAttribute(Qt::WA_DontCreateNativeAncestors);
+	setAttribute(Qt::WA_NativeWindow);
+	setAttribute(Qt::WA_DeleteOnClose, false);
+
+	if (kind == OutputKind::Projection) {
+		setCursor(Qt::BlankCursor);
+	}
+	setWindowTitle(kind == OutputKind::Projection ? QStringLiteral("Projection Output")
+						      : QStringLiteral("Projection Preview"));
+
+	// Borderless window covering the monitor rather than Qt fullscreen state:
+	// Qt picks the fullscreen screen itself and can leave every window on
+	// the monitor it was created on. Place it on the target screen before
+	// the native window exists, then pin it to the exact monitor rect.
+	setScreen(screen);
+	setGeometry(screen->geometry());
+	show();
+	placeOnScreen();
+}
+
+void OutputWindow::placeOnScreen()
+{
+	auto *native = screen_->nativeInterface<QNativeInterface::QWindowsScreen>();
+	MONITORINFO info = {};
+	info.cbSize = sizeof(info);
+	if (!native || !GetMonitorInfoW(native->handle(), &info)) {
+		blog(LOG_WARNING, "[projection-mapping] could not query monitor for %s",
+		     qUtf8Printable(screen_->name()));
+		return;
+	}
+
+	const RECT &r = info.rcMonitor;
+	HWND hwnd = (HWND)winId();
+	HWND insertAfter = kind_ == OutputKind::Projection ? HWND_TOPMOST : HWND_TOP;
+	SetWindowPos(hwnd, insertAfter, r.left, r.top, r.right - r.left, r.bottom - r.top,
+		     SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+
+	RECT actual = {};
+	GetWindowRect(hwnd, &actual);
+	blog(LOG_INFO, "[projection-mapping] output window on %s: monitor (%ld,%ld %ldx%ld), window (%ld,%ld %ldx%ld)",
+	     qUtf8Printable(screen_->name()), r.left, r.top, r.right - r.left, r.bottom - r.top, actual.left,
+	     actual.top, actual.right - actual.left, actual.bottom - actual.top);
+}
+
+OutputWindow::~OutputWindow()
+{
+	if (display_) {
+		obs_display_remove_draw_callback(display_, drawCallback, this);
+		obs_display_destroy(display_);
+		display_ = nullptr;
+	}
+}
+
+void OutputWindow::setRender(OutputRender render)
+{
+	std::lock_guard lock(renderMutex_);
+	render_ = std::move(render);
+}
+
+QSize OutputWindow::pixelSize() const
+{
+	return size() * devicePixelRatioF();
+}
+
+void OutputWindow::createDisplay()
+{
+	if (display_ || !windowHandle() || !windowHandle()->isExposed()) {
+		return;
+	}
+
+	QSize size = pixelSize();
+	gs_init_data info = {};
+	info.cx = size.width();
+	info.cy = size.height();
+	info.format = GS_BGRA;
+	info.zsformat = GS_ZS_NONE;
+	info.window.hwnd = (HWND)windowHandle()->winId();
+
+	display_ = obs_display_create(&info, 0xFF000000);
+	if (display_) {
+		obs_display_add_draw_callback(display_, drawCallback, this);
+	}
+}
+
+void OutputWindow::drawCallback(void *param, uint32_t cx, uint32_t cy)
+{
+	auto *self = static_cast<OutputWindow *>(param);
+	std::lock_guard lock(self->renderMutex_);
+	render::drawOutput(self->render_, cx, cy);
+}
+
+void OutputWindow::paintEvent(QPaintEvent *event)
+{
+	createDisplay();
+	QWidget::paintEvent(event);
+}
+
+void OutputWindow::resizeEvent(QResizeEvent *event)
+{
+	QWidget::resizeEvent(event);
+	createDisplay();
+	if (display_ && isVisible()) {
+		QSize size = pixelSize();
+		obs_display_resize(display_, size.width(), size.height());
+	}
+}
+
+void OutputWindow::closeEvent(QCloseEvent *event)
+{
+	// Outputs are owned by the controller; ignore Alt+F4 and friends.
+	event->ignore();
+}
+
+} // namespace pm

@@ -1,0 +1,27 @@
+{
+  "version": 8,
+  "cmakeMinimumRequired": {"major": 3, "minor": 28, "patch": 0},
+  "configurePresets": [
+    {
+      "name": "windows-x64",
+      "displayName": "Windows x64 (OBS source build)",
+      "description": "Builds against an OBS source checkout. Set OBS_SOURCE_DIR to the checkout; it must be built and have its SDK installed to build_x64/sdk (see README).",
+      "generator": "Visual Studio 18 2026",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build_x64",
+      "cacheVariables": {
+        "CMAKE_PREFIX_PATH": "$env{OBS_SOURCE_DIR}/build_x64/sdk;$env{OBS_SOURCE_DIR}/.deps/obs-deps-qt6-2026-07-15-x64;$env{OBS_SOURCE_DIR}/.deps/obs-deps-2026-07-15-x64"
+      }
+    },
+    {
+      "name": "core-only",
+      "displayName": "Core library and tests only (no OBS)",
+      "binaryDir": "${sourceDir}/build_core",
+      "cacheVariables": {"PM_BUILD_PLUGIN": "OFF"}
+    }
+  ],
+  "buildPresets": [
+    {"name": "windows-x64", "configurePreset": "windows-x64", "configuration": "RelWithDebInfo"},
+    {"name": "core-only", "configurePreset": "core-only", "configuration": "Debug"}
+  ]
+}
