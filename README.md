@@ -87,8 +87,8 @@ keeps **Outputs live**, **Test pattern** and **Identify** at hand during a show.
 ### Safety
 
 Output windows are borderless, always on top and hide the cursor. To get
-out of them at any time, press **Ctrl+Shift+F12** (the "Projection
-Mapping: Turn outputs off" hotkey; rebind it, or bind "Toggle outputs
+out of them at any time, use the "Projection Mapping: Turn outputs off"
+hotkey (default **Ctrl+Shift+F12**; rebind it, or bind "Toggle outputs
 live" and "Toggle test pattern", in **Settings > Hotkeys**). Projection
 outputs never default to the monitor OBS is on, choosing it asks for
 confirmation, and outputs are not turned back on at startup while one would

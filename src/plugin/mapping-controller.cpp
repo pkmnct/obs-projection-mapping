@@ -79,7 +79,9 @@ void MappingController::pushUndo()
 
 void MappingController::undo()
 {
-	if (undo_.empty()) {
+	// During a drag the layout is mid-edit; restoring a snapshot under it
+	// would desynchronize history from what is on screen.
+	if (inSliceEdit_ || undo_.empty()) {
 		return;
 	}
 	redo_.push_back(std::move(layout_));
@@ -91,7 +93,7 @@ void MappingController::undo()
 
 void MappingController::redo()
 {
-	if (redo_.empty()) {
+	if (inSliceEdit_ || redo_.empty()) {
 		return;
 	}
 	undo_.push_back(std::move(layout_));
@@ -280,9 +282,11 @@ bool MappingController::fitCanvasToSlices(QString *error)
 
 void MappingController::beginSliceEdit()
 {
+	// The undo step is recorded lazily on the first real change, so a click
+	// that only selects a box leaves history (including redo) untouched.
 	if (!inSliceEdit_) {
-		pushUndo();
 		inSliceEdit_ = true;
+		sliceEditChanged_ = false;
 	}
 }
 
@@ -292,9 +296,28 @@ void MappingController::previewSliceInput(const std::string &outputId, int slice
 	if (!o || slice < 0 || slice >= (int)o->slices.size()) {
 		return;
 	}
+	Quad &current = o->slices[slice].input;
+	bool same = true;
+	for (size_t i = 0; i < 4; ++i) {
+		same = same && current[i].x == input[i].x && current[i].y == input[i].y;
+	}
+	if (same) {
+		return;
+	}
+	if (!sliceEditChanged_) {
+		pushUndo(); // snapshot taken before this first change
+		sliceEditChanged_ = true;
+	}
+	o = layout_.find(outputId); // pushUndo copied the layout; re-find
 	o->slices[slice].input = input;
 	updateRenders();
 	emit sliceEdited();
+	if (!inSliceEdit_) {
+		// Not inside begin/end: treat as a single committed step.
+		sliceEditChanged_ = false;
+		emit layoutChanged();
+		saveTimer_->start();
+	}
 }
 
 void MappingController::endSliceEdit()
@@ -303,6 +326,10 @@ void MappingController::endSliceEdit()
 		return;
 	}
 	inSliceEdit_ = false;
+	if (!sliceEditChanged_) {
+		return; // selection only: no refresh, no save
+	}
+	sliceEditChanged_ = false;
 	emit layoutChanged();
 	saveTimer_->start();
 }
@@ -372,8 +399,13 @@ bool MappingController::setCanvasSize(QSize size, QString *error)
 	write({(uint64_t)base.width(), (uint64_t)base.height(), (uint64_t)output.width(), (uint64_t)output.height()});
 	obs_frontend_reset_video();
 
-	const QSize applied = canvasSize();
-	if (applied != base) {
+	// Read the video info directly: canvasSize() falls back to 1920x1080
+	// when video is unavailable (e.g. a failed reset), which would make a
+	// failed request for exactly 1920x1080 look like success.
+	struct obs_video_info ovi;
+	const bool haveVideo = obs_get_video_info(&ovi);
+	const QSize applied = haveVideo ? QSize((int)ovi.base_width, (int)ovi.base_height) : QSize();
+	if (!haveVideo || applied != base) {
 		// Put the profile back the way it was, in memory and in effect.
 		write(previous);
 		obs_frontend_reset_video();
@@ -488,6 +520,7 @@ void MappingController::resetForCollectionChange()
 {
 	saveTimer_->stop();
 	inSliceEdit_ = false;
+	sliceEditChanged_ = false;
 	setLive(false);
 	closeAll();
 	layout_ = {};

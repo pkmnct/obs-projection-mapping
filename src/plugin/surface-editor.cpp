@@ -99,6 +99,7 @@ void SurfaceEditor::showEvent(QShowEvent *event)
 
 void SurfaceEditor::hideEvent(QHideEvent *event)
 {
+	finishDrag();
 	QWidget::hideEvent(event);
 	if (snapshot_) {
 		snapshot_->setActive(false);
@@ -443,6 +444,19 @@ void SurfaceEditor::mouseMoveEvent(QMouseEvent *event)
 }
 
 void SurfaceEditor::mouseReleaseEvent(QMouseEvent *)
+{
+	finishDrag();
+}
+
+void SurfaceEditor::focusOutEvent(QFocusEvent *event)
+{
+	// A lost mouse release must not leave an edit open (which would also
+	// keep undo/redo disabled).
+	finishDrag();
+	QWidget::focusOutEvent(event);
+}
+
+void SurfaceEditor::finishDrag()
 {
 	if (drag_ != Drag::None) {
 		controller_->endSliceEdit();

@@ -73,7 +73,8 @@ ControlDock::ControlDock(MappingController *controller, QWidget *openEditorTarge
 	root->addWidget(status_);
 	root->addStretch();
 
-	status_->setToolTip("Ctrl+Shift+F12 turns outputs off (configurable in Settings > Hotkeys)");
+	status_->setToolTip("The \"Projection Mapping: Turn outputs off\" hotkey (default Ctrl+Shift+F12, "
+			    "configurable in Settings > Hotkeys) turns outputs off");
 	connect(liveCheck_, &QCheckBox::toggled, controller_, &MappingController::setLive);
 	connect(testPatternCheck_, &QCheckBox::toggled, controller_, &MappingController::setTestPattern);
 	connect(identify, &QPushButton::clicked, controller_, &MappingController::identify);

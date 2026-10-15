@@ -563,7 +563,8 @@ void MappingEditor::commitOutputFields()
 				this, "Monitor OBS is on",
 				"This is the monitor OBS is on. A live projection output covers it completely "
 				"(no border, always on top, no cursor).\n\n"
-				"To get back, press Ctrl+Shift+F12 (the \"Turn outputs off\" hotkey). Outputs are "
+				"To get back, use the \"Projection Mapping: Turn outputs off\" hotkey (default "
+				"Ctrl+Shift+F12; see Settings > Hotkeys). Outputs are "
 				"not turned back on automatically at startup while this is set.\n\n"
 				"Use this monitor anyway?",
 				QMessageBox::Yes | QMessageBox::No, QMessageBox::No);

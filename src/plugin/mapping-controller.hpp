@@ -57,9 +57,12 @@ public:
 	// positions are undoable; the canvas size itself is not.
 	bool fitCanvasToSlices(QString *error);
 
-	// Interactive edits (dragging in the arrangement view): begin records
-	// one undo step, preview updates the outputs live without notifying
-	// layout listeners, end commits and schedules a save.
+	// Interactive edits (dragging in the arrangement view): preview updates
+	// the outputs live without notifying layout listeners, and the first
+	// real change records one undo step; end commits and schedules a save.
+	// An edit that changed nothing (a click that only selects) leaves
+	// history, the panels and the saved file alone. Undo and redo are
+	// ignored while an edit is in progress.
 	void beginSliceEdit();
 	void previewSliceInput(const std::string &outputId, int slice, const Quad &input);
 	void endSliceEdit();
@@ -147,6 +150,7 @@ private:
 	std::vector<Layout> undo_;
 	std::vector<Layout> redo_;
 	bool inSliceEdit_ = false;
+	bool sliceEditChanged_ = false; // an undo step was recorded for this edit
 
 	bool live_ = false;
 	bool testPattern_ = false;

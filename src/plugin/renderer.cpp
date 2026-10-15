@@ -205,6 +205,7 @@ bool init()
 	if (!mappingEffect) {
 		blog(LOG_ERROR, "[projection-mapping] failed to compile projection.effect: %s", errors ? errors : "");
 		bfree(errors);
+		shutdown(); // releases the vertex buffer created above
 		return false;
 	}
 	bfree(errors);

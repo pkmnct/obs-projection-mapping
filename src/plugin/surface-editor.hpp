@@ -44,6 +44,7 @@ protected:
 	void keyPressEvent(QKeyEvent *event) override;
 	void showEvent(QShowEvent *event) override;
 	void hideEvent(QHideEvent *event) override;
+	void focusOutEvent(QFocusEvent *event) override;
 
 private:
 	struct Item {
@@ -74,6 +75,7 @@ private:
 	Quad moved(QPointF mouse, bool snap) const;
 	Quad resized(QPointF mouse, bool snap, bool keepAspect) const;
 	void applyInput(const Quad &input);
+	void finishDrag(); // commit any edit in progress
 
 	MappingController *controller_;
 	std::unique_ptr<CanvasSnapshot> snapshot_;
