@@ -20,6 +20,7 @@ class QMenu;
 class QToolButton;
 class QPushButton;
 class QScrollArea;
+class QShortcut;
 class QSlider;
 class QStackedWidget;
 class QTimer;
@@ -35,7 +36,7 @@ class LibraryTile;
 
 // The VJ Mixer dock: a snapshot bar, one lane per channel (pre-fader live
 // preview, source picker, fader and hue synced both ways with MIDI, grid,
-// distort, blend, mute, fit and media transport), a master strip, and a
+// distort, chroma key, blend, mute, fit and media transport), a master strip, and a
 // library of live source tiles to drag onto lanes.
 class MixerDock : public QWidget {
 	Q_OBJECT
@@ -46,10 +47,15 @@ public:
 
 	// The latest atlas frame; previews paint their slice of it.
 	const QImage &frame() const { return frame_; }
+	// Number of the atlas readback frame() holds; a request change shows
+	// from two readbacks later.
+	uint64_t atlasFrame() const;
 
 	int selectedChannel() const { return selected_; }
 	void selectChannel(int channel);
 	void loadIntoSelected(const std::string &uuid);
+	// Lets the lane's preview pick its key colour (or stops it).
+	void pickKeyColor(int channel, bool picking);
 
 	// Library management, also used by the tiles.
 	const std::string &selectedSource() const { return selectedSource_; }
@@ -76,6 +82,9 @@ protected:
 private:
 	void onStructureChanged();
 	void rebuildLanes();
+	void updateLanePreviews();
+	void updateEscapes();
+	bool anyPicking() const;
 	void rebuildLibrary();
 	void layoutLibrary(bool force);
 	void refreshControls();
@@ -110,6 +119,8 @@ private:
 	QHBoxLayout *snapshotBar_;
 	QHBoxLayout *lanesLayout_;
 	std::vector<MixerLane *> lanes_;
+	QShortcut *learnEscape_ = nullptr; // anywhere in OBS: cancels MIDI learn (and a pick)
+	QShortcut *pickEscape_ = nullptr;  // focus in the dock: cancels a key colour pick
 	std::vector<int> laneOrder_;
 
 	QVBoxLayout *masterRows_;

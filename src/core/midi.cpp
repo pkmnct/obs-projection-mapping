@@ -106,7 +106,7 @@ struct ParamEntry {
 	ParamInfo info;
 };
 
-const std::array<ParamEntry, 26> kParams = {{
+const std::array<ParamEntry, 30> kParams = {{
 	{Param::Opacity, {"opacity", "opacity", ParamKind::Continuous, 0, 1, false, true}},
 	{Param::Hue, {"hue", "hue", ParamKind::Continuous, -180, 180, false, true}},
 	{Param::Mute, {"mute", "mute", ParamKind::Switch, 0, 1, false, true}},
@@ -115,6 +115,10 @@ const std::array<ParamEntry, 26> kParams = {{
 	{Param::GridHeight, {"grid_height", "grid height", ParamKind::Continuous, 1, 32, true, true}},
 	{Param::DistortEnabled, {"distort", "distort on/off", ParamKind::Switch, 0, 1, false, true}},
 	{Param::DistortAmount, {"distort_amount", "distort amount", ParamKind::Continuous, 0, 100, false, true}},
+	{Param::KeyEnabled, {"key", "chroma key on/off", ParamKind::Switch, 0, 1, false, true}},
+	{Param::KeySimilarity, {"key_similarity", "key similarity", ParamKind::Continuous, 1, 1000, true, true}},
+	{Param::KeySmoothness, {"key_smoothness", "key smoothness", ParamKind::Continuous, 1, 1000, true, true}},
+	{Param::KeySpill, {"key_spill", "key spill reduction", ParamKind::Continuous, 1, 1000, true, true}},
 	{Param::TransitionMs, {"crossfade_ms", "crossfade time", ParamKind::Continuous, 0, 5000, true, true}},
 	{Param::NextSource, {"next_source", "next library source", ParamKind::Trigger, 0, 1, false, true}},
 	{Param::PreviousSource,

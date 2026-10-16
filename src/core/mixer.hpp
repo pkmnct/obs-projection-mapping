@@ -6,7 +6,7 @@
 //   Mix scene (Main Scene)
 //    +- CH n:     channel scene, holds only the Opacity filter (the fader)
 //        +- CH n FX: holds the loaded source and the channel effects
-//                    (hue, grid, distort); lane previews render this
+//                    (key, hue, grid, distort); lane previews render this
 //
 // Sources are referenced by UUID so renaming them breaks nothing. Item
 // placements are stored relative to the canvas so they survive switching
@@ -104,6 +104,7 @@ struct ChannelSnapshot {
 	std::string colorJson;   // Color Correction (hue)
 	std::string gridJson;    // Grid shader, plus its enabled state
 	std::string distortJson; // Distort shader, plus its enabled state
+	std::string keyJson;     // Chroma Key, plus its enabled state; empty in older snapshots
 	bool hasLevels = false;  // opacity and mute are included
 	double opacity = 1.0;
 	bool visible = true;
@@ -185,7 +186,9 @@ struct ChannelRecall {
 };
 
 // What recalling `target` over the live `current` state changes. Channels
-// that already match are skipped. A channel whose saved source no longer
+// that already match are skipped. The key is only compared when both have
+// one: a snapshot saved before channels had a key leaves it alone, and a
+// channel whose key filter is gone does not count as changed forever. A channel whose saved source no longer
 // exists is skipped entirely, rather than half applied. Levels are only
 // compared when the target has them.
 std::vector<ChannelRecall> snapshotRecallPlan(const Snapshot &current, const Snapshot &target,
