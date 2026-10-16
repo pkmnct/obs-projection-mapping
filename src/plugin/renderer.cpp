@@ -116,7 +116,14 @@ Quad toPixels(const Quad &q, double cx, double cy)
 // projectively, for aligning physical displays.
 void drawTestPattern(const SliceRender &slice, uint32_t cx, uint32_t cy)
 {
-	Quad px = toPixels(slice.output, cx, cy);
+	// One-pixel lines centered on the window edge are half outside it, and
+	// Metal drops them where D3D11 does not. Map the window onto
+	// [0.5, size - 0.5] so edge lines land on the outermost pixels.
+	Quad px = toPixels(slice.output, cx - 1.0, cy - 1.0);
+	for (Vec2 &p : px) {
+		p.x += 0.5;
+		p.y += 0.5;
+	}
 	auto squareToQuad = unitSquareToQuad(px);
 	if (!squareToQuad) {
 		return;
