@@ -157,10 +157,12 @@ VJ Library         holds every library source so none is destroyed
    Nothing already in the collection is changed or removed. Setup stops if
    `VJ Library`, `CH n` or `CH n FX` already exist, or if the mix scene
    exists and has sources in it: rename them, choose another mix scene in
-   Settings, or set up in a new scene collection.
+   Settings, or set up in a new scene collection. The mix scene cannot be
+   named like one of the mixer's own scenes.
 
-   The default mix scene changed from `Main Scene` to `VJ Mix`; collections
-   already set up keep the name they saved.
+   The default mix scene changed from `Main Scene` to `VJ Mix`. Collections
+   already set up keep the name they saved; one not set up yet keeps
+   `Main Scene` only while that scene is empty or missing.
 2. Connect a controller (see MIDI controllers below). Coming from
    obs-midi-mg, open **MIDI... > Mappings > Import from obs-midi-mg...**,
    then disable those bindings in obs-midi-mg so nothing acts twice.
@@ -173,8 +175,12 @@ tiles) and **VJ Master** (master fader and blackout). **Reset layout** in
 the VJ Mixer dock, or **Tools > Dock Layouts > Reset VJ Layout**, puts them
 in a default arrangement and leaves OBS's own docks alone; **Restore
 Previous Layout** undoes it. Setup can do the same if you tick "Arrange the
-VJ docks". **Save Current Layout...** keeps a named arrangement to switch
-back to later.
+plugin's docks". **Save Current Layout...** keeps a named arrangement to
+switch back to later.
+
+Upgrading from a build where the library and master were inside VJ Mixer:
+on the first start, if VJ Mixer is open, VJ Library and VJ Master open next
+to it. Otherwise find them under **Docks**.
 
 ### The dock
 

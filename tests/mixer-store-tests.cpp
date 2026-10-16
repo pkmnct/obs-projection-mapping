@@ -147,16 +147,11 @@ static void testNullAndEmpty()
 
 static void testOldDefaultMixScene()
 {
-	// Older builds saved their default "Main Scene" even when never set up;
-	// only a set-up collection keeps it.
+	// The old default is kept as saved; the mixer replaces it only when the
+	// scene could not be the mix scene (it needs the collection's scenes).
 	MixerState state;
 	state.settings.mixScene = "Main Scene";
-	CHECK(roundTrip(state).settings.mixScene == "VJ Mix");
-	state.configured = true;
 	CHECK(roundTrip(state).settings.mixScene == "Main Scene");
-	state.configured = false;
-	state.settings.mixScene = "Program Mix";
-	CHECK(roundTrip(state).settings.mixScene == "Program Mix");
 }
 
 int main()

@@ -12,6 +12,12 @@ namespace pm {
 void resetVjLayout(QMainWindow *mainWindow);
 void restorePreviousDockLayout(QMainWindow *mainWindow);
 
+// Once, on the first start with the split docks: if
+// VJ Mixer is open, shows VJ Library and VJ Master next to it. Their
+// controls used to be inside VJ Mixer, and OBS keeps docks a saved layout
+// does not mention hidden. Call once OBS has restored its layout.
+void showSplitDocksOnce(QMainWindow *mainWindow);
+
 // Named snapshots of the OBS main window's dock arrangement (which docks
 // are shown, where, and which are floating), so a layout can be switched
 // to and from the everyday one. Presets are global, not per scene

@@ -116,7 +116,8 @@ public:
 		const QImage &frame = dock_->frame();
 		const QRect target = targetRect();
 		OBSSourceAutoRelease source = obs_weak_source_get_source(weak_);
-		if (!source || target.isEmpty() || !frame.rect().contains(rect_) || !target.contains(pos)) {
+		if (!source || target.isEmpty() || !frame.rect().contains(rect_) || !target.contains(pos) ||
+		    dock_->atlasFrame() < readyFrame_) {
 			return std::nullopt;
 		}
 		const QPoint at(rect_.left() + (pos.x() - target.left()) * rect_.width() / target.width(),
@@ -148,7 +149,16 @@ public:
 		}
 		return n ? std::optional(QColor(r / n, g / n, b / n)) : std::nullopt;
 	}
-	void setAtlasRect(const QRect &rect) { rect_ = rect; }
+	// Frames already read back hold the old layout, so a box that moved or
+	// now holds another source draws from `readyFrame` on.
+	void setAtlasRect(const QRect &rect, uint64_t readyFrame = 0)
+	{
+		if (rect != rect_ || weak_.Get() != rectSource_) {
+			readyFrame_ = readyFrame;
+		}
+		rect_ = rect;
+		rectSource_ = weak_.Get();
+	}
 	void setCaption(const QString &caption)
 	{
 		caption_ = caption;
@@ -186,7 +196,7 @@ protected:
 		p.fillRect(rect(), Qt::black);
 		const QImage empty;
 		const QImage &frame = dock_ ? dock_->frame() : empty;
-		if (weak_ && !rect_.isEmpty() && frame.rect().contains(rect_)) {
+		if (weak_ && !rect_.isEmpty() && frame.rect().contains(rect_) && dock_->atlasFrame() >= readyFrame_) {
 			p.setRenderHint(QPainter::SmoothPixmapTransform);
 			p.drawImage(targetRect(), frame, rect_);
 		} else if (!empty_.isEmpty()) {
@@ -230,6 +240,8 @@ private:
 
 	OBSWeakSource weak_;
 	QRect rect_;
+	obs_weak_source_t *rectSource_ = nullptr; // compared only, never used
+	uint64_t readyFrame_ = 0;
 	QString caption_;
 	QString badge_;
 	QString empty_;
@@ -1444,8 +1456,8 @@ void MixerDock::runSetup()
 			emit resetLayoutRequested();
 		}
 	} else {
+		// Stays on the setup page while the problem is fixed.
 		setupStatus_->setText(report);
-		QMessageBox::warning(this, "Set up VJ Mixer", report);
 	}
 }
 
@@ -1453,7 +1465,9 @@ void MixerDock::onStructureChanged()
 {
 	const MixerState &state = mixer_->state();
 	pages_->setCurrentIndex(state.configured ? 1 : 0);
-	setupIntro_->setText(
+	if (!state.configured && introScene_ != state.settings.mixScene) {
+		introScene_ = state.settings.mixScene;
+		setupIntro_->setText(
 		QString("The VJ Mixer binds hardware and the dock to stable channels (CH 1, CH 2, ...) and loads "
 			"sources into them from a library, so swapping a source never needs a MIDI remap.\n\n"
 			"Set up adds a mix scene (\"%1\") with empty channels and a \"VJ Library\" scene next to "
@@ -1461,6 +1475,7 @@ void MixerDock::onStructureChanged()
 			"Nothing you have is changed or removed; if scenes with those names already exist, setup "
 			"stops.")
 			.arg(QString::fromStdString(state.settings.mixScene)));
+	}
 	if (libraryPanel_) {
 		libraryPanel_->setCurrentIndex(state.configured ? 1 : 0);
 	}
@@ -1677,8 +1692,11 @@ void MixerDock::updatePreviewRequests()
 		}
 	}
 	const std::vector<QRect> rects = atlas_->setRequests(std::move(requests));
+	// The new layout is rendered on the next tick and read back on the one
+	// after (as for a key colour pick).
+	const uint64_t ready = atlas_->frame() + 2;
 	for (size_t i = 0; i < views.size() && i < rects.size(); ++i) {
-		views[i]->setAtlasRect(rects[i]);
+		views[i]->setAtlasRect(rects[i], ready);
 	}
 }
 
@@ -1943,22 +1961,23 @@ void MixerDock::openSettings()
 	form->addRow(buttons);
 	connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
 	connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-	if (dialog.exec() != QDialog::Accepted) {
-		return;
-	}
-	s.mixScene = mixScene->currentText().trimmed().toStdString();
-	s.gridShader = grid->text().trimmed().toStdString();
-	s.distortShader = distort->text().trimmed().toStdString();
-	s.channelCount = count->value();
-	s.transitionMs = transition->value();
-	s.blackoutMs = blackout->value();
-	s.previewFps = fps->value();
-	s.livePreviews = live->isChecked();
-	s.snapshotsIncludeLevels = levels->isChecked();
-	s.defaultFit = (FitMode)defaultFit->currentData().toInt();
-	QString error;
-	if (!mixer_->setSettings(s, &error)) {
-		QMessageBox::warning(this, "VJ Mixer settings", error);
+	// A refused change reopens the dialog with every edit still in it.
+	while (dialog.exec() == QDialog::Accepted) {
+		s.mixScene = mixScene->currentText().trimmed().toStdString();
+		s.gridShader = grid->text().trimmed().toStdString();
+		s.distortShader = distort->text().trimmed().toStdString();
+		s.channelCount = count->value();
+		s.transitionMs = transition->value();
+		s.blackoutMs = blackout->value();
+		s.previewFps = fps->value();
+		s.livePreviews = live->isChecked();
+		s.snapshotsIncludeLevels = levels->isChecked();
+		s.defaultFit = (FitMode)defaultFit->currentData().toInt();
+		QString error;
+		if (mixer_->setSettings(s, &error)) {
+			return;
+		}
+		QMessageBox::warning(&dialog, "VJ Mixer settings", error + "\n\nNothing was changed yet.");
 	}
 }
 

@@ -1,11 +1,8 @@
 #include "plugin/mixer/channel-manager.hpp"
 
 #include <obs-frontend-api.h>
-#include <util/config-file.h>
 
 #include <QDateTime>
-#include <QDir>
-#include <QFile>
 #include <QFileInfo>
 #include <QStringList>
 #include <QTimer>
@@ -300,19 +297,26 @@ void ChannelManager::setState(MixerState state)
 
 bool ChannelManager::setSettings(const MixerSettings &settings, QString *error)
 {
-	// Channels past those ever created get new scenes; refuse to take over
-	// scenes of the same names (as setup does).
-	if (state_.configured) {
+	QString problem;
+	if (settings.mixScene != state_.settings.mixScene) {
+		problem = mixSceneProblem(settings.mixScene);
+	}
+	// Channels coming into view get scenes; refuse to take over ones of the
+	// same names that the mixer did not make (as setup does).
+	if (problem.isEmpty() && state_.configured) {
 		const int count = std::clamp(settings.channelCount, 1, kMaxChannels);
-		const QStringList taken = takenChannelScenes((int)state_.channels.size() + 1, count);
+		const QStringList taken = takenChannelScenes(shownCount() + 1, count, true);
 		if (!taken.isEmpty()) {
-			if (error) {
-				*error = QString("These already exist in this collection, and the mixer would take them "
-						 "over: %1.\nRename or remove them to raise the channel count.")
-						 .arg(taken.join(", "));
-			}
-			return false;
+			problem = QString("These already exist in this collection, and the mixer would take them "
+					  "over: %1.\nRename or remove them to raise the channel count.")
+					  .arg(taken.join(", "));
 		}
+	}
+	if (!problem.isEmpty()) {
+		if (error) {
+			*error = problem;
+		}
+		return false;
 	}
 	const bool countChanged = settings.channelCount != state_.settings.channelCount;
 	state_.settings = settings;
@@ -329,13 +333,24 @@ bool ChannelManager::setSettings(const MixerSettings &settings, QString *error)
 	return true;
 }
 
-QStringList ChannelManager::takenChannelScenes(int first, int last) const
+QStringList ChannelManager::takenChannelScenes(int first, int last, bool allowOwn) const
 {
+	// The mixer's own scenes: CH n has the Opacity filter and the CH n FX
+	// scene in it, CH n FX has the Color Correction filter.
+	auto own = [](obs_source_t *source, int ch, bool fx) {
+		if (!isScene(source)) {
+			return false;
+		}
+		OBSSourceAutoRelease filter = obs_source_get_filter_by_name(source, fx ? kColorFilter : kOpacityFilter);
+		return filter && (fx || obs_scene_find_source(obs_scene_from_source(source),
+							      channelFxSceneName(ch).c_str()));
+	};
 	QStringList taken;
 	for (int ch = first; ch <= last; ++ch) {
-		for (const std::string &name : {channelSceneName(ch), channelFxSceneName(ch)}) {
+		for (const bool fx : {false, true}) {
+			const std::string name = fx ? channelFxSceneName(ch) : channelSceneName(ch);
 			OBSSourceAutoRelease existing = obs_get_source_by_name(name.c_str());
-			if (existing) {
+			if (existing && !(allowOwn && own(existing, ch, fx))) {
 				taken << QString::fromStdString(name);
 			}
 		}
@@ -343,10 +358,47 @@ QStringList ChannelManager::takenChannelScenes(int first, int last) const
 	return taken;
 }
 
+QString ChannelManager::mixSceneProblem(const std::string &name) const
+{
+	const QString quoted = "\"" + QString::fromStdString(name) + "\"";
+	if (name.empty()) {
+		return "Choose a name for the mix scene.";
+	}
+	bool reserved = name == kLibrarySceneName;
+	for (int ch = 1; ch <= kMaxChannels && !reserved; ++ch) {
+		reserved = name == channelSceneName(ch) || name == channelFxSceneName(ch);
+	}
+	if (reserved) {
+		return QString("%1 is the name of one of the mixer's own scenes. Choose another mix scene.").arg(quoted);
+	}
+	OBSSourceAutoRelease existing = obs_get_source_by_name(name.c_str());
+	if (!existing) {
+		return {};
+	}
+	if (!isScene(existing)) {
+		return QString("A source named %1 exists and is not a scene. Choose another mix scene.").arg(quoted);
+	}
+	// The current mix scene of a set-up collection has the channels in it.
+	const bool current = state_.configured && name == state_.settings.mixScene;
+	if (!current && !sceneItems(obs_scene_from_source(existing)).empty()) {
+		return QString("The scene %1 already has sources in it. Choose another mix scene, or empty that "
+			       "scene.")
+			.arg(quoted);
+	}
+	return {};
+}
+
 void ChannelManager::attach()
 {
 	attaching_ = true;
 	lastCanvas_ = canvasSize();
+	// Builds before the default became "VJ Mix" saved "Main Scene" in every
+	// collection. Not set up, that is only kept while it could still be the
+	// mix scene; once it has sources setup would refuse it.
+	if (!state_.configured && state_.settings.mixScene == "Main Scene" &&
+	    !mixSceneProblem(state_.settings.mixScene).isEmpty()) {
+		state_.settings.mixScene = MixerSettings{}.mixScene;
+	}
 	if (state_.configured) {
 		ensureStructure();
 		watch();
@@ -863,31 +915,23 @@ bool ChannelManager::setUp(QString *report)
 	if (OBSSourceAutoRelease library = obs_get_source_by_name(kLibrarySceneName)) {
 		taken << kLibrarySceneName;
 	}
-	taken << takenChannelScenes(1, std::clamp(state_.settings.channelCount, 1, kMaxChannels));
+	taken << takenChannelScenes(1, std::clamp(state_.settings.channelCount, 1, kMaxChannels), false);
 	if (!taken.isEmpty()) {
 		*report = QString("These already exist in this collection, and the mixer would take them over: %1.\n"
 				  "Rename or remove them, or set up in a new scene collection.")
 				  .arg(taken.join(", "));
 		return false;
 	}
+	if (const QString problem = mixSceneProblem(state_.settings.mixScene); !problem.isEmpty()) {
+		*report = problem + " (Settings)";
+		return false;
+	}
 
 	const QString name = QString::fromStdString(state_.settings.mixScene);
-	OBSSourceAutoRelease mix = mixSource();
-	if (mix) {
-		if (!sceneItems(obs_scene_from_source(mix)).empty()) {
-			*report = QString("The scene \"%1\" already has sources in it. Choose another mix scene in "
-					  "Settings, or empty that scene, then set up again.")
-					  .arg(name);
-			return false;
-		}
-	} else {
-		mix = ensureScene(state_.settings.mixScene);
-		if (!mix) {
-			*report = QString("Could not create the mix scene \"%1\": a source with that name exists. "
-					  "Choose another mix scene in Settings.")
-					  .arg(name);
-			return false;
-		}
+	OBSSourceAutoRelease mix = ensureScene(state_.settings.mixScene);
+	if (!mix) {
+		*report = QString("Could not create the mix scene \"%1\".").arg(name);
+		return false;
 	}
 	// Never put the empty mix scene on the program: it may be going out
 	// to a projector or output window, which OBS cannot tell us about. In
@@ -898,9 +942,6 @@ bool ChannelManager::setUp(QString *report)
 	}
 
 	state_.configured = true;
-	// Channels counted before setup were never created; from here on,
-	// channels.size() is the number whose scenes the mixer made.
-	state_.channels.clear();
 	setChannelCount(state_, state_.settings.channelCount);
 	ensureStructure();
 	watch();

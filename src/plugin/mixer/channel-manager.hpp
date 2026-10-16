@@ -98,8 +98,9 @@ public:
 	// watched on the next event loop turn.
 	void setState(MixerState state);
 
-	// Returns false (with a reason in `error`) and changes nothing if
-	// raising the channel count would take over existing scenes.
+	// Returns false (with a reason in `error`) and changes nothing if the
+	// new mix scene cannot be used (see mixSceneProblem) or raising the
+	// channel count would take over scenes the mixer did not make.
 	bool setSettings(const MixerSettings &settings, QString *error = nullptr);
 
 	// Sets the VJ Mixer up in this collection: creates the mix scene if
@@ -239,8 +240,13 @@ private:
 	void attach();  // look up and watch OBS objects for the current state
 	void detach();  // stop watching
 	void ensureStructure();
-	// Names of CH n / CH n FX scenes for first..last that already exist.
-	QStringList takenChannelScenes(int first, int last) const;
+	// Names of CH n / CH n FX scenes for first..last that already exist;
+	// with allowOwn, the mixer's own (from an earlier, higher count) pass.
+	QStringList takenChannelScenes(int first, int last, bool allowOwn) const;
+	// Why `name` cannot be the mix scene, or empty if it can: one of the
+	// mixer's own scene names, a non-scene source, or a scene with sources
+	// (other than the current mix scene).
+	QString mixSceneProblem(const std::string &name) const;
 	void ensureChannel(int channel);
 	void ensureLibrary();
 	void ensureMaster();

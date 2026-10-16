@@ -227,6 +227,9 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		return;
 	}
 	switch (event) {
+	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
+		pm::showSplitDocksOnce(static_cast<QMainWindow *>(obs_frontend_get_main_window()));
+		break;
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
 		controller->resetForCollectionChange();
 		if (mixer) {

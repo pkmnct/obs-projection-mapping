@@ -1,6 +1,8 @@
 #include "plugin/dock-layouts.hpp"
 
+#include <obs-frontend-api.h>
 #include <obs-module.h>
+#include <util/config-file.h>
 
 #include <QAction>
 #include <QByteArray>
@@ -207,6 +209,39 @@ void resetVjLayout(QMainWindow *window)
 	}
 	if (mixer && library) {
 		window->resizeDocks({mixer, library}, {height * 3 / 5, height * 2 / 5}, Qt::Vertical);
+	}
+}
+
+void showSplitDocksOnce(QMainWindow *window)
+{
+	config_t *config = obs_frontend_get_user_config();
+	constexpr const char *kSection = "ProjectionMapping";
+	constexpr const char *kKey = "VjSplitDocksShown";
+	if (!config || config_get_bool(config, kSection, kKey)) {
+		return;
+	}
+	config_set_bool(config, kSection, kKey, true);
+
+	// Only for someone already using the mixer; a new user arranges the
+	// docks from setup.
+	auto dockNamed = [&](const char *name) { return window->findChild<QDockWidget *>(name); };
+	QDockWidget *mixer = dockNamed("vj-mixer");
+	if (!mixer || !mixer->isVisible()) {
+		return;
+	}
+	QDockWidget *library = dockNamed("vj-library");
+	QDockWidget *master = dockNamed("vj-master");
+	for (auto [dock, orientation] : {std::pair{library, Qt::Vertical}, std::pair{master, Qt::Horizontal}}) {
+		if (!dock || dock->isVisible()) {
+			continue;
+		}
+		if (mixer->isFloating()) {
+			dock->setFloating(true);
+		} else {
+			dock->setFloating(false);
+			window->splitDockWidget(mixer, dock, orientation);
+		}
+		dock->show();
 	}
 }
 

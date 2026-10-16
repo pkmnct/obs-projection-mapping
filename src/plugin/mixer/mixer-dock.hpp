@@ -135,6 +135,7 @@ private:
 	QPointer<QStackedWidget> masterPanel_;
 	QLabel *setupStatus_;
 	QLabel *setupIntro_;
+	std::string introScene_; // the mix scene setupIntro_ names
 	QCheckBox *arrangeDocks_;
 	QHBoxLayout *snapshotBar_;
 	QHBoxLayout *lanesLayout_;
