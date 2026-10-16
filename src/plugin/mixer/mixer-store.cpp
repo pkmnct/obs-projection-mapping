@@ -115,6 +115,7 @@ void channelSnapshotToData(obs_data_t *d, const ChannelSnapshot &c)
 	obs_data_set_string(d, "color", c.colorJson.c_str());
 	obs_data_set_string(d, "grid", c.gridJson.c_str());
 	obs_data_set_string(d, "distort", c.distortJson.c_str());
+	obs_data_set_string(d, "key", c.keyJson.c_str());
 	obs_data_set_bool(d, "has_levels", c.hasLevels);
 	obs_data_set_double(d, "opacity", c.opacity);
 	obs_data_set_bool(d, "visible", c.visible);
@@ -131,6 +132,7 @@ ChannelSnapshot channelSnapshotFromData(obs_data_t *d)
 	c.colorJson = getString(d, "color");
 	c.gridJson = getString(d, "grid");
 	c.distortJson = getString(d, "distort");
+	c.keyJson = getString(d, "key");
 	c.hasLevels = obs_data_get_bool(d, "has_levels");
 	c.opacity = obs_data_get_double(d, "opacity");
 	c.visible = obs_data_get_bool(d, "visible");

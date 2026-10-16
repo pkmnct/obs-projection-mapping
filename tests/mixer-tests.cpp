@@ -210,6 +210,14 @@ static void testRecallPlanSkipsUnchangedAndMissing()
 	cleared.channels[1].sourceUuid.clear();
 	auto clearPlan = snapshotRecallPlan(current, cleared, [](const std::string &) { return false; });
 	CHECK(clearPlan.size() == 1 && clearPlan[0].channel == 2 && clearPlan[0].changeSource);
+
+	// A key differing from the live one is an FX change; a snapshot saved
+	// before channels had a key leaves the live key alone.
+	Snapshot keyed = current;
+	keyed.channels[0].keyJson = R"({"enabled":true})";
+	CHECK(snapshotRecallPlan(keyed, current, [](const std::string &) { return true; }).empty());
+	auto keyPlan = snapshotRecallPlan(current, keyed, [](const std::string &) { return true; });
+	CHECK(keyPlan.size() == 1 && keyPlan[0].channel == 1 && keyPlan[0].changeFx);
 }
 
 static void testNamesAndHints()

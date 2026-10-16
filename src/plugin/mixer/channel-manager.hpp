@@ -37,6 +37,14 @@ struct ChannelControls {
 	bool distortEnabled = false;
 	double distortAmount = 0.0; // the shader's threshold, 0..100
 
+	// Chroma Key on CH n FX, applied before the other effects so it keys
+	// the source's own colours.
+	bool keyAvailable = false;
+	bool keyEnabled = false;
+	std::string keyColorType = "green"; // green, blue, magenta or custom
+	uint32_t keyColor = 0x00FF00;       // the colour keyed, 0xBBGGRR as OBS stores it
+	int keySimilarity = 400, keySmoothness = 80, keySpill = 100; // 1..1000
+
 	std::string blend = "normal";
 	int transitionMs = 0; // effective (channel or global default)
 	bool transitionIsDefault = true;
@@ -65,7 +73,8 @@ struct MasterFilter {
 //   <mix scene> holds CH 1..CH n as nested scene items, CH 1 at the bottom,
 //               and the Master filter last
 //   CH n        Opacity filter; holds CH n FX
-//   CH n FX     Color Correction, Grid, Distort filters; holds the source
+//   CH n FX     Chroma Key, Color Correction, Grid, Distort filters; holds
+//               the source
 //   VJ Library  holds every library source so none is destroyed while
 //               not loaded anywhere
 class ChannelManager : public QObject {
@@ -123,6 +132,14 @@ public:
 	void setGridSize(int channel, int width, int height);
 	void setDistortEnabled(int channel, bool enabled);
 	void setDistortAmount(int channel, double amount);
+	void setKeyEnabled(int channel, bool enabled);
+	// "green", "blue" or "magenta".
+	void setKeyPreset(int channel, const std::string &type);
+	// A custom key colour, 0xBBGGRR.
+	void setKeyColor(int channel, uint32_t color);
+	void setKeySimilarity(int channel, int value);
+	void setKeySmoothness(int channel, int value);
+	void setKeySpill(int channel, int value);
 	void setBlend(int channel, const std::string &blend);
 	void setTransitionMs(int channel, int ms); // -1 = global default
 	void setFit(int channel, FitMode fit);
@@ -145,6 +162,8 @@ public:
 
 	// CH n FX, rendered by the lane previews (pre-fader).
 	OBSSource previewSource(int channel) const;
+	// The loaded source as the key sees it, for picking the key colour.
+	OBSSource keySampleSource(int channel) const;
 
 	// --- Library ------------------------------------------------------------
 

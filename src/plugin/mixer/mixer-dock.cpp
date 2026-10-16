@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDial>
@@ -22,6 +23,7 @@
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -30,6 +32,7 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QShortcut>
@@ -44,6 +47,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <optional>
 
 namespace pm {
 
@@ -55,6 +59,27 @@ constexpr QSize kTileBox(160, 120);
 constexpr int kLaneWidth = 200;
 
 const char *const kBlendModes[] = {"normal", "additive", "subtract", "screen", "multiply", "lighten", "darken"};
+
+// OBS stores colours as 0xBBGGRR.
+QColor colorFromObs(uint32_t c)
+{
+	return QColor(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF);
+}
+
+uint32_t colorToObs(const QColor &c)
+{
+	return (uint32_t)c.red() | ((uint32_t)c.green() << 8) | ((uint32_t)c.blue() << 16);
+}
+
+QIcon swatchIcon(const QColor &color)
+{
+	QPixmap pixmap(16, 16);
+	pixmap.fill(color);
+	QPainter p(&pixmap);
+	p.setPen(QColor(0, 0, 0, 140));
+	p.drawRect(pixmap.rect().adjusted(0, 0, -1, -1));
+	return QIcon(pixmap);
+}
 
 } // namespace
 
@@ -81,6 +106,33 @@ public:
 	}
 
 	const OBSWeakSource &source() const { return weak_; }
+
+	// The colour drawn at a point, averaged over a few pixels; none outside
+	// the picture.
+	std::optional<QColor> colorAt(const QPoint &pos) const
+	{
+		const QImage &frame = dock_->frame();
+		const QRect target = targetRect();
+		if (!weak_ || target.isEmpty() || !frame.rect().contains(rect_) || !target.contains(pos)) {
+			return std::nullopt;
+		}
+		const QPoint at(rect_.left() + (pos.x() - target.left()) * rect_.width() / target.width(),
+				rect_.top() + (pos.y() - target.top()) * rect_.height() / target.height());
+		int r = 0, g = 0, b = 0, n = 0;
+		for (int dy = -1; dy <= 1; ++dy) {
+			for (int dx = -1; dx <= 1; ++dx) {
+				const QPoint p = at + QPoint(dx, dy);
+				if (rect_.contains(p)) {
+					const QColor c = frame.pixelColor(p);
+					r += c.red();
+					g += c.green();
+					b += c.blue();
+					++n;
+				}
+			}
+		}
+		return n ? std::optional(QColor(r / n, g / n, b / n)) : std::nullopt;
+	}
 	void setAtlasRect(const QRect &rect) { rect_ = rect; }
 	void setCaption(const QString &caption)
 	{
@@ -119,11 +171,8 @@ protected:
 		p.fillRect(rect(), Qt::black);
 		const QImage &frame = dock_->frame();
 		if (weak_ && !rect_.isEmpty() && frame.rect().contains(rect_)) {
-			// Keep the box's aspect when drawing it smaller.
-			QSize size = rect_.size().scaled(this->size(), Qt::KeepAspectRatio);
-			QRect target(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size);
 			p.setRenderHint(QPainter::SmoothPixmapTransform);
-			p.drawImage(target, frame, rect_);
+			p.drawImage(targetRect(), frame, rect_);
 		} else if (!empty_.isEmpty()) {
 			p.setPen(palette().color(QPalette::Disabled, QPalette::Text));
 			p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap, empty_);
@@ -151,6 +200,16 @@ protected:
 	MixerDock *dock_;
 
 private:
+	// Where the box is drawn: its aspect kept when drawn smaller.
+	QRect targetRect() const
+	{
+		if (rect_.isEmpty()) {
+			return {};
+		}
+		const QSize size = rect_.size().scaled(this->size(), Qt::KeepAspectRatio);
+		return QRect(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size);
+	}
+
 	OBSWeakSource weak_;
 	QRect rect_;
 	QString caption_;
@@ -227,6 +286,8 @@ private:
 
 // --- Lane --------------------------------------------------------------------
 
+constexpr const char *kPreviewTip = "Pre-fader: the channel with key, hue, grid and distort, before opacity and mute";
+
 class MixerLane : public QFrame {
 public:
 	MixerLane(MixerDock *dock, ChannelManager *mixer, int channel, QWidget *parent = nullptr)
@@ -273,7 +334,8 @@ public:
 		preview_ = new PreviewView(dock);
 		preview_->setMinimumHeight(110);
 		preview_->setEmptyText("Drop a source here");
-		preview_->setToolTip("Pre-fader: the channel with hue, grid and distort, before opacity and mute");
+		preview_->setToolTip(kPreviewTip);
+		preview_->installEventFilter(this);
 		root->addWidget(preview_);
 
 		source_ = new QComboBox;
@@ -390,6 +452,71 @@ public:
 		distortRow->addWidget(distortAmount_);
 		root->addLayout(distortRow);
 
+		// Chroma key: on/off, the colour (presets, custom, or picked from
+		// the preview) and, while on, the amounts.
+		auto *keyRow = new QHBoxLayout;
+		key_ = new QCheckBox("Key");
+		key_->setToolTip("Chroma key the channel (the Chroma Key filter, applied before hue, grid and distort)");
+		keyColor_ = new QToolButton;
+		keyColor_->setAutoRaise(true);
+		keyColor_->setPopupMode(QToolButton::InstantPopup);
+		keyColor_->setToolTip("The colour keyed out");
+		auto *colors = new QMenu(keyColor_);
+		const std::pair<const char *, const char *> presets[] = {
+			{"green", "Green"}, {"blue", "Blue"}, {"magenta", "Magenta"}};
+		for (const auto &[type, label] : presets) {
+			QAction *action = colors->addAction(label);
+			action->setCheckable(true);
+			action->setData(QString::fromUtf8(type));
+			connect(action, &QAction::triggered, this, [this, preset = type] {
+				mixer_->setKeyPreset(channel_, preset);
+				mixer_->setKeyEnabled(channel_, true);
+			});
+		}
+		colors->addSeparator();
+		QAction *custom = colors->addAction("Custom colour...");
+		custom->setCheckable(true);
+		custom->setData(QString("custom"));
+		connect(custom, &QAction::triggered, this, [this] {
+			const QColor color = QColorDialog::getColor(keyColorValue_, this, "Key colour");
+			if (color.isValid()) {
+				mixer_->setKeyColor(channel_, colorToObs(color));
+				mixer_->setKeyEnabled(channel_, true);
+			}
+		});
+		keyColor_->setMenu(colors);
+		keyPick_ = new QToolButton;
+		keyPick_->setText("Pick");
+		keyPick_->setCheckable(true);
+		keyPick_->setAutoRaise(true);
+		keyPick_->setToolTip("Pick the key colour from the preview: it shows the source unkeyed until you click "
+				     "(right-click to cancel). The program is not affected.");
+		keyRow->addWidget(key_);
+		keyRow->addStretch();
+		keyRow->addWidget(keyColor_);
+		keyRow->addWidget(keyPick_);
+		root->addLayout(keyRow);
+
+		keyDetails_ = new QWidget;
+		auto *keyGrid = new QGridLayout(keyDetails_);
+		keyGrid->setContentsMargins(0, 0, 0, 0);
+		keyGrid->setVerticalSpacing(2);
+		auto keySlider = [&](int row, const char *label, const char *tip) {
+			auto *name = new QLabel(label);
+			auto *slider = new QSlider(Qt::Horizontal);
+			slider->setRange(1, 1000);
+			slider->setToolTip(tip);
+			name->setToolTip(tip);
+			keyGrid->addWidget(name, row, 0);
+			keyGrid->addWidget(slider, row, 1);
+			return slider;
+		};
+		keySimilarity_ = keySlider(0, "Similarity", "How close to the key colour a pixel must be to be keyed out");
+		keySmoothness_ = keySlider(1, "Smooth", "How softly the edge of the key fades");
+		keySpill_ = keySlider(2, "Spill", "Removes the key colour reflected onto the subject");
+		keyDetails_->hide();
+		root->addWidget(keyDetails_);
+
 		auto *blendRow = new QHBoxLayout;
 		blend_ = new QComboBox;
 		for (const char *mode : kBlendModes) {
@@ -438,6 +565,16 @@ public:
 		connect(distort_, &QCheckBox::toggled, this, [this](bool on) { mixer_->setDistortEnabled(channel_, on); });
 		connect(distortAmount_, &QSlider::valueChanged, this,
 			[this](int v) { mixer_->setDistortAmount(channel_, v); });
+		connect(key_, &QCheckBox::toggled, this, [this](bool on) {
+			mixer_->setKeyEnabled(channel_, on);
+			keyDetails_->setVisible(on || picking_);
+		});
+		connect(keyPick_, &QToolButton::toggled, this, [this](bool on) { dock_->pickKeyColor(channel_, on); });
+		connect(keySimilarity_, &QSlider::valueChanged, this,
+			[this](int v) { mixer_->setKeySimilarity(channel_, v); });
+		connect(keySmoothness_, &QSlider::valueChanged, this,
+			[this](int v) { mixer_->setKeySmoothness(channel_, v); });
+		connect(keySpill_, &QSlider::valueChanged, this, [this](int v) { mixer_->setKeySpill(channel_, v); });
 		connect(blend_, &QComboBox::activated, this, [this](int index) {
 			mixer_->setBlend(channel_, blend_->itemData(index).toString().toStdString());
 		});
@@ -455,6 +592,10 @@ public:
 		dock_->attachMidi(gridH_, {{"", target(Param::GridHeight)}});
 		dock_->attachMidi(distort_, {{"", target(Param::DistortEnabled)}});
 		dock_->attachMidi(distortAmount_, {{"", target(Param::DistortAmount)}});
+		dock_->attachMidi(key_, {{"", target(Param::KeyEnabled)}});
+		dock_->attachMidi(keySimilarity_, {{"", target(Param::KeySimilarity)}});
+		dock_->attachMidi(keySmoothness_, {{"", target(Param::KeySmoothness)}});
+		dock_->attachMidi(keySpill_, {{"", target(Param::KeySpill)}});
 		dock_->attachMidi(transition_, {{"", target(Param::TransitionMs)}});
 		dock_->attachMidi(source_, {{"next source", target(Param::NextSource)},
 					    {"previous source", target(Param::PreviousSource)}});
@@ -506,6 +647,24 @@ public:
 	int channel() const { return channel_; }
 	PreviewView *preview() const { return preview_; }
 
+	// Picking the key colour: the preview shows the loaded source unkeyed
+	// and a click on it sets the colour.
+	bool picking() const { return picking_; }
+	void setPicking(bool picking)
+	{
+		picking_ = picking;
+		{
+			QSignalBlocker block(keyPick_);
+			keyPick_->setChecked(picking);
+		}
+		preview_->setMouseTracking(picking);
+		preview_->setCursor(picking ? Qt::CrossCursor : Qt::ArrowCursor);
+		preview_->setToolTip(picking ? "Click the colour to key out (right-click to cancel)" : kPreviewTip);
+		preview_->setCaption(picking ? "Click the key colour" : caption_);
+		keyColor_->setIcon(swatchIcon(keyColorValue_));
+		keyDetails_->setVisible(picking || key_->isChecked());
+	}
+
 	void setSelected(bool selected)
 	{
 		setStyleSheet(selected ? "QFrame#lane { border: 2px solid #2196F3; }" : QString());
@@ -533,7 +692,8 @@ public:
 			}
 			source_->setCurrentIndex(std::max(0, index));
 		}
-		preview_->setCaption(c.sourceMissing ? "(missing source)" : c.sourceName);
+		caption_ = c.sourceMissing ? "(missing source)" : c.sourceName;
+		preview_->setCaption(picking_ ? "Click the key colour" : caption_);
 
 		for (QAbstractButton *b : fitGroup_->buttons()) {
 			b->setChecked(fitGroup_->id(b) == (int)c.fit);
@@ -591,6 +751,30 @@ public:
 		}
 
 		{
+			QSignalBlocker b1(key_), b2(keySimilarity_), b3(keySmoothness_), b4(keySpill_);
+			key_->setChecked(c.keyEnabled);
+			const std::pair<QSlider *, int> amounts[] = {
+				{keySimilarity_, c.keySimilarity}, {keySmoothness_, c.keySmoothness}, {keySpill_, c.keySpill}};
+			for (const auto &[slider, value] : amounts) {
+				if (!slider->isSliderDown()) {
+					slider->setValue(value);
+				}
+			}
+		}
+		keyColorValue_ = colorFromObs(c.keyColor);
+		if (!picking_) {
+			keyColor_->setIcon(swatchIcon(keyColorValue_));
+		}
+		for (QAction *action : keyColor_->menu()->actions()) {
+			action->setChecked(action->data().toString().toStdString() == c.keyColorType);
+		}
+		keyDetails_->setVisible(c.keyEnabled || picking_);
+		for (QWidget *w : std::initializer_list<QWidget *>{key_, keyColor_, keyDetails_}) {
+			w->setEnabled(c.keyAvailable);
+		}
+		keyPick_->setEnabled(c.keyAvailable && !c.sourceUuid.empty() && !c.sourceMissing);
+
+		{
 			QSignalBlocker block(blend_);
 			blend_->setCurrentIndex(std::max(0, blend_->findData(QString::fromStdString(c.blend))));
 			blend_->setEnabled(c.inMix);
@@ -608,6 +792,34 @@ protected:
 	{
 		dock_->selectChannel(channel_);
 		QFrame::mousePressEvent(event);
+	}
+
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		if (watched != preview_ || !picking_) {
+			return QFrame::eventFilter(watched, event);
+		}
+		if (event->type() == QEvent::MouseMove) {
+			// The swatch follows the colour under the cursor.
+			const auto color = preview_->colorAt(static_cast<QMouseEvent *>(event)->position().toPoint());
+			keyColor_->setIcon(swatchIcon(color.value_or(keyColorValue_)));
+		} else if (event->type() == QEvent::MouseButtonPress) {
+			auto *mouse = static_cast<QMouseEvent *>(event);
+			dock_->selectChannel(channel_);
+			if (mouse->button() == Qt::LeftButton) {
+				const auto color = preview_->colorAt(mouse->position().toPoint());
+				if (!color) {
+					return true; // outside the picture: keep picking
+				}
+				mixer_->setKeyColor(channel_, colorToObs(*color));
+				mixer_->setKeyEnabled(channel_, true);
+			}
+			dock_->pickKeyColor(channel_, false);
+			return true;
+		} else if (event->type() == QEvent::ContextMenu) {
+			return true;
+		}
+		return QFrame::eventFilter(watched, event);
 	}
 
 	void dragEnterEvent(QDragEnterEvent *event) override
@@ -649,6 +861,16 @@ private:
 	QSpinBox *gridH_;
 	QCheckBox *distort_;
 	QSlider *distortAmount_;
+	QCheckBox *key_;
+	QToolButton *keyColor_;
+	QToolButton *keyPick_;
+	QWidget *keyDetails_;
+	QSlider *keySimilarity_;
+	QSlider *keySmoothness_;
+	QSlider *keySpill_;
+	QColor keyColorValue_;
+	bool picking_ = false;
+	QString caption_;
 	QComboBox *blend_;
 	QSpinBox *transition_;
 	QPushButton *sourceFx_;
@@ -1104,12 +1326,43 @@ void MixerDock::rebuildLanes()
 	}
 	for (MixerLane *lane : lanes_) {
 		lane->setSources(sources);
-		OBSSource fx = mixer_->previewSource(lane->channel());
+	}
+	updateLanePreviews();
+}
+
+void MixerDock::updateLanePreviews()
+{
+	for (MixerLane *lane : lanes_) {
+		OBSSource source;
+		if (lane->picking()) {
+			source = mixer_->keySampleSource(lane->channel());
+			if (!source) {
+				lane->setPicking(false); // the source left the channel
+			}
+		}
+		if (!lane->picking()) {
+			source = mixer_->previewSource(lane->channel());
+		}
 		OBSSourceAutoRelease current = obs_weak_source_get_source(lane->preview()->source());
-		if (current.Get() != fx.Get()) {
-			lane->preview()->setSource(fx);
+		if (current.Get() != source.Get()) {
+			lane->preview()->setSource(source);
 		}
 	}
+}
+
+void MixerDock::pickKeyColor(int channel, bool picking)
+{
+	for (MixerLane *lane : lanes_) {
+		// One lane at a time.
+		if (lane->picking() && (lane->channel() != channel || !picking)) {
+			lane->setPicking(false);
+		} else if (lane->channel() == channel && picking) {
+			lane->setPicking(true);
+		}
+	}
+	updateLanePreviews();
+	updatePreviewRequests();
+	updateShowing();
 }
 
 void MixerDock::rebuildLibrary()

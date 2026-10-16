@@ -446,6 +446,14 @@ std::optional<double> MidiRouter::currentValue(const Target &t) const
 			return c.distortEnabled ? 1.0 : 0.0;
 		case Param::DistortAmount:
 			return c.distortAmount;
+		case Param::KeyEnabled:
+			return c.keyEnabled ? 1.0 : 0.0;
+		case Param::KeySimilarity:
+			return c.keySimilarity;
+		case Param::KeySmoothness:
+			return c.keySmoothness;
+		case Param::KeySpill:
+			return c.keySpill;
 		case Param::TransitionMs:
 			return c.transitionMs;
 		default:
@@ -500,6 +508,18 @@ void MidiRouter::setValue(const Target &t, double v)
 		break;
 	case Param::DistortAmount:
 		mixer_->setDistortAmount(ch, v);
+		break;
+	case Param::KeyEnabled:
+		mixer_->setKeyEnabled(ch, on);
+		break;
+	case Param::KeySimilarity:
+		mixer_->setKeySimilarity(ch, (int)std::lround(v));
+		break;
+	case Param::KeySmoothness:
+		mixer_->setKeySmoothness(ch, (int)std::lround(v));
+		break;
+	case Param::KeySpill:
+		mixer_->setKeySpill(ch, (int)std::lround(v));
 		break;
 	case Param::TransitionMs:
 		mixer_->setTransitionMs(ch, (int)std::lround(v));

@@ -35,7 +35,7 @@ class LibraryTile;
 
 // The VJ Mixer dock: a snapshot bar, one lane per channel (pre-fader live
 // preview, source picker, fader and hue synced both ways with MIDI, grid,
-// distort, blend, mute, fit and media transport), a master strip, and a
+// distort, chroma key, blend, mute, fit and media transport), a master strip, and a
 // library of live source tiles to drag onto lanes.
 class MixerDock : public QWidget {
 	Q_OBJECT
@@ -50,6 +50,8 @@ public:
 	int selectedChannel() const { return selected_; }
 	void selectChannel(int channel);
 	void loadIntoSelected(const std::string &uuid);
+	// Lets the lane's preview pick its key colour (or stops it).
+	void pickKeyColor(int channel, bool picking);
 
 	// Library management, also used by the tiles.
 	const std::string &selectedSource() const { return selectedSource_; }
@@ -76,6 +78,7 @@ protected:
 private:
 	void onStructureChanged();
 	void rebuildLanes();
+	void updateLanePreviews();
 	void rebuildLibrary();
 	void layoutLibrary(bool force);
 	void refreshControls();

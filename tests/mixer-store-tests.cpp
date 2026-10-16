@@ -69,6 +69,7 @@ static void testRoundTrip()
 	c.blendMode = "additive";
 	c.colorJson = R"({"hue_shift":90.0})";
 	c.gridJson = R"({"enabled":true,"settings":{"gridWidth":2}})";
+	c.keyJson = R"({"enabled":true,"settings":{"similarity":300}})";
 	c.hasLevels = true;
 	c.opacity = 0.5;
 	c.visible = false;

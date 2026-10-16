@@ -98,14 +98,18 @@ from a library and the faders and knobs keep working, with no MIDI remap.
 ```
 Mix scene (default "Main Scene"; master effects stay on it)
  +- CH 1 .. CH n   nested scene items, CH 1 at the bottom; filter: Opacity
-     +- CH n FX    filters: Color Correction, Grid, Distort; holds the source
+     +- CH n FX    filters: Chroma Key, Color Correction, Grid, Distort;
+                   holds the source
 VJ Library         holds every library source so none is destroyed
 ```
 
 - **Channel effects** are filters on the channel scenes and stay put when
-  the source changes. Their order is fixed: hue, grid, distort on `CH n FX`,
-  and opacity alone on `CH n`, applied after everything else.
-- **Source effects** (keys, crops) stay on the source and travel with it.
+  the source changes. Their order is fixed: key, hue, grid, distort on
+  `CH n FX`, and opacity alone on `CH n`, applied after everything else.
+  The key comes first so it keys the source's own colours, before the hue
+  shift changes them; it is off until turned on.
+- **Source effects** (crops, or a key that belongs to one clip) stay on the
+  source and travel with it.
 - Opacity sits on its own scene so lane previews can show each channel
   *pre-fader*: they render `CH n FX`. Rendering a filter directly does not
   work, because outside the main render libobs re-runs the parent's whole
@@ -160,9 +164,15 @@ config (see [CONTRIBUTING.md](CONTRIBUTING.md)).
   **Reset** (clear the source's transform and crop and size it to the full
   output) and Fit / Fill / Stretch, media transport (play/pause, restart, previous,
   next; speed for media sources), the opacity fader and hue dial (both
-  follow MIDI live), mute, grid on/off with tile counts, distort, blend
-  mode, the crossfade time, and **Channel FX...** / **Source FX...** for
-  the full filter dialogs.
+  follow MIDI live), mute, grid on/off with tile counts, distort, the
+  chroma key, blend mode, the crossfade time, and **Channel FX...** /
+  **Source FX...** for the full filter dialogs.
+- **Chroma key**: **Key** turns it on; the swatch picks green, blue,
+  magenta or a custom colour, and **Pick** takes the colour from the
+  preview: the lane shows the loaded source unkeyed (the program is not
+  affected) until you click the colour to key out (right-click cancels).
+  While the key is on, similarity, smoothness and spill reduction sliders
+  show under it. Snapshots save the key with the other channel effects.
 - **Crossfade on swap**: with a crossfade time set, loading a source fades
   it in over the old one using scene item show/hide transitions.
 - **Library**: live tiles of the sources and scenes you have added (setup
@@ -252,7 +262,8 @@ share, and **Load profile...** adds one:
   (faders, knobs), `relative` (encoders: `twos_complement`,
   `binary_offset` or `sign_magnitude`) or `button`.
 - Strip roles: `opacity`, `hue`, `mute`, `grid`, `grid_width`,
-  `grid_height`, `distort`, `distort_amount`, `crossfade_ms`,
+  `grid_height`, `distort`, `distort_amount`, `key`, `key_similarity`,
+  `key_smoothness`, `key_spill`, `crossfade_ms`,
   `next_source`, `previous_source`, `cycle_fit`, `media_play_pause`,
   `media_restart`, `media_next`, `media_previous`, `select_lane`.
 
