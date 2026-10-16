@@ -26,7 +26,7 @@ endif()
 
 # Mapping and mixer core: geometry and data models with no OBS or Qt
 # dependency.
-add_library(projection-core STATIC src/core/geometry.cpp src/core/layout.cpp src/core/mixer.cpp)
+add_library(projection-core STATIC src/core/geometry.cpp src/core/layout.cpp src/core/mixer.cpp src/core/midi.cpp)
 target_include_directories(projection-core PUBLIC src)
 
 if(BUILD_TESTING)
@@ -36,6 +36,9 @@ if(BUILD_TESTING)
   add_executable(mixer-tests tests/mixer-tests.cpp)
   target_link_libraries(mixer-tests PRIVATE projection-core)
   add_test(NAME mixer-tests COMMAND mixer-tests)
+  add_executable(midi-tests tests/midi-tests.cpp)
+  target_link_libraries(midi-tests PRIVATE projection-core)
+  add_test(NAME midi-tests COMMAND midi-tests)
 endif()
 
 if(NOT PM_BUILD_PLUGIN)
