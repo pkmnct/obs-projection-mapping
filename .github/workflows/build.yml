@@ -1,0 +1,120 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  core:
+    name: Core (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux checks that the OBS-independent core stays portable.
+        os: [windows-2025-vs2026, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure
+        run: cmake --preset ci-core
+
+      - name: Build
+        run: cmake --build --preset ci-core
+
+      - name: Test
+        run: ctest --preset ci-core
+
+  build:
+    name: Build (Windows x64)
+    runs-on: windows-2025-vs2026
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Restore OBS SDK
+        id: obs-sdk
+        uses: actions/cache@v6
+        with:
+          path: |
+            .deps/obs-sdk
+            .deps/obs-studio-*/.deps/obs-deps-*-x64
+            .deps/prefix-path.txt
+          key: obs-sdk-windows-x64-${{ hashFiles('buildspec.json', 'scripts/setup-obs-sdk.ps1') }}
+
+      - name: Build OBS SDK
+        if: steps.obs-sdk.outputs.cache-hit != 'true'
+        run: ./scripts/setup-obs-sdk.ps1
+
+      - name: Configure
+        run: cmake --preset windows-x64 -DPM_PACKAGE_LAYOUT=ON -DPM_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build --preset windows-x64
+
+      - name: Test
+        run: ctest --test-dir build_x64 -C RelWithDebInfo --output-on-failure
+
+      - name: Determine version
+        id: version
+        run: |
+          $project = (Select-String -Path build_x64/CMakeCache.txt -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches[0].Groups[1].Value
+          if ('${{ github.ref_type }}' -eq 'tag') {
+            $tag = '${{ github.ref_name }}'
+            if ($tag -notmatch "^v$([regex]::Escape($project))(-[0-9A-Za-z.-]+)?$") {
+              throw "Tag $tag does not match the project version $project in CMakeLists.txt"
+            }
+            $version = $tag.Substring(1)
+          } else {
+            $version = "$project-dev.$('${{ github.sha }}'.Substring(0, 7))"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Package
+        run: |
+          $name = 'obs-projection-mapping-${{ steps.version.outputs.version }}-windows-x64'
+          cmake --install build_x64 --config RelWithDebInfo --prefix release/obs-projection-mapping
+          Compress-Archive -Path release/obs-projection-mapping -DestinationPath "release/$name.zip"
+          Compress-Archive -Path build_x64/RelWithDebInfo/obs-projection-mapping.pdb -DestinationPath "release/$name-pdb.zip"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: obs-projection-mapping-${{ steps.version.outputs.version }}-windows-x64
+          path: release/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [core, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          prerelease=()
+          [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)
+          notes="Install: extract the zip into \`C:\ProgramData\obs-studio\plugins\\` and restart OBS. See the README for details."
+          gh release create "$GITHUB_REF_NAME" release/*.zip \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --verify-tag \
+            --generate-notes --notes "$notes" "${prerelease[@]}"

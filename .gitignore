@@ -43,6 +43,8 @@ obs-projection-mapping.dll
 obs-projection-mapping.so
 obs-projection-mapping.dylib
 
-# Prebuilt OBS SDK and dependencies
+# Fetched OBS SDK and dependencies (scripts/setup-obs-sdk.ps1)
 .deps/
 
+# Release packaging
+release/
