@@ -1024,6 +1024,27 @@ void MixerDock::loadIntoSelected(const std::string &uuid)
 
 void MixerDock::runSetup(bool fromExisting)
 {
+	// The default mix scene name rarely exists in a real collection; offer
+	// the scene that is on air instead of failing quietly.
+	OBSSourceAutoRelease mixScene = obs_get_source_by_name(mixer_->state().settings.mixScene.c_str());
+	if (!mixScene || !obs_source_is_scene(mixScene)) {
+		OBSSourceAutoRelease current = obs_frontend_get_current_scene();
+		if (!current) {
+			QMessageBox::warning(this, "Set up VJ Mixer", "There is no scene to use as the mix scene.");
+			return;
+		}
+		const auto answer = QMessageBox::question(
+			this, "Set up VJ Mixer",
+			QString("The mix scene \"%1\" does not exist. Use the current scene \"%2\" instead?")
+				.arg(QString::fromStdString(mixer_->state().settings.mixScene),
+				     QString::fromUtf8(obs_source_get_name(current))));
+		if (answer != QMessageBox::Yes) {
+			return;
+		}
+		MixerSettings settings = mixer_->state().settings;
+		settings.mixScene = obs_source_get_name(current);
+		mixer_->setSettings(settings);
+	}
 	if (fromExisting) {
 		const auto answer = QMessageBox::question(
 			this, "Set up VJ Mixer",
@@ -1040,6 +1061,7 @@ void MixerDock::runSetup(bool fromExisting)
 		QMessageBox::information(this, "VJ Mixer", report);
 	} else {
 		setupStatus_->setText(report);
+		QMessageBox::warning(this, "Set up VJ Mixer", report);
 	}
 }
 
