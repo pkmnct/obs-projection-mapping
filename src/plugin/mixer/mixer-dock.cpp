@@ -43,6 +43,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cstdlib>
 #include <functional>
 
 namespace pm {
@@ -427,6 +428,14 @@ public:
 		connect(opacity_, &QSlider::valueChanged, this,
 			[this](int v) { mixer_->setOpacity(channel_, v / 1000.0); });
 		connect(hue_, &QDial::valueChanged, this, [this](int v) {
+			// Dragging snaps to zero within a few degrees, so "no shift" is
+			// easy to land on. Only the mouse: keys and MIDI move in steps
+			// that a snap would trap at zero.
+			constexpr int kSnapDegrees = 4;
+			if (hue_->isSliderDown() && v != 0 && std::abs(v) <= kSnapDegrees) {
+				hue_->setValue(0); // re-enters with v == 0
+				return;
+			}
 			hueLabel_->setText(QString("%1°").arg(v));
 			mixer_->setHue(channel_, v);
 		});
