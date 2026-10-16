@@ -123,35 +123,18 @@ VJ Library         holds every library source so none is destroyed
 
 ### Setting up
 
-Do this in a portable development OBS first, never on the installed
-config (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+Setup starts from scratch. To keep your existing scenes, make a new scene
+collection first (**Scene Collection > New**) and set up there.
 
-1. **Docks > VJ Mixer**, then **Set up from existing scene**. It backs up
-   the scene collection file next to itself (as
+1. **Docks > VJ Mixer**, then **Set up...**. It backs up the scene
+   collection file next to itself (as
    `<collection>.json.before-vj-mixer-<time>.bak`; rename it to `.json` to
-   restore it), picks a starting source for
-   each channel from `N - ` name prefixes (a source visible in the mix
-   scene wins over hidden ones with the same prefix), moves every source in
-   the mix scene into `VJ Library`, and replaces them with the channel
-   scenes, stacked as before. Each seeded source's fader opacity and hue are
-   carried over to its channel, and reset on every prefixed source. Run it
-   with outputs off: the program may flicker for a frame.
-   **Create empty channels** adds channels without moving anything.
+   restore it), removes every scene in the collection after you confirm,
+   and creates the mix scene with empty channels. The sources those scenes
+   held stay in the collection and can be added to the library.
 2. Connect a controller (see MIDI controllers below). Coming from
    obs-midi-mg, open **MIDI... > Mappings > Import from obs-midi-mg...**,
    then disable those bindings in obs-midi-mg so nothing acts twice.
-
-   To keep using obs-midi-mg instead, retarget its bindings with OBS closed:
-
-   ```
-   python tools/migrate-midi-to-channels.py <rundir>\config\obs-studio\plugin_config\obs-midi-mg\obs-midi-mg-config.json
-   ```
-
-   Faders move to `CH N` / `Opacity`, knobs to `CH N FX` /
-   `Color Correction`. Bindings that become duplicates are disabled,
-   bindings on the mix scene are untouched, and the config is backed up
-   first. Add `--dry-run` to only see the diff. The script refuses any path
-   under `%APPDATA%`.
 
 ### The dock
 
@@ -165,8 +148,7 @@ config (see [CONTRIBUTING.md](CONTRIBUTING.md)).
   the full filter dialogs.
 - **Crossfade on swap**: with a crossfade time set, loading a source fades
   it in over the old one using scene item show/hide transitions.
-- **Library**: live tiles of the sources and scenes you have added (setup
-  adds the mix scene's sources). **+** creates a new source of any type or
+- **Library**: live tiles of the sources and scenes you have added. **+** creates a new source of any type or
   adds an existing source or scene; the trash can removes the selected one
   (a source used in no other scene is deleted, after asking; one loaded in a
   channel must be unloaded first); the gear and filter buttons open its

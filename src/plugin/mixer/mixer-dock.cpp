@@ -677,18 +677,15 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	auto *intro = new QLabel(
 		"The VJ Mixer binds hardware and the dock to stable channels (CH 1, CH 2, ...) and loads "
 		"sources into them from a library, so swapping a source never needs a MIDI remap.\n\n"
-		"Set up from existing scene: backs up the scene collection file, then picks a starting source for "
-		"each channel from \"N - \" name prefixes, moves the mix scene's sources into the \"VJ Library\" "
-		"scene and replaces them with channel scenes. The program looks the same afterwards.\n\n"
-		"Create empty channels: adds channel scenes without moving anything.");
+		"Set up starts from scratch in this scene collection: it creates the mix scene with empty "
+		"channels and removes every other scene. A backup of the collection file is saved first. To keep "
+		"your current scenes, make a new scene collection (Scene Collection > New) and set up there.");
 	intro->setWordWrap(true);
 	setupLayout->addWidget(intro);
 	auto *setupButtons = new QHBoxLayout;
-	auto *fromExisting = new QPushButton("Set up from existing scene");
-	auto *empty = new QPushButton("Create empty channels");
+	auto *setupButton = new QPushButton("Set up...");
 	auto *setupSettings = new QPushButton("Settings...");
-	setupButtons->addWidget(fromExisting);
-	setupButtons->addWidget(empty);
+	setupButtons->addWidget(setupButton);
 	setupButtons->addWidget(setupSettings);
 	setupButtons->addStretch();
 	setupLayout->addLayout(setupButtons);
@@ -697,8 +694,7 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	setupLayout->addWidget(setupStatus_);
 	setupLayout->addStretch();
 	pages_->addWidget(setup);
-	connect(fromExisting, &QPushButton::clicked, this, [this] { runSetup(true); });
-	connect(empty, &QPushButton::clicked, this, [this] { runSetup(false); });
+	connect(setupButton, &QPushButton::clicked, this, &MixerDock::runSetup);
 	connect(setupSettings, &QPushButton::clicked, this, &MixerDock::openSettings);
 
 	// Mixer page.
@@ -1045,24 +1041,33 @@ void MixerDock::loadIntoSelected(const std::string &uuid)
 	mixer_->assign(selected_, uuid);
 }
 
-void MixerDock::runSetup(bool fromExisting)
+void MixerDock::runSetup()
 {
-	if (fromExisting) {
-		const auto answer = QMessageBox::question(
-			this, "Set up VJ Mixer",
-			QString("This replaces the sources in \"%1\" with channel scenes, after backing up the scene "
-				"collection file. Continue?")
-				.arg(QString::fromStdString(mixer_->state().settings.mixScene)));
-		if (answer != QMessageBox::Yes) {
-			return;
-		}
+	int sceneCount = 0;
+	struct obs_frontend_source_list scenes = {};
+	obs_frontend_get_scenes(&scenes);
+	sceneCount = (int)scenes.sources.num;
+	obs_frontend_source_list_free(&scenes);
+
+	const auto answer = QMessageBox::warning(
+		this, "Set up VJ Mixer",
+		QString("This removes all %1 scene(s) in this scene collection and creates the mix scene \"%2\" "
+			"with %3 empty channels. The sources in those scenes stay in the collection.\n\n"
+			"A backup of the collection file is saved first. To keep your scenes, cancel and set up in a "
+			"new scene collection instead.\n\nContinue?")
+			.arg(sceneCount)
+			.arg(QString::fromStdString(mixer_->state().settings.mixScene))
+			.arg(mixer_->state().settings.channelCount),
+		QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
+	if (answer != QMessageBox::Ok) {
+		return;
 	}
 	QString report;
-	const bool ok = fromExisting ? mixer_->setUpFromExisting(&report) : mixer_->createChannels(&report);
-	if (ok) {
+	if (mixer_->setUp(&report)) {
 		QMessageBox::information(this, "VJ Mixer", report);
 	} else {
 		setupStatus_->setText(report);
+		QMessageBox::warning(this, "Set up VJ Mixer", report);
 	}
 }
 

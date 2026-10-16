@@ -191,23 +191,4 @@ struct ChannelRecall {
 std::vector<ChannelRecall> snapshotRecallPlan(const Snapshot &current, const Snapshot &target,
 					      const std::function<bool(const std::string &)> &sourceExists);
 
-// --- First-time setup -------------------------------------------------------
-
-// Channel number from an "N - Name" source name, or 0.
-int channelPrefix(const std::string &name);
-
-struct SeedCandidate {
-	std::string uuid;
-	std::string name;
-	bool inMix = false;      // has an item in the mix scene
-	bool visibleInMix = false;
-	int mixOrder = -1;       // item position in the mix scene, 0 = bottom
-};
-
-// Picks a starting source for each channel from "N - " name prefixes. When
-// several sources share a prefix, one visible in the mix wins (the topmost
-// if several are), then one in the mix, then the first listed. Returns one
-// UUID per channel, empty where nothing matched.
-std::vector<std::string> seedFromPrefixes(const std::vector<SeedCandidate> &candidates, int channelCount);
-
 } // namespace pm

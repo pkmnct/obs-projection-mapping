@@ -85,7 +85,7 @@ private:
 	void updatePreviewRequests();
 	void updateShowing();
 	void openSettings();
-	void runSetup(bool fromExisting);
+	void runSetup();
 	void populateAddMenu();
 	void removeFromLibrary(const std::string &uuid);
 	void renameSource(const std::string &uuid);
