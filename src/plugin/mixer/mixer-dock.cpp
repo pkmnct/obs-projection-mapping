@@ -545,32 +545,14 @@ private:
 	QPushButton *sourceFx_;
 };
 
-namespace {
-
-// Calls back on resize, so the library grid can reflow.
-class ResizeHost : public QWidget {
-public:
-	std::function<void()> onResize;
-
-protected:
-	void resizeEvent(QResizeEvent *event) override
-	{
-		QWidget::resizeEvent(event);
-		if (onResize) {
-			onResize();
-		}
-	}
-};
-
-} // namespace
-
 // --- Dock --------------------------------------------------------------------
 
 MixerDock::MixerDock(ChannelManager *mixer, QWidget *parent)
 	: QWidget(parent),
 	  mixer_(mixer),
 	  atlas_(std::make_unique<PreviewAtlas>()),
-	  repaintTimer_(new QTimer(this))
+	  repaintTimer_(new QTimer(this)),
+	  hideTimer_(new QTimer(this))
 {
 	auto *root = new QVBoxLayout(this);
 	root->setContentsMargins(4, 4, 4, 4);
@@ -699,20 +681,24 @@ MixerDock::MixerDock(ChannelManager *mixer, QWidget *parent)
 				 "saving GPU");
 	libraryTop->addWidget(liveLibrary_);
 	libraryLayout->addLayout(libraryTop);
-	auto *libraryScroll = new QScrollArea;
-	libraryScroll->setWidgetResizable(true);
-	auto *host = new ResizeHost;
-	host->onResize = [this] { layoutLibrary(); };
-	libraryHost_ = host;
+	libraryScroll_ = new QScrollArea;
+	libraryScroll_->setWidgetResizable(true);
+	// The scroll bars never come and go: a vertical bar appearing would
+	// narrow the grid, change its column count and height, and hide the bar
+	// again, a relayout loop that hangs the UI while docks are resized.
+	libraryScroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+	libraryScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	libraryHost_ = new QWidget;
 	libraryGrid_ = new QGridLayout(libraryHost_);
 	libraryGrid_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-	libraryScroll->setWidget(libraryHost_);
-	libraryLayout->addWidget(libraryScroll, 1);
+	libraryScroll_->setWidget(libraryHost_);
+	libraryScroll_->viewport()->installEventFilter(this);
+	libraryLayout->addWidget(libraryScroll_, 1);
 	splitter->addWidget(library);
 	splitter->setStretchFactor(0, 3);
 	splitter->setStretchFactor(1, 1);
 	connect(libraryFilter_, &QLineEdit::textChanged, this, [this] {
-		layoutLibrary();
+		layoutLibrary(true);
 		updatePreviewRequests();
 		updateShowing();
 	});
@@ -727,6 +713,17 @@ MixerDock::MixerDock(ChannelManager *mixer, QWidget *parent)
 	});
 
 	pages_->addWidget(mix);
+
+	// Rearranging docks hides and shows them in quick succession; only stop
+	// previews (and release off-air captures) once the dock stays hidden.
+	hideTimer_->setSingleShot(true);
+	hideTimer_->setInterval(1000);
+	connect(hideTimer_, &QTimer::timeout, this, [this] {
+		dockVisible_ = false;
+		atlas_->setActive(false);
+		repaintTimer_->stop();
+		updateShowing();
+	});
 
 	connect(repaintTimer_, &QTimer::timeout, this, [this] {
 		if (atlas_->frame() == lastFrame_) {
@@ -767,6 +764,10 @@ MixerDock::~MixerDock()
 void MixerDock::showEvent(QShowEvent *event)
 {
 	QWidget::showEvent(event);
+	hideTimer_->stop();
+	if (dockVisible_) {
+		return;
+	}
 	dockVisible_ = true;
 	atlas_->setActive(true);
 	repaintTimer_->start(1000 / std::max(1, mixer_->state().settings.previewFps));
@@ -777,10 +778,15 @@ void MixerDock::hideEvent(QHideEvent *event)
 {
 	QWidget::hideEvent(event);
 	// Hidden (closed or a background tab): no rendering, no readback.
-	dockVisible_ = false;
-	atlas_->setActive(false);
-	repaintTimer_->stop();
-	updateShowing();
+	hideTimer_->start();
+}
+
+bool MixerDock::eventFilter(QObject *watched, QEvent *event)
+{
+	if (watched == libraryScroll_->viewport() && event->type() == QEvent::Resize) {
+		layoutLibrary(false);
+	}
+	return QWidget::eventFilter(watched, event);
 }
 
 void MixerDock::selectChannel(int channel)
@@ -903,7 +909,7 @@ void MixerDock::rebuildLibrary()
 		for (const OBSSource &source : sources) {
 			tiles_.push_back(new LibraryTile(this, source, libraryHost_));
 		}
-		layoutLibrary();
+		layoutLibrary(true);
 	}
 	// Badges: which channels each source is loaded in.
 	for (LibraryTile *tile : tiles_) {
@@ -915,13 +921,23 @@ void MixerDock::rebuildLibrary()
 	}
 }
 
-void MixerDock::layoutLibrary()
+void MixerDock::layoutLibrary(bool force)
 {
+	// Columns from the viewport, which (with fixed scroll bars) does not
+	// depend on the grid's own size; regrid only when the count changes.
+	const QMargins margins = libraryGrid_->contentsMargins();
+	const int spacing = std::max(0, libraryGrid_->spacing());
+	const int available = libraryScroll_->viewport()->width() - margins.left() - margins.right();
+	const int columns = std::max(1, (available + spacing) / (kTileBox.width() + spacing));
+	if (!force && columns == libraryColumns_) {
+		return;
+	}
+	libraryColumns_ = columns;
+
 	while (libraryGrid_->count() > 0) {
 		delete libraryGrid_->takeAt(0);
 	}
 	const QString filter = libraryFilter_->text().trimmed();
-	const int columns = std::max(1, (libraryHost_->width() - 8) / (kTileBox.width() + libraryGrid_->spacing()));
 	int index = 0;
 	for (LibraryTile *tile : tiles_) {
 		const bool match = filter.isEmpty() || tile->name().contains(filter, Qt::CaseInsensitive);

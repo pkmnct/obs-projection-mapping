@@ -13,6 +13,7 @@ class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QScrollArea;
 class QSlider;
 class QStackedWidget;
 class QTimer;
@@ -46,12 +47,13 @@ public:
 protected:
 	void showEvent(QShowEvent *event) override;
 	void hideEvent(QHideEvent *event) override;
+	bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
 	void onStructureChanged();
 	void rebuildLanes();
 	void rebuildLibrary();
-	void layoutLibrary();
+	void layoutLibrary(bool force);
 	void refreshControls();
 	void rebuildMaster();
 	void refreshMaster();
@@ -66,6 +68,7 @@ private:
 	QImage frame_;
 	uint64_t lastFrame_ = 0;
 	QTimer *repaintTimer_;
+	QTimer *hideTimer_;
 	bool dockVisible_ = false;
 	int selected_ = 1;
 
@@ -82,7 +85,9 @@ private:
 	QPushButton *blackout_;
 	QLabel *statusLabel_;
 
+	QScrollArea *libraryScroll_;
 	QWidget *libraryHost_;
+	int libraryColumns_ = 0;
 	QGridLayout *libraryGrid_;
 	QLineEdit *libraryFilter_;
 	QCheckBox *liveLibrary_;
