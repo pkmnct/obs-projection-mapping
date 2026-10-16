@@ -37,6 +37,13 @@ uninstall, delete it.
 
 Update or uninstall by replacing or deleting the `.plugin` folder.
 
+Limits: the plugin finds OBS's libraries in `/Applications/OBS.app` (or, if
+it is inside the app bundle, the bundle it is in), so OBS installed
+anywhere else, such as `~/Applications` or a renamed beta copy, needs the
+plugin placed inside that app's `Contents/PlugIns` instead. Only Apple
+Silicon is built and supported; the build scripts accept Intel
+(`--arch x86_64`), but it is untested and not released.
+
 If the plugin doesn't appear, check **Help > Log Files > View Current Log**
 for a line starting with `[projection-mapping]`.
 

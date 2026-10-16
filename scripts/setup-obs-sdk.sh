@@ -31,11 +31,29 @@ case "$arch" in
     *) echo "Unsupported architecture: $arch (use arm64 or x86_64)" >&2; exit 1 ;;
 esac
 
-json() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$1" "$2"; }
+# json FILE KEY...: prints the value at that key path.
+json() {
+    python3 -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+for key in sys.argv[2:]:
+    d = d[key]
+print(d)' "$@"
+}
 
-version="$(json "$root/buildspec.json" 'd["obs-studio"]["version"]')"
-commit="$(json "$root/buildspec.json" 'd["obs-studio"]["commit"]')"
-repository="$(json "$root/buildspec.json" 'd["obs-studio"]["repository"]')"
+# dep_json NAME KEY: a field of a prebuilt dependency in OBS's presets.
+dep_json() {
+    python3 -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+preset = next(p for p in d["configurePresets"] if p["name"] == "dependencies")
+dep = preset["vendor"]["obsproject.com/obs-studio"]["dependencies"][sys.argv[2]]
+for key in sys.argv[3:]:
+    dep = dep[key]
+print(dep)' "$presets" "$@"
+}
+
+version="$(json "$root/buildspec.json" obs-studio version)"
+commit="$(json "$root/buildspec.json" obs-studio commit)"
+repository="$(json "$root/buildspec.json" obs-studio repository)"
 
 mkdir -p "$deps_dir"
 deps_dir="$(cd "$deps_dir" && pwd)"
@@ -73,10 +91,9 @@ mkdir -p "$obs_deps_dir"
 prefix_paths=("$sdk_dir")
 for dep in "prebuilt:macos-deps:obs-deps" "qt6:macos-deps-qt6:obs-deps-qt6"; do
     IFS=: read -r name file_prefix dest_prefix <<<"$dep"
-    spec='[p for p in d["configurePresets"] if p["name"] == "dependencies"][0]["vendor"]["obsproject.com/obs-studio"]["dependencies"]["'"$name"'"]'
-    dep_version="$(json "$presets" "$spec"'["version"]')"
-    base_url="$(json "$presets" "$spec"'["baseUrl"]')"
-    hash="$(json "$presets" "$spec"'["hashes"]["macos-universal"]')"
+    dep_version="$(dep_json "$name" version)"
+    base_url="$(dep_json "$name" baseUrl)"
+    hash="$(dep_json "$name" hashes macos-universal)"
     file="$file_prefix-$dep_version-universal.tar.xz"
     dest="$obs_deps_dir/$dest_prefix-$dep_version-universal"
 

@@ -195,7 +195,7 @@ elseif(APPLE)
       MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
       MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
   )
-  file(GLOB_RECURSE _pm_data_files RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/data" "${CMAKE_CURRENT_SOURCE_DIR}/data/*")
+  file(GLOB_RECURSE _pm_data_files CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/data" "${CMAKE_CURRENT_SOURCE_DIR}/data/*")
   foreach(_file IN LISTS _pm_data_files)
     get_filename_component(_dir "${_file}" DIRECTORY)
     target_sources(obs-projection-mapping PRIVATE "data/${_file}")
@@ -211,7 +211,8 @@ elseif(APPLE)
   )
   set_property(TARGET obs-projection-mapping PROPERTY BUILD_WITH_INSTALL_RPATH OFF)
   # Apple Silicon refuses unsigned code; ad-hoc sign so a local build loads.
-  # Release builds are signed properly in CI when a certificate is available.
+  # Release zips are ad-hoc signed only, not Developer ID signed or notarized
+  # (the README covers clearing the download quarantine flag).
   add_custom_command(
     TARGET obs-projection-mapping
     POST_BUILD

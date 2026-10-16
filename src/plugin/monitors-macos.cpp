@@ -3,6 +3,8 @@
 #include <QGuiApplication>
 #include <QScreen>
 
+#include <util/base.h>
+
 #include <CoreFoundation/CoreFoundation.h>
 #include <ApplicationServices/ApplicationServices.h>
 
@@ -87,7 +89,12 @@ std::vector<MonitorInfo> enumerateMonitors()
 			m.devicePath = "cg:" + it->uuid;
 			displays.erase(it);
 		} else {
-			// No match (or the display list changed under us).
+			// No match (mirrored displays, or the list changed under us).
+			// This id is not stable across reboots, so say so.
+			blog(LOG_WARNING,
+			     "[projection-mapping] could not match %s to a CoreGraphics display; its id may not "
+			     "survive a restart",
+			     qUtf8Printable(screen->name()));
 			m.devicePath = "qt:" + screen->name().toStdString() + "/" + screen->serialNumber().toStdString();
 		}
 		monitors.push_back(m);

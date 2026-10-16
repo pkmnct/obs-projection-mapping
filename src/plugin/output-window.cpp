@@ -2,6 +2,7 @@
 #include "plugin/renderer.hpp"
 
 #include <QCloseEvent>
+#include <QShowEvent>
 #include <QPlatformSurfaceEvent>
 #include <QScreen>
 #include <QWindow>
@@ -89,7 +90,11 @@ void OutputWindow::placeOnScreen()
 	     qUtf8Printable(screen_->name()), r.left, r.top, r.right - r.left, r.bottom - r.top, actual.left,
 	     actual.top, actual.right - actual.left, actual.bottom - actual.top);
 #elif defined(__APPLE__)
-	platform::pinOutputWindow(winId(), kind_ == OutputKind::Projection);
+	if (!platform::pinOutputWindow(winId(), kind_ == OutputKind::Projection)) {
+		blog(LOG_WARNING, "[projection-mapping] native window for %s not ready; placing it when it is shown",
+		     qUtf8Printable(screen_->name()));
+		return;
+	}
 	const QRect g = screen_->geometry();
 	blog(LOG_INFO, "[projection-mapping] output window on %s: screen (%d,%d %dx%d), window (%d,%d %dx%d)",
 	     qUtf8Printable(screen_->name()), g.x(), g.y(), g.width(), g.height(), geometry().x(), geometry().y(),
@@ -172,6 +177,19 @@ void OutputWindow::resizeEvent(QResizeEvent *event)
 		QSize size = pixelSize();
 		obs_display_resize(display_, size.width(), size.height());
 	}
+}
+
+void OutputWindow::showEvent(QShowEvent *event)
+{
+	QWidget::showEvent(event);
+#ifdef __APPLE__
+	// The native window may not have existed when the constructor placed
+	// it; applying again here makes the result independent of that order.
+	if (!platform::pinOutputWindow(winId(), kind_ == OutputKind::Projection)) {
+		blog(LOG_WARNING, "[projection-mapping] could not place the output window on %s",
+		     qUtf8Printable(screen_->name()));
+	}
+#endif
 }
 
 void OutputWindow::closeEvent(QCloseEvent *event)

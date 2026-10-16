@@ -4,12 +4,12 @@
 
 namespace pm::platform {
 
-void pinOutputWindow(WId winId, bool topmost)
+bool pinOutputWindow(WId winId, bool topmost)
 {
 	NSView *view = (__bridge NSView *)reinterpret_cast<void *>(winId);
 	NSWindow *window = view.window;
 	if (!window) {
-		return;
+		return false;
 	}
 
 	// Qt::Tool panels hide when the app loses focus, which is always the
@@ -30,6 +30,7 @@ void pinOutputWindow(WId winId, bool topmost)
 		[window setFrame:window.screen.frame display:YES];
 	}
 	[window orderFrontRegardless];
+	return true;
 }
 
 } // namespace pm::platform

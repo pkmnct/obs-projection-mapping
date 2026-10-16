@@ -105,6 +105,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The cached SDK is built by this image's Xcode, so a new runner image
+      # rebuilds it.
+      - name: Identify runner image
+        id: image
+        run: echo "id=${ImageOS:-macos}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
       - name: Restore OBS SDK
         id: obs-sdk
         uses: actions/cache@v6
@@ -113,7 +119,7 @@ jobs:
             .deps/obs-sdk-macos-arm64
             .deps/obs-studio-*/.deps/obs-deps-*-universal
             .deps/prefix-path-macos-arm64.txt
-          key: obs-sdk-macos-arm64-${{ hashFiles('buildspec.json', 'scripts/setup-obs-sdk.sh') }}
+          key: obs-sdk-macos-arm64-${{ steps.image.outputs.id }}-${{ hashFiles('buildspec.json', 'scripts/setup-obs-sdk.sh') }}
 
       - name: Build OBS SDK
         if: steps.obs-sdk.outputs.cache-hit != 'true'
@@ -167,7 +173,9 @@ jobs:
         run: |
           prerelease=()
           [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)
-          notes="Install: on Windows extract the windows-x64 zip into \`C:\ProgramData\obs-studio\plugins\\`; on macOS extract the macos-arm64 zip into \`~/Library/Application Support/obs-studio/plugins/\`. Then restart OBS. See the README for details."
+          windows_dir='C:\ProgramData\obs-studio\plugins\'
+          macos_dir='~/Library/Application Support/obs-studio/plugins/'
+          notes="Install: on Windows extract the windows-x64 zip into \`$windows_dir\`; on macOS extract the macos-arm64 zip into \`$macos_dir\`. Then restart OBS. See the README for details."
           gh release create "$GITHUB_REF_NAME" release/*.zip \
             --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --verify-tag \
             --generate-notes --notes "$notes" "${prerelease[@]}"
