@@ -103,10 +103,15 @@ public:
 	bool live() const { return live_; }
 	void setLive(bool live);
 
-	// Restores the saved live state at startup, unless doing so would
-	// cover the OBS window (outputs are frameless, topmost and hide the
-	// cursor, so that would lock the user out).
-	void restoreLive(bool live);
+	// Restores the saved live state at startup, unless the monitors
+	// changed since it was saved (`monitors` is the fingerprint saved with
+	// it), or doing so would cover the OBS window (outputs are frameless,
+	// topmost and hide the cursor, so that would lock the user out).
+	void restoreLive(bool live, const QString &monitors);
+
+	// The connected monitors (connector and desktop position), to tell at
+	// startup whether the displays are the ones the outputs were live on.
+	QString monitorFingerprint() const;
 
 	bool testPattern() const { return testPattern_; }
 	void setTestPattern(bool enabled);

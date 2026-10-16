@@ -9,6 +9,7 @@
 #include <QGuiApplication>
 #include <QMainWindow>
 #include <QScreen>
+#include <QStringList>
 #include <QTimer>
 
 #include <algorithm>
@@ -476,8 +477,30 @@ void MappingController::setLive(bool live)
 	emit liveChanged(live);
 }
 
-void MappingController::restoreLive(bool live)
+QString MappingController::monitorFingerprint() const
 {
+	QStringList parts;
+	for (const MonitorInfo &m : monitors_) {
+		const QRect &r = m.desktopRect;
+		parts << QString("%1@%2,%3,%4x%5")
+				 .arg(QString::fromStdString(m.devicePath))
+				 .arg(r.x())
+				 .arg(r.y())
+				 .arg(r.width())
+				 .arg(r.height());
+	}
+	parts.sort();
+	return parts.join(';');
+}
+
+void MappingController::restoreLive(bool live, const QString &monitors)
+{
+	if (live && monitors != monitorFingerprint()) {
+		blog(LOG_INFO, "[projection-mapping] not restoring live outputs: the displays changed since they were "
+			       "live (turn them back on once the layout is checked)");
+		setLive(false);
+		return;
+	}
 	if (live && coversConsole()) {
 		blog(LOG_WARNING, "[projection-mapping] not restoring live outputs: a projection output is on the "
 				  "monitor OBS is on and would cover it");

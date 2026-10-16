@@ -16,6 +16,7 @@
 #include <QMainWindow>
 #include <QMetaObject>
 #include <QPointer>
+#include <QString>
 
 #include <functional>
 #include <string>
@@ -181,6 +182,7 @@ void onSave(obs_data_t *saveData, bool saving, void *)
 	if (saving) {
 		obs_data_t *data = pm::layoutToData(controller->layout());
 		obs_data_set_bool(data, "live", controller->live());
+		obs_data_set_string(data, "live_monitors", controller->monitorFingerprint().toUtf8().constData());
 		obs_data_set_bool(data, "test_pattern", controller->testPattern());
 		for (Hotkey &hotkey : hotkeys) {
 			obs_data_array_t *bindings = obs_hotkey_save(hotkey.id);
@@ -201,15 +203,17 @@ void onSave(obs_data_t *saveData, bool saving, void *)
 		loadHotkey(hotkey, data);
 	}
 	const bool live = data && obs_data_get_bool(data, "live");
+	// Saves from before the fingerprint have none: treated as changed.
+	const QString monitors = QString::fromUtf8(data ? obs_data_get_string(data, "live_monitors") : "");
 	obs_data_release(data);
 
 	// Only opening windows is deferred: collection loading can happen
 	// before the main window is shown.
 	QMetaObject::invokeMethod(
 		controller.data(),
-		[live] {
+		[live, monitors] {
 			if (controller) {
-				controller->restoreLive(live);
+				controller->restoreLive(live, monitors);
 			}
 		},
 		Qt::QueuedConnection);
