@@ -262,6 +262,20 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 
 bool obs_module_load(void)
 {
+	// Two installed copies (say one in obs-plugins and an older one in
+	// ProgramData) would each open an output window per display. The Qt
+	// application is shared, so the second copy can tell and stand down.
+	constexpr const char *kLoadedProperty = "obs-projection-mapping.loaded";
+	if (qApp && qApp->property(kLoadedProperty).toBool()) {
+		blog(LOG_ERROR, "[projection-mapping] another copy of this plugin is already loaded; not loading this "
+				"one (%s). Remove one of the copies.",
+		     obs_get_module_binary_path(obs_current_module()));
+		return false;
+	}
+	if (qApp) {
+		qApp->setProperty(kLoadedProperty, true);
+	}
+
 	if (!pm::render::init()) {
 		return false;
 	}
