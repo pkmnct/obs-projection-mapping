@@ -12,6 +12,8 @@ class QGridLayout;
 class QHBoxLayout;
 class QLabel;
 class QLineEdit;
+class QMenu;
+class QToolButton;
 class QPushButton;
 class QScrollArea;
 class QSlider;
@@ -44,6 +46,11 @@ public:
 	void selectChannel(int channel);
 	void loadIntoSelected(const std::string &uuid);
 
+	// Library management, also used by the tiles.
+	const std::string &selectedSource() const { return selectedSource_; }
+	void selectLibrarySource(const std::string &uuid);
+	void showLibraryMenu(const std::string &uuid, const QPoint &globalPos);
+
 protected:
 	void showEvent(QShowEvent *event) override;
 	void hideEvent(QHideEvent *event) override;
@@ -62,6 +69,10 @@ private:
 	void updateShowing();
 	void openSettings();
 	void runSetup(bool fromExisting);
+	void populateAddMenu();
+	void removeFromLibrary(const std::string &uuid);
+	void renameSource(const std::string &uuid);
+	void updateLibraryButtons();
 
 	ChannelManager *mixer_;
 	std::unique_ptr<PreviewAtlas> atlas_;
@@ -92,6 +103,12 @@ private:
 	QLineEdit *libraryFilter_;
 	QCheckBox *liveLibrary_;
 	std::vector<LibraryTile *> tiles_;
+	std::string selectedSource_;
+	QLabel *libraryEmpty_;
+	QMenu *addMenu_;
+	QToolButton *removeButton_;
+	QToolButton *propertiesButton_;
+	QToolButton *filtersButton_;
 	std::vector<std::string> libraryKeys_; // uuid + name, to skip needless rebuilds
 };
 

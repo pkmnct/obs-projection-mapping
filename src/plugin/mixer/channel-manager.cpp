@@ -1383,7 +1383,58 @@ void ChannelManager::setSpeed(int ch, double percent)
 
 // --- Library -----------------------------------------------------------------
 
+namespace {
+
+void sortByName(std::vector<OBSSource> &sources)
+{
+	std::sort(sources.begin(), sources.end(), [](const OBSSource &a, const OBSSource &b) {
+		return QString::localeAwareCompare(obs_source_get_name(a), obs_source_get_name(b)) < 0;
+	});
+}
+
+struct UseSearch {
+	obs_source_t *source;
+	bool used = false;
+};
+
+bool findInScene(obs_scene_t *, obs_sceneitem_t *item, void *param)
+{
+	auto *search = static_cast<UseSearch *>(param);
+	if (obs_sceneitem_get_source(item) == search->source) {
+		search->used = true;
+	}
+	return !search->used;
+}
+
+} // namespace
+
+bool ChannelManager::ownScene(const std::string &name) const
+{
+	if (name == kLibrarySceneName || name == state_.settings.mixScene) {
+		return true;
+	}
+	for (int ch = 1; ch <= (int)state_.channels.size(); ++ch) {
+		if (name == channelSceneName(ch) || name == channelFxSceneName(ch)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 std::vector<OBSSource> ChannelManager::librarySources() const
+{
+	std::vector<OBSSource> sources;
+	for (const std::string &uuid : state_.library) {
+		OBSSourceAutoRelease source = obs_get_source_by_uuid(uuid.c_str());
+		if (source) {
+			sources.emplace_back(source.Get());
+		}
+	}
+	sortByName(sources);
+	return sources;
+}
+
+std::vector<OBSSource> ChannelManager::addableSources() const
 {
 	std::vector<OBSSource> sources;
 	obs_enum_sources(
@@ -1394,33 +1445,157 @@ std::vector<OBSSource> ChannelManager::librarySources() const
 			return true;
 		},
 		&sources);
-
-	struct Context {
-		std::vector<OBSSource> *sources;
-		const ChannelManager *self;
-	} ctx{&sources, this};
 	obs_enum_scenes(
 		[](void *param, obs_source_t *source) {
-			auto *c = static_cast<Context *>(param);
-			const std::string name = obs_source_get_name(source);
-			if (obs_source_is_group(source) || name == kLibrarySceneName ||
-			    name == c->self->state_.settings.mixScene) {
-				return true;
+			if (!obs_source_is_group(source)) {
+				static_cast<std::vector<OBSSource> *>(param)->emplace_back(source);
 			}
-			for (int ch = 1; ch <= (int)c->self->state_.channels.size(); ++ch) {
-				if (name == channelSceneName(ch) || name == channelFxSceneName(ch)) {
-					return true;
-				}
-			}
-			c->sources->emplace_back(source);
 			return true;
 		},
-		&ctx);
-
-	std::sort(sources.begin(), sources.end(), [](const OBSSource &a, const OBSSource &b) {
-		return QString::localeAwareCompare(obs_source_get_name(a), obs_source_get_name(b)) < 0;
+		&sources);
+	std::erase_if(sources, [this](const OBSSource &source) {
+		return inLibrary(obs_source_get_uuid(source)) ||
+		       (isScene(source) && ownScene(obs_source_get_name(source)));
 	});
+	sortByName(sources);
 	return sources;
+}
+
+bool ChannelManager::inLibrary(const std::string &uuid) const
+{
+	return std::find(state_.library.begin(), state_.library.end(), uuid) != state_.library.end();
+}
+
+void ChannelManager::addToLibrary(obs_source_t *source)
+{
+	if (!state_.configured || !source || (isScene(source) && ownScene(obs_source_get_name(source)))) {
+		return;
+	}
+	pm::addToLibrary(state_, uuidOf(source));
+	addToLibraryScene(source);
+	edited();
+	emit structureChanged();
+}
+
+std::string ChannelManager::uniqueSourceName(const std::string &base)
+{
+	std::string name = base;
+	for (int n = 2;; ++n) {
+		OBSSourceAutoRelease existing = obs_get_source_by_name(name.c_str());
+		if (!existing) {
+			return name;
+		}
+		name = base + " " + std::to_string(n);
+	}
+}
+
+OBSSource ChannelManager::createSource(const char *type, const std::string &name)
+{
+	if (!state_.configured) {
+		return nullptr;
+	}
+	OBSSourceAutoRelease source = obs_source_create(type, uniqueSourceName(name).c_str(), nullptr, nullptr);
+	if (!source) {
+		return nullptr;
+	}
+	// The library scene holds the only reference once ours is released.
+	addToLibrary(source);
+	obs_frontend_open_source_properties(source);
+	return source.Get();
+}
+
+ChannelManager::LibraryRemoval ChannelManager::checkRemoval(const std::string &uuid) const
+{
+	LibraryRemoval removal;
+	for (int ch = 1; ch <= (int)state_.channels.size(); ++ch) {
+		if (state_.channels[(size_t)ch - 1].sourceUuid == uuid) {
+			removal.loadedIn.push_back(ch);
+		}
+	}
+	OBSSourceAutoRelease source = obs_get_source_by_uuid(uuid.c_str());
+	if (!source || isScene(source)) {
+		return removal; // the frontend keeps scenes alive
+	}
+
+	// Used in any scene or group besides the library? Otherwise removing
+	// its library item drops the last reference and OBS deletes it.
+	UseSearch search{source};
+	obs_enum_scenes(
+		[](void *param, obs_source_t *scene) {
+			auto *s = static_cast<UseSearch *>(param);
+			if (strcmp(obs_source_get_name(scene), kLibrarySceneName) != 0) {
+				obs_scene_t *items = obs_scene_from_source(scene);
+				obs_scene_enum_items(items ? items : obs_group_from_source(scene), findInScene, s);
+			}
+			return !s->used;
+		},
+		&search);
+	if (!search.used) {
+		obs_enum_sources(
+			[](void *param, obs_source_t *group) {
+				auto *s = static_cast<UseSearch *>(param);
+				if (obs_source_is_group(group)) {
+					obs_scene_enum_items(obs_group_from_source(group), findInScene, s);
+				}
+				return !s->used;
+			},
+			&search);
+	}
+	removal.deletesSource = !search.used;
+	return removal;
+}
+
+bool ChannelManager::removeFromLibrary(const std::string &uuid)
+{
+	if (!checkRemoval(uuid).loadedIn.empty()) {
+		return false;
+	}
+	pm::removeFromLibrary(state_, uuid);
+	OBSSourceAutoRelease library = sceneSource(kLibrarySceneName);
+	if (library) {
+		for (obs_sceneitem_t *item : sceneItems(obs_scene_from_source(library))) {
+			if (uuidOf(obs_sceneitem_get_source(item)) == uuid) {
+				obs_sceneitem_remove(item);
+			}
+		}
+	}
+	edited();
+	emit structureChanged();
+	return true;
+}
+
+bool ChannelManager::renameSource(const std::string &uuid, const std::string &name, QString *error)
+{
+	OBSSourceAutoRelease source = obs_get_source_by_uuid(uuid.c_str());
+	if (!source || name.empty()) {
+		return false;
+	}
+	if (name == obs_source_get_name(source)) {
+		return true;
+	}
+	OBSSourceAutoRelease existing = obs_get_source_by_name(name.c_str());
+	if (existing) {
+		*error = QString("A source named \"%1\" already exists.").arg(QString::fromStdString(name));
+		return false;
+	}
+	obs_source_set_name(source, name.c_str());
+	return true;
+}
+
+void ChannelManager::openSourceProperties(const std::string &uuid)
+{
+	OBSSourceAutoRelease source = obs_get_source_by_uuid(uuid.c_str());
+	if (source) {
+		obs_frontend_open_source_properties(source);
+	}
+}
+
+void ChannelManager::openSourceFiltersByUuid(const std::string &uuid)
+{
+	OBSSourceAutoRelease source = obs_get_source_by_uuid(uuid.c_str());
+	if (source) {
+		obs_frontend_open_source_filters(source);
+	}
 }
 
 std::vector<int> ChannelManager::channelsWithSource(const std::string &uuid) const

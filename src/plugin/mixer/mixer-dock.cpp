@@ -8,6 +8,7 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QDial>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -177,8 +178,24 @@ public:
 protected:
 	void mousePressEvent(QMouseEvent *event) override
 	{
+		dock_->selectLibrarySource(uuid_);
 		if (event->button() == Qt::LeftButton) {
 			pressPos_ = event->position().toPoint();
+		}
+	}
+
+	void contextMenuEvent(QContextMenuEvent *event) override
+	{
+		dock_->selectLibrarySource(uuid_);
+		dock_->showLibraryMenu(uuid_, event->globalPos());
+	}
+
+	void paintExtra(QPainter &p) override
+	{
+		if (dock_->selectedSource() == uuid_) {
+			p.setPen(QPen(QColor(33, 150, 243), 3));
+			p.setBrush(Qt::NoBrush);
+			p.drawRect(rect().adjusted(1, 1, -2, -2));
 		}
 	}
 
@@ -680,7 +697,39 @@ MixerDock::MixerDock(ChannelManager *mixer, QWidget *parent)
 	liveLibrary_->setToolTip("Off: tiles refresh about once a second and off-air captures may show black, "
 				 "saving GPU");
 	libraryTop->addWidget(liveLibrary_);
+
+	// Like OBS's Sources dock: add, remove, properties, filters. The theme
+	// supplies the icons through the "class" property; the text shows if
+	// it does not.
+	auto toolButton = [&](const char *themeClass, const char *text, const char *tip) {
+		auto *button = new QToolButton;
+		button->setProperty("class", themeClass);
+		button->setText(QString::fromUtf8(text));
+		button->setToolTip(tip);
+		button->setAutoRaise(true);
+		libraryTop->addWidget(button);
+		return button;
+	};
+	auto *add = toolButton("btn-tool icon-plus", "+", "Add a new source or an existing one to the library");
+	addMenu_ = new QMenu(add);
+	add->setMenu(addMenu_);
+	add->setPopupMode(QToolButton::InstantPopup);
+	connect(addMenu_, &QMenu::aboutToShow, this, &MixerDock::populateAddMenu);
+	removeButton_ = toolButton("btn-tool icon-trash", "Remove", "Remove the selected source from the library");
+	propertiesButton_ = toolButton("btn-tool icon-gear", "Properties", "Properties of the selected source");
+	filtersButton_ = toolButton("btn-tool icon-filter", "Filters", "Filters of the selected source");
+	connect(removeButton_, &QToolButton::clicked, this, [this] { removeFromLibrary(selectedSource_); });
+	connect(propertiesButton_, &QToolButton::clicked, this,
+		[this] { mixer_->openSourceProperties(selectedSource_); });
+	connect(filtersButton_, &QToolButton::clicked, this,
+		[this] { mixer_->openSourceFiltersByUuid(selectedSource_); });
 	libraryLayout->addLayout(libraryTop);
+
+	libraryEmpty_ = new QLabel("The library is empty. Use + to add a new source, or an existing source or "
+				   "scene, then drag it onto a lane.");
+	libraryEmpty_->setWordWrap(true);
+	libraryEmpty_->setEnabled(false);
+	libraryLayout->addWidget(libraryEmpty_);
 	libraryScroll_ = new QScrollArea;
 	libraryScroll_->setWidgetResizable(true);
 	// The scroll bars never come and go: a vertical bar appearing would
@@ -911,6 +960,11 @@ void MixerDock::rebuildLibrary()
 		}
 		layoutLibrary(true);
 	}
+	if (std::none_of(tiles_.begin(), tiles_.end(), [this](LibraryTile *t) { return t->uuid() == selectedSource_; })) {
+		selectedSource_.clear();
+	}
+	libraryEmpty_->setVisible(mixer_->configured() && tiles_.empty());
+	updateLibraryButtons();
 	// Badges: which channels each source is loaded in.
 	for (LibraryTile *tile : tiles_) {
 		QStringList channels;
@@ -1224,6 +1278,156 @@ void MixerDock::openSettings()
 	s.livePreviews = live->isChecked();
 	s.snapshotsIncludeLevels = levels->isChecked();
 	mixer_->setSettings(s);
+}
+
+
+// --- Library management ------------------------------------------------------
+
+void MixerDock::selectLibrarySource(const std::string &uuid)
+{
+	if (selectedSource_ == uuid) {
+		return;
+	}
+	selectedSource_ = uuid;
+	for (LibraryTile *tile : tiles_) {
+		tile->update();
+	}
+	updateLibraryButtons();
+}
+
+void MixerDock::updateLibraryButtons()
+{
+	const bool selected = !selectedSource_.empty();
+	removeButton_->setEnabled(selected);
+	propertiesButton_->setEnabled(selected);
+	filtersButton_->setEnabled(selected);
+}
+
+void MixerDock::populateAddMenu()
+{
+	addMenu_->clear();
+
+	// New inputs, by type, as in OBS's Add Source menu.
+	struct Type {
+		QString name;
+		std::string id;
+	};
+	std::vector<Type> types;
+	const char *id = nullptr;
+	const char *unversioned = nullptr;
+	for (size_t i = 0; obs_enum_input_types2(i, &id, &unversioned); ++i) {
+		const uint32_t caps = obs_get_source_output_flags(id);
+		if ((caps & OBS_SOURCE_VIDEO) == 0 || (caps & (OBS_SOURCE_CAP_DISABLED | OBS_SOURCE_DEPRECATED)) != 0) {
+			continue;
+		}
+		const char *display = obs_source_get_display_name(id);
+		if (display) {
+			types.push_back({QString::fromUtf8(display), id});
+		}
+	}
+	std::sort(types.begin(), types.end(),
+		  [](const Type &a, const Type &b) { return QString::localeAwareCompare(a.name, b.name) < 0; });
+	QMenu *create = addMenu_->addMenu("New source");
+	for (const Type &type : types) {
+		const std::string typeId = type.id;
+		const QString typeName = type.name;
+		create->addAction(type.name, this, [this, typeId, typeName] {
+			bool ok = false;
+			const QString name = QInputDialog::getText(
+				this, "New source", "Name:", QLineEdit::Normal,
+				QString::fromStdString(ChannelManager::uniqueSourceName(typeName.toStdString())), &ok);
+			if (!ok || name.trimmed().isEmpty()) {
+				return;
+			}
+			OBSSource source = mixer_->createSource(typeId.c_str(), name.trimmed().toStdString());
+			if (!source) {
+				QMessageBox::warning(this, "VJ Mixer", "Could not create a \"" + typeName + "\" source.");
+				return;
+			}
+			selectLibrarySource(obs_source_get_uuid(source));
+		});
+	}
+
+	// Existing sources and scenes not in the library yet.
+	QMenu *sourcesMenu = addMenu_->addMenu("Existing source");
+	QMenu *scenesMenu = addMenu_->addMenu("Existing scene");
+	for (const OBSSource &source : mixer_->addableSources()) {
+		QMenu *menu = obs_scene_from_source(source) ? scenesMenu : sourcesMenu;
+		const std::string uuid = obs_source_get_uuid(source);
+		menu->addAction(QString::fromUtf8(obs_source_get_name(source)), this, [this, uuid] {
+			OBSSourceAutoRelease s = obs_get_source_by_uuid(uuid.c_str());
+			if (s) {
+				mixer_->addToLibrary(s);
+				selectLibrarySource(uuid);
+			}
+		});
+	}
+	sourcesMenu->setEnabled(!sourcesMenu->isEmpty());
+	scenesMenu->setEnabled(!scenesMenu->isEmpty());
+}
+
+void MixerDock::removeFromLibrary(const std::string &uuid)
+{
+	OBSSourceAutoRelease source = obs_get_source_by_uuid(uuid.c_str());
+	if (!source) {
+		return;
+	}
+	const QString name = QString::fromUtf8(obs_source_get_name(source));
+	const ChannelManager::LibraryRemoval removal = mixer_->checkRemoval(uuid);
+	if (!removal.loadedIn.empty()) {
+		QStringList channels;
+		for (int ch : removal.loadedIn) {
+			channels << QString::fromStdString(channelSceneName(ch));
+		}
+		QMessageBox::information(this, "VJ Mixer",
+					 QString("\"%1\" is loaded in %2. Load something else there first.")
+						 .arg(name, channels.join(", ")));
+		return;
+	}
+	const QString question =
+		removal.deletesSource
+			? QString("\"%1\" is not used in any other scene, so removing it from the library deletes "
+				  "the source. Delete it?")
+				  .arg(name)
+			: QString("Remove \"%1\" from the library? It stays in the scenes that use it.").arg(name);
+	if (QMessageBox::question(this, "Remove from library", question) != QMessageBox::Yes) {
+		return;
+	}
+	source = nullptr; // do not keep it alive past the removal
+	mixer_->removeFromLibrary(uuid);
+}
+
+void MixerDock::renameSource(const std::string &uuid)
+{
+	OBSSourceAutoRelease source = obs_get_source_by_uuid(uuid.c_str());
+	if (!source) {
+		return;
+	}
+	bool ok = false;
+	const QString name = QInputDialog::getText(this, "Rename source", "Name:", QLineEdit::Normal,
+						   QString::fromUtf8(obs_source_get_name(source)), &ok);
+	QString error;
+	if (ok && !name.trimmed().isEmpty() && !mixer_->renameSource(uuid, name.trimmed().toStdString(), &error) &&
+	    !error.isEmpty()) {
+		QMessageBox::warning(this, "Rename source", error);
+	}
+}
+
+void MixerDock::showLibraryMenu(const std::string &uuid, const QPoint &globalPos)
+{
+	QMenu menu;
+	QMenu *load = menu.addMenu("Load into");
+	for (int ch : laneOrder_) {
+		load->addAction(QString::fromStdString(channelSceneName(ch)), this,
+				[this, ch, uuid] { mixer_->assign(ch, uuid); });
+	}
+	menu.addSeparator();
+	menu.addAction("Rename...", this, [this, uuid] { renameSource(uuid); });
+	menu.addAction("Properties...", this, [this, uuid] { mixer_->openSourceProperties(uuid); });
+	menu.addAction("Filters...", this, [this, uuid] { mixer_->openSourceFiltersByUuid(uuid); });
+	menu.addSeparator();
+	menu.addAction("Remove from library...", this, [this, uuid] { removeFromLibrary(uuid); });
+	menu.exec(globalPos);
 }
 
 } // namespace pm

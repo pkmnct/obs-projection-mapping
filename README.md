@@ -179,10 +179,15 @@ config (see Building).
   the full filter dialogs.
 - **Crossfade on swap**: with a crossfade time set, loading a source fades
   it in over the old one using scene item show/hide transitions.
-- **Library**: live tiles of every video source. Drag one onto a lane, or
-  select a lane and double-click the tile. A badge shows the channels a
-  source is loaded in. Turn off **Live library previews** to save GPU;
-  tiles then refresh about once a second.
+- **Library**: live tiles of the sources and scenes you have added (setup
+  adds the mix scene's sources). **+** creates a new source of any type or
+  adds an existing source or scene; the trash can removes the selected one
+  (a source used in no other scene is deleted, after asking; one loaded in a
+  channel must be unloaded first); the gear and filter buttons open its
+  properties and filters. Right-click a tile to load it into a channel or
+  rename it. Drag a tile onto a lane, or select a lane and double-click the
+  tile. A badge shows the channels a source is loaded in. Turn off **Live
+  library previews** to save GPU; tiles then refresh about once a second.
 - **Master**: a master fader (the `Master` filter, always last on the mix
   scene) and **Blackout**, which fades to black over the blackout time
   (0 = cut) and back again. Each other filter on the mix scene gets an

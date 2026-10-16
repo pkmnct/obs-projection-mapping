@@ -141,10 +141,31 @@ public:
 
 	// --- Library ------------------------------------------------------------
 
-	// Every video input, plus scenes that are not the plugin's own or the
-	// mix scene, sorted by name.
+	// The library, sorted by name; deleted sources are skipped.
 	std::vector<OBSSource> librarySources() const;
+	// Video inputs and scenes (not the plugin's own or the mix scene) that
+	// are not in the library yet, sorted by name.
+	std::vector<OBSSource> addableSources() const;
+	bool inLibrary(const std::string &uuid) const;
 	std::vector<int> channelsWithSource(const std::string &uuid) const;
+
+	void addToLibrary(obs_source_t *source);
+	// Creates an input of the given type, adds it to the library and opens
+	// its properties. Returns null if the type cannot be created.
+	OBSSource createSource(const char *type, const std::string &name);
+	// A name not used by any source: `base`, or `base 2`, `base 3`, ...
+	static std::string uniqueSourceName(const std::string &base);
+
+	struct LibraryRemoval {
+		std::vector<int> loadedIn;  // channels (shown or not) using it
+		bool deletesSource = false; // in no scene but the library: OBS frees it
+	};
+	LibraryRemoval checkRemoval(const std::string &uuid) const;
+	// Removes from the library; refused (false) while loaded in a channel.
+	bool removeFromLibrary(const std::string &uuid);
+	bool renameSource(const std::string &uuid, const std::string &name, QString *error);
+	void openSourceProperties(const std::string &uuid);
+	void openSourceFiltersByUuid(const std::string &uuid);
 
 	// --- Master -------------------------------------------------------------
 
@@ -211,6 +232,7 @@ private:
 	void applyPlacement(obs_sceneitem_t *item, const std::string &uuid);
 	void finishPendingSwap(int channel);
 	void addToLibraryScene(obs_source_t *source);
+	bool ownScene(const std::string &name) const; // CH n, CH n FX, library, mix
 	void checkCanvas();
 	void refitAll();
 
