@@ -311,7 +311,7 @@ bool obs_module_load(void)
 	obs_frontend_add_save_callback(onSave, nullptr);
 	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
 
-	blog(LOG_INFO, "[projection-mapping] loaded");
+	blog(LOG_INFO, "[projection-mapping] loaded (version %s)", PM_VERSION);
 	return true;
 }
 

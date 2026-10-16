@@ -6,6 +6,25 @@ renders slices of the program canvas into its own fullscreen output windows.
 
 Windows only for now. Targets the latest OBS release (currently 32.2.2).
 
+## Install
+
+Requires OBS Studio 32.2 or newer on 64-bit Windows 10 or 11.
+
+1. Download `obs-projection-mapping-<version>-windows-x64.zip` from the
+   [latest release](https://github.com/pkmnct/obs-projection-mapping/releases/latest).
+   (The `-pdb.zip` next to it holds debug symbols; you don't need it.)
+2. Close OBS.
+3. Extract the zip into `C:\ProgramData\obs-studio\plugins\`, so you end up
+   with `C:\ProgramData\obs-studio\plugins\obs-projection-mapping\bin\64bit\obs-projection-mapping.dll`.
+   Windows will ask for administrator permission.
+4. Start OBS. **Tools > Projection Mapping Editor** should now be there.
+
+To update, close OBS and replace that folder with the new release. To
+uninstall, delete it.
+
+If the plugin doesn't appear, check **Help > Log Files > View Current Log**
+for a line starting with `[projection-mapping]`.
+
 ## Model
 
 ```
@@ -24,52 +43,6 @@ Surface (the OBS canvas)
 Slices are full quads with a projective (homography) mapping in the shader,
 so corner-pin keystone needs only an editor. The arrangement view moves
 and resizes slices; corner-pin editing is not built yet.
-
-## Layout
-
-- `src/core/` - geometry and data models (mapping and VJ mixer), no OBS or
-  Qt dependency (unit tested)
-- `src/plugin/` - OBS module: dock, output windows, renderer, persistence
-- `src/plugin/mixer/` - VJ Mixer: channel manager, dock, preview atlas
-- `data/effects/projection.effect` - slice mapping shader
-- `src/plugin/midi/` - MIDI input (libremidi), routing to the mixer,
-  MIDI dialog, profiles and import from obs-midi-mg
-- `data/midi-profiles/` - built-in controller profiles
-- `tools/` - `midi-probe` (lists ports and prints messages) and a one-off
-  migration script
-- `tests/` - core and serialization tests
-
-## Building
-
-Build OBS from source first (see the OBS wiki "Build Instructions For
-Windows"), then install its SDK into the build tree:
-
-```
-cmake --install <obs>/build_x64 --config RelWithDebInfo --component Development --prefix <obs>/build_x64/sdk
-```
-
-With CMake 4.x the OBS dependency step can fail with "Can't restore time"
-while extracting the Qt6 or CEF zips. Verify the zip against the hash in
-the OBS `CMakePresets.json`, extract it with `tar -xmf <zip> -C <dest>`, and
-write that hash to `.deps/.dependency_<name>_x64.sha256`.
-
-Then build the plugin:
-
-```
-set OBS_SOURCE_DIR=D:\Repositories\obs-studio
-cmake --preset windows-x64
-cmake --build --preset windows-x64
-ctest --test-dir build_x64 -C RelWithDebInfo
-cmake --install build_x64 --config RelWithDebInfo --prefix %OBS_SOURCE_DIR%\build_x64\rundir\RelWithDebInfo
-```
-
-Run the development OBS with `obs64.exe --portable` from
-`rundir\RelWithDebInfo\bin\64bit` to keep its config separate from an
-installed OBS.
-
-The core library builds without OBS: `cmake --preset core-only`. MIDI
-input (`PM_BUILD_MIDI`, on by default) fetches libremidi at configure
-time and also builds without OBS or Qt.
 
 ## Usage
 
@@ -151,7 +124,7 @@ VJ Library         holds every library source so none is destroyed
 ### Setting up
 
 Do this in a portable development OBS first, never on the installed
-config (see Building).
+config (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 1. **Docks > VJ Mixer**, then **Set up from existing scene**. It backs up
    the scene collection file next to itself (as
@@ -304,6 +277,10 @@ ports.
 7. Native OSC. obs-websocket already works, since channels are ordinary
    scenes and filters.
 8. Routing channels to projection-mapping slices and outputs.
+
+## Building from source
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
