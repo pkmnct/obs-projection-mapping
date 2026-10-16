@@ -688,6 +688,9 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	setupButtons->addWidget(setupSettings);
 	setupButtons->addStretch();
 	setupLayout->addLayout(setupButtons);
+	arrangeDocks_ = new QCheckBox("Arrange the VJ docks (mixer, library, master) afterwards");
+	arrangeDocks_->setToolTip("Moves only this plugin's docks; Tools > Dock Layouts can undo it");
+	setupLayout->insertWidget(setupLayout->indexOf(intro) + 1, arrangeDocks_);
 	setupStatus_ = new QLabel;
 	setupStatus_->setWordWrap(true);
 	setupLayout->addWidget(setupStatus_);
@@ -776,6 +779,11 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	midiButton->setToolTip("Controllers, profiles, mappings and a live monitor");
 	top->addWidget(midiButton);
 	connect(midiButton, &QPushButton::clicked, this, &MixerDock::openMidiDialog);
+
+	auto *layoutButton = new QPushButton("Reset layout");
+	layoutButton->setToolTip("Put the VJ docks back in the default arrangement (undo: Tools > Dock Layouts)");
+	top->addWidget(layoutButton);
+	connect(layoutButton, &QPushButton::clicked, this, &MixerDock::resetLayoutRequested);
 
 	statusLabel_ = new QLabel;
 	statusLabel_->setEnabled(false);
@@ -1077,6 +1085,9 @@ void MixerDock::runSetup()
 	QString report;
 	if (mixer_->setUp(&report)) {
 		QMessageBox::information(this, "VJ Mixer", report);
+		if (arrangeDocks_->isChecked()) {
+			emit resetLayoutRequested();
+		}
 	} else {
 		setupStatus_->setText(report);
 		QMessageBox::warning(this, "Set up VJ Mixer", report);

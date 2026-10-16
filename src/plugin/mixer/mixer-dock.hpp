@@ -74,6 +74,10 @@ public:
 	void addMidiActions(QMenu *menu, const std::vector<MidiHookTarget> &targets);
 	MidiRouter *midi() const { return midi_; }
 
+signals:
+	// The layout button, or setup with "Arrange docks" ticked.
+	void resetLayoutRequested();
+
 protected:
 	void showEvent(QShowEvent *event) override;
 	void hideEvent(QHideEvent *event) override;
@@ -115,6 +119,7 @@ private:
 	QPointer<QStackedWidget> libraryPanel_;
 	QPointer<QStackedWidget> masterPanel_;
 	QLabel *setupStatus_;
+	QCheckBox *arrangeDocks_;
 	QHBoxLayout *snapshotBar_;
 	QHBoxLayout *lanesLayout_;
 	std::vector<MixerLane *> lanes_;

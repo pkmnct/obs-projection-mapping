@@ -1,0 +1,25 @@
+#pragma once
+
+class QMainWindow;
+class QMenu;
+
+namespace pm {
+
+// Arranges the plugin's docks (VJ Mixer, VJ Library, VJ Master and
+// Projection Mapping) in a default VJ layout and leaves OBS's own docks
+// where they are. The arrangement before the reset is kept, so
+// restorePreviousDockLayout can undo it.
+void resetVjLayout(QMainWindow *mainWindow);
+void restorePreviousDockLayout(QMainWindow *mainWindow);
+
+// Named snapshots of the OBS main window's dock arrangement (which docks
+// are shown, where, and which are floating), so a layout can be switched
+// to and from the everyday one. Presets are global, not per scene
+// collection, and live in the plugin's config folder.
+//
+// Returns the submenu to attach to a Tools menu action; it has Reset VJ
+// Layout and Restore Previous Layout, then lists the saved layouts, with
+// Save and Delete entries.
+QMenu *createDockLayoutsMenu(QMainWindow *mainWindow);
+
+} // namespace pm

@@ -136,6 +136,17 @@ collection first (**Scene Collection > New**) and set up there.
    obs-midi-mg, open **MIDI... > Mappings > Import from obs-midi-mg...**,
    then disable those bindings in obs-midi-mg so nothing acts twice.
 
+### Docks and layout
+
+The mixer is three docks, so each can be placed, tabbed or floated on its
+own: **VJ Mixer** (snapshots, lanes, MIDI), **VJ Library** (the source
+tiles) and **VJ Master** (master fader and blackout). **Reset layout** in
+the VJ Mixer dock, or **Tools > Dock Layouts > Reset VJ Layout**, puts them
+in a default arrangement and leaves OBS's own docks alone; **Restore
+Previous Layout** undoes it. Setup can do the same if you tick "Arrange the
+VJ docks". **Save Current Layout...** keeps a named arrangement to switch
+back to later.
+
 ### The dock
 
 - **Lanes**, one per channel, in the mix scene's order: a pre-fader live
@@ -148,7 +159,7 @@ collection first (**Scene Collection > New**) and set up there.
   the full filter dialogs.
 - **Crossfade on swap**: with a crossfade time set, loading a source fades
   it in over the old one using scene item show/hide transitions.
-- **Library**: live tiles of the sources and scenes you have added. **+** creates a new source of any type or
+- **Library** (its own dock): live tiles of the sources and scenes you have added. **+** creates a new source of any type or
   adds an existing source or scene; the trash can removes the selected one
   (a source used in no other scene is deleted, after asking; one loaded in a
   channel must be unloaded first); the gear and filter buttons open its
