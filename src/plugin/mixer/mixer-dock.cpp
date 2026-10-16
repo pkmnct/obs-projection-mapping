@@ -910,9 +910,11 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	libraryScroll_->setWidget(libraryHost_);
 	// Always room for one whole tile across (so it never scrolls sideways)
 	// and down, which is also how tall the library opens.
-	libraryScroll_->setMinimumSize(kTileBox.width() + 2 * libraryScroll_->frameWidth() + 24 +
+	// The slack is the grid's own margins and spacing around a tile.
+	constexpr int kGridSlackX = 24, kGridSlackY = 12;
+	libraryScroll_->setMinimumSize(kTileBox.width() + 2 * libraryScroll_->frameWidth() + kGridSlackX +
 					       libraryScroll_->verticalScrollBar()->sizeHint().width(),
-				       kTileBox.height() + 2 * libraryScroll_->frameWidth() + 12);
+				       kTileBox.height() + 2 * libraryScroll_->frameWidth() + kGridSlackY);
 	libraryScroll_->viewport()->installEventFilter(this);
 	libraryLayout->addWidget(libraryScroll_, 1);
 	splitter->addWidget(library);

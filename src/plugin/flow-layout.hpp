@@ -5,6 +5,7 @@
 #include <QWidget>
 
 #include <algorithm>
+#include <vector>
 
 namespace pm {
 
@@ -39,6 +40,9 @@ public:
 	Qt::Orientations expandingDirections() const override { return {}; }
 	bool hasHeightForWidth() const override { return true; }
 	int heightForWidth(int width) const override { return doLayout(QRect(0, 0, width, 0), true); }
+	// The minimum height also depends on how many rows the width forces, or
+	// a narrow dock would size the header for a single row and clip it.
+	int minimumHeightForWidth(int width) const override { return heightForWidth(width); }
 	void setGeometry(const QRect &rect) override
 	{
 		QLayout::setGeometry(rect);
@@ -61,23 +65,51 @@ private:
 	{
 		const QMargins m = contentsMargins();
 		const QRect area = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom());
+		struct Placed {
+			QLayoutItem *item;
+			QSize hint;
+		};
+		std::vector<Placed> row;
 		int x = area.x(), y = area.y(), rowHeight = 0;
+
+		// Items that expand horizontally (a filter box) share what is left
+		// of the row.
+		auto flush = [&] {
+			if (!measureOnly) {
+				int expanding = 0;
+				for (const Placed &p : row) {
+					expanding += (p.item->expandingDirections() & Qt::Horizontal) ? 1 : 0;
+				}
+				const int spare = std::max(0, area.right() + 1 - (x - spacing_));
+				int left = area.x();
+				for (const Placed &p : row) {
+					QSize size = p.hint;
+					if (expanding > 0 && (p.item->expandingDirections() & Qt::Horizontal)) {
+						size.setWidth(size.width() + spare / expanding);
+					}
+					p.item->setGeometry(QRect(QPoint(left, y), size));
+					left += size.width() + spacing_;
+				}
+			}
+			row.clear();
+		};
+
 		for (QLayoutItem *item : items_) {
 			if (item->isEmpty()) {
 				continue;
 			}
 			const QSize hint = item->sizeHint().boundedTo(QSize(std::max(1, area.width()), 1 << 20));
 			if (x > area.x() && x + hint.width() > area.right() + 1) {
+				flush();
 				x = area.x();
 				y += rowHeight + spacing_;
 				rowHeight = 0;
 			}
-			if (!measureOnly) {
-				item->setGeometry(QRect(QPoint(x, y), hint));
-			}
+			row.push_back({item, hint});
 			x += hint.width() + spacing_;
 			rowHeight = std::max(rowHeight, hint.height());
 		}
+		flush();
 		return y + rowHeight - rect.y() + m.bottom();
 	}
 
