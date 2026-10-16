@@ -12,19 +12,12 @@
 #include <vector>
 
 class QCheckBox;
-class QGridLayout;
 class QHBoxLayout;
 class QLabel;
-class QLineEdit;
 class QMenu;
-class QToolButton;
-class QPushButton;
-class QScrollArea;
 class QShortcut;
-class QSlider;
 class QStackedWidget;
 class QTimer;
-class QVBoxLayout;
 
 namespace pm {
 
@@ -33,12 +26,15 @@ class MidiRouter;
 class PreviewAtlas;
 class MixerLane;
 class LibraryTile;
+class LibraryPanel;
+class MasterPanel;
 
 // The VJ Mixer dock: a snapshot bar and one lane per channel (pre-fader
 // live preview, source picker, fader and hue synced both ways with MIDI,
 // grid, distort, chroma key, blend, mute, fit and media transport). It also
-// builds the two panels that live in docks of their own: the master strip, and a
-// library of live source tiles to drag onto lanes.
+// fills the two panels that live in docks of their own (LibraryPanel,
+// MasterPanel): the master strip, and a library of live source tiles to drag
+// onto lanes.
 class MixerDock : public QWidget {
 	Q_OBJECT
 
@@ -92,10 +88,16 @@ protected:
 	bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+	friend class LibraryPanel;
+	friend class MasterPanel;
+
 	void noteShown(bool lanes, bool library);
 	void setAtlasActive(bool active);
-	void libraryDestroyed();
-	void masterDestroyed();
+	// A panel going away (OBS deletes docks in its own order).
+	void libraryGone();
+	void masterGone();
+	// The library's tiles; none without the library panel.
+	const std::vector<LibraryTile *> &tiles() const;
 	QString libraryFilterText() const;
 	void onStructureChanged();
 	void rebuildLanes();
@@ -133,8 +135,8 @@ private:
 	int selected_ = 1;
 
 	QStackedWidget *pages_;
-	QPointer<QStackedWidget> libraryPanel_; // the panels belong to OBS's docks and can go first
-	QPointer<QStackedWidget> masterPanel_;
+	QPointer<LibraryPanel> libraryPanel_; // the panels belong to OBS's docks and can go first
+	QPointer<MasterPanel> masterPanel_;
 	QLabel *setupStatus_;
 	QLabel *setupIntro_;
 	std::string introScene_; // the mix scene setupIntro_ names
@@ -146,10 +148,6 @@ private:
 	QShortcut *pickEscape_ = nullptr;  // focus in the dock: cancels a key colour pick
 	std::vector<int> laneOrder_;
 
-	QVBoxLayout *masterRows_ = nullptr;
-	std::vector<std::string> masterNames_;
-	QSlider *masterFader_ = nullptr;
-	QPushButton *blackout_ = nullptr;
 	QLabel *statusLabel_;
 
 	struct MidiHook {
@@ -166,20 +164,7 @@ private:
 	QLabel *bankLabel_;
 	QLabel *midiStatus_;
 
-	QScrollArea *libraryScroll_ = nullptr;
-	QWidget *libraryHost_ = nullptr;
-	int libraryColumns_ = 0;
-	QGridLayout *libraryGrid_ = nullptr;
-	QLineEdit *libraryFilter_ = nullptr;
-	QCheckBox *liveLibrary_ = nullptr;
-	std::vector<LibraryTile *> tiles_;
 	std::string selectedSource_;
-	QLabel *libraryEmpty_ = nullptr;
-	QMenu *addMenu_ = nullptr;
-	QToolButton *removeButton_ = nullptr;
-	QToolButton *propertiesButton_ = nullptr;
-	QToolButton *filtersButton_ = nullptr;
-	std::vector<std::string> libraryKeys_; // uuid + name, to skip needless rebuilds
 };
 
 } // namespace pm
