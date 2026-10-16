@@ -471,6 +471,7 @@ public:
 			connect(action, &QAction::triggered, this, [this, preset = type] {
 				mixer_->setKeyPreset(channel_, preset);
 				mixer_->setKeyEnabled(channel_, true);
+				syncKeyChecks();
 			});
 		}
 		colors->addSeparator();
@@ -483,6 +484,7 @@ public:
 				mixer_->setKeyColor(channel_, colorToObs(color));
 				mixer_->setKeyEnabled(channel_, true);
 			}
+			syncKeyChecks(); // Qt toggled it; a cancelled dialog changed nothing
 		});
 		keyColor_->setMenu(colors);
 		keyPick_ = new QToolButton;
@@ -647,12 +649,21 @@ public:
 	int channel() const { return channel_; }
 	PreviewView *preview() const { return preview_; }
 
+	// The colour menu's check marks follow the filter, not the last click.
+	void syncKeyChecks()
+	{
+		for (QAction *action : keyColor_->menu()->actions()) {
+			action->setChecked(action->data().toString().toStdString() == keyColorType_);
+		}
+	}
+
 	// Picking the key colour: the preview shows the loaded source unkeyed
 	// and a click on it sets the colour.
 	bool picking() const { return picking_; }
 	void setPicking(bool picking)
 	{
 		picking_ = picking;
+		pickedSource_ = picking ? sourceUuid_ : std::string();
 		{
 			QSignalBlocker block(keyPick_);
 			keyPick_->setChecked(picking);
@@ -691,6 +702,10 @@ public:
 				index = source_->count() - 1;
 			}
 			source_->setCurrentIndex(std::max(0, index));
+		}
+		sourceUuid_ = c.sourceUuid;
+		if (picking_ && c.sourceUuid != pickedSource_) {
+			dock_->pickKeyColor(channel_, false); // a different source: the sample is stale
 		}
 		caption_ = c.sourceMissing ? "(missing source)" : c.sourceName;
 		preview_->setCaption(picking_ ? "Click the key colour" : caption_);
@@ -765,9 +780,8 @@ public:
 		if (!picking_) {
 			keyColor_->setIcon(swatchIcon(keyColorValue_));
 		}
-		for (QAction *action : keyColor_->menu()->actions()) {
-			action->setChecked(action->data().toString().toStdString() == c.keyColorType);
-		}
+		keyColorType_ = c.keyColorType;
+		syncKeyChecks();
 		keyDetails_->setVisible(c.keyEnabled || picking_);
 		for (QWidget *w : std::initializer_list<QWidget *>{key_, keyColor_, keyDetails_}) {
 			w->setEnabled(c.keyAvailable);
@@ -870,6 +884,9 @@ private:
 	QSlider *keySpill_;
 	QColor keyColorValue_;
 	bool picking_ = false;
+	std::string sourceUuid_;
+	std::string pickedSource_; // the source being sampled
+	std::string keyColorType_;
 	QString caption_;
 	QComboBox *blend_;
 	QSpinBox *transition_;
@@ -945,10 +962,16 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	connect(cancelLearn, &QPushButton::clicked, midi_, &MidiRouter::cancelLearn);
 	auto *escape = new QShortcut(QKeySequence(Qt::Key_Escape), this, nullptr, nullptr, Qt::ApplicationShortcut);
 	escape->setEnabled(false);
-	connect(escape, &QShortcut::activated, midi_, &MidiRouter::cancelLearn);
-	connect(midi_, &MidiRouter::learnChanged, this, [this, escape, cancelLearn] {
+	escape_ = escape;
+	connect(escape, &QShortcut::activated, this, [this] {
+		if (midi_->learning()) {
+			midi_->cancelLearn();
+		}
+		pickKeyColor(0, false); // also ends a key colour pick
+	});
+	connect(midi_, &MidiRouter::learnChanged, this, [this, cancelLearn] {
 		const bool learning = midi_->learning();
-		escape->setEnabled(learning);
+		escape_->setEnabled(learning || anyPicking());
 		cancelLearn->setVisible(learning);
 		if (learning) {
 			learnedTimer_->stop();
@@ -1219,6 +1242,7 @@ void MixerDock::showEvent(QShowEvent *event)
 void MixerDock::hideEvent(QHideEvent *event)
 {
 	QWidget::hideEvent(event);
+	pickKeyColor(0, false);
 	// Hidden (closed or a background tab): no rendering, no readback.
 	hideTimer_->start();
 }
@@ -1308,6 +1332,7 @@ void MixerDock::rebuildLanes()
 			delete lane;
 		}
 		lanes_.clear();
+		escape_->setEnabled(midi_->learning());
 		laneOrder_ = order;
 		for (int ch : order) {
 			auto *lane = new MixerLane(this, mixer_, ch);
@@ -1360,9 +1385,15 @@ void MixerDock::pickKeyColor(int channel, bool picking)
 			lane->setPicking(true);
 		}
 	}
+	escape_->setEnabled(midi_->learning() || anyPicking());
 	updateLanePreviews();
 	updatePreviewRequests();
 	updateShowing();
+}
+
+bool MixerDock::anyPicking() const
+{
+	return std::any_of(lanes_.begin(), lanes_.end(), [](const MixerLane *lane) { return lane->picking(); });
 }
 
 void MixerDock::rebuildLibrary()
@@ -1484,6 +1515,7 @@ void MixerDock::refreshControls()
 	for (MixerLane *lane : lanes_) {
 		lane->refresh(mixer_->controls(lane->channel()), shaderTip);
 	}
+	updateLanePreviews(); // a pick that lost its source ends
 	refreshMidi();
 	// Badges follow assignments.
 	for (LibraryTile *tile : tiles_) {

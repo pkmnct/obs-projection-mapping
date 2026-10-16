@@ -717,6 +717,17 @@ OBSSourceAutoRelease ChannelManager::filter(int ch, const char *name) const
 	return scene ? obs_source_get_filter_by_name(scene, name) : nullptr;
 }
 
+// The Chroma Key filter, only when it really is one: a filter of another type
+// under the same name is left alone.
+OBSSourceAutoRelease ChannelManager::keyFilter(int ch) const
+{
+	OBSSourceAutoRelease f = filter(ch, kKeyFilter);
+	if (f && strcmp(obs_source_get_unversioned_id(f), "chroma_key_filter") != 0) {
+		return nullptr;
+	}
+	return f;
+}
+
 obs_sceneitem_t *ChannelManager::mixItem(int ch) const
 {
 	OBSSourceAutoRelease mix = mixSource();
@@ -1133,9 +1144,8 @@ ChannelControls ChannelManager::controls(int ch) const
 		c.distortEnabled = obs_source_enabled(distort);
 		c.distortAmount = settingDouble(distort, "threshold", 0.0);
 	}
-	// A filter of another type under the same name is left alone.
-	OBSSourceAutoRelease key = filter(ch, kKeyFilter);
-	c.keyAvailable = key && strcmp(obs_source_get_unversioned_id(key), "chroma_key_filter") == 0;
+	OBSSourceAutoRelease key = keyFilter(ch);
+	c.keyAvailable = key;
 	if (c.keyAvailable) {
 		c.keyEnabled = obs_source_enabled(key);
 		OBSDataAutoRelease settings = obs_source_get_settings(key);
@@ -1326,7 +1336,7 @@ void ChannelManager::setDistortAmount(int ch, double amount)
 
 void ChannelManager::setKeyEnabled(int ch, bool enabled)
 {
-	OBSSourceAutoRelease f = filter(ch, kKeyFilter);
+	OBSSourceAutoRelease f = keyFilter(ch);
 	if (f) {
 		obs_source_set_enabled(f, enabled);
 	}
@@ -1334,7 +1344,7 @@ void ChannelManager::setKeyEnabled(int ch, bool enabled)
 
 void ChannelManager::setKeyPreset(int ch, const std::string &type)
 {
-	OBSSourceAutoRelease f = filter(ch, kKeyFilter);
+	OBSSourceAutoRelease f = keyFilter(ch);
 	if (!f) {
 		return;
 	}
@@ -1345,7 +1355,7 @@ void ChannelManager::setKeyPreset(int ch, const std::string &type)
 
 void ChannelManager::setKeyColor(int ch, uint32_t color)
 {
-	OBSSourceAutoRelease f = filter(ch, kKeyFilter);
+	OBSSourceAutoRelease f = keyFilter(ch);
 	if (!f) {
 		return;
 	}
@@ -1357,19 +1367,19 @@ void ChannelManager::setKeyColor(int ch, uint32_t color)
 
 void ChannelManager::setKeySimilarity(int ch, int value)
 {
-	OBSSourceAutoRelease f = filter(ch, kKeyFilter);
+	OBSSourceAutoRelease f = keyFilter(ch);
 	updateFilter(f, "similarity", std::clamp(value, 1, 1000), true);
 }
 
 void ChannelManager::setKeySmoothness(int ch, int value)
 {
-	OBSSourceAutoRelease f = filter(ch, kKeyFilter);
+	OBSSourceAutoRelease f = keyFilter(ch);
 	updateFilter(f, "smoothness", std::clamp(value, 1, 1000), true);
 }
 
 void ChannelManager::setKeySpill(int ch, int value)
 {
-	OBSSourceAutoRelease f = filter(ch, kKeyFilter);
+	OBSSourceAutoRelease f = keyFilter(ch);
 	updateFilter(f, "spill", std::clamp(value, 1, 1000), true);
 }
 
@@ -1910,7 +1920,7 @@ ChannelSnapshot ChannelManager::captureChannel(int ch) const
 	OBSSourceAutoRelease color = filter(ch, kColorFilter);
 	OBSSourceAutoRelease grid = filter(ch, kGridFilter);
 	OBSSourceAutoRelease distort = filter(ch, kDistortFilter);
-	OBSSourceAutoRelease key = filter(ch, kKeyFilter);
+	OBSSourceAutoRelease key = keyFilter(ch);
 	OBSSourceAutoRelease opacity = filter(ch, kOpacityFilter);
 	s.colorJson = filterJson(color, false);
 	s.gridJson = filterJson(grid, true);
@@ -1956,7 +1966,7 @@ void ChannelManager::applyFx(int ch, const ChannelSnapshot &target)
 	OBSSourceAutoRelease color = filter(ch, kColorFilter);
 	OBSSourceAutoRelease grid = filter(ch, kGridFilter);
 	OBSSourceAutoRelease distort = filter(ch, kDistortFilter);
-	OBSSourceAutoRelease key = filter(ch, kKeyFilter);
+	OBSSourceAutoRelease key = keyFilter(ch);
 	applyFilterJson(key, target.keyJson, true);
 	applyFilterJson(color, target.colorJson, false);
 	applyFilterJson(grid, target.gridJson, true);

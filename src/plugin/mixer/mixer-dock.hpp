@@ -20,6 +20,7 @@ class QMenu;
 class QToolButton;
 class QPushButton;
 class QScrollArea;
+class QShortcut;
 class QSlider;
 class QStackedWidget;
 class QTimer;
@@ -79,6 +80,7 @@ private:
 	void onStructureChanged();
 	void rebuildLanes();
 	void updateLanePreviews();
+	bool anyPicking() const;
 	void rebuildLibrary();
 	void layoutLibrary(bool force);
 	void refreshControls();
@@ -112,6 +114,7 @@ private:
 	QHBoxLayout *snapshotBar_;
 	QHBoxLayout *lanesLayout_;
 	std::vector<MixerLane *> lanes_;
+	QShortcut *escape_ = nullptr; // cancels MIDI learn and a key colour pick
 	std::vector<int> laneOrder_;
 
 	QVBoxLayout *masterRows_;
