@@ -126,47 +126,6 @@ static void testFitModes()
 	CHECK(refit.boundsX == 2048 && refit.boundsY == 768 && refit.boundsType == BoundsType::ScaleOuter);
 }
 
-static void testChannelPrefix()
-{
-	CHECK(channelPrefix("6 - Clip") == 6);
-	CHECK(channelPrefix("3 - Capture - Name With - Dashes") == 3);
-	CHECK(channelPrefix("12 - Twelve") == 12);
-	CHECK(channelPrefix("Main Scene") == 0);
-	CHECK(channelPrefix("6- Clip") == 0);
-	CHECK(channelPrefix("6 -Clip") == 0);
-	CHECK(channelPrefix("123 - Too long") == 0);
-	CHECK(channelPrefix("") == 0);
-}
-
-static void testSeedPrefersVisibleInMix()
-{
-	// Three "6 - " sources, only one of them visible in the mix.
-	std::vector<SeedCandidate> candidates = {
-		{"vis", "1 - Visualizer", true, true, 0},
-		{"five", "5 - Visualizer B", true, false, 1},
-		{"scope", "6 - Scope", true, false, 4},
-		{"clip", "6 - Clip", true, true, 5},
-		{"scope2", "6 - Scope 2", false, false, -1},
-		{"vis2", "1 - Visualizer 2", false, false, -1},
-		{"logo", "6 - Logo", true, false, 11},
-		{"other", "Overlay", true, false, 14},
-	};
-	auto seeds = seedFromPrefixes(candidates, 6);
-	CHECK(seeds.size() == 6);
-	CHECK(seeds[0] == "vis");
-	CHECK(seeds[1].empty());
-	CHECK(seeds[4] == "five"); // hidden but in the mix beats not in the mix
-	CHECK(seeds[5] == "clip");
-
-	// Among visible ones the topmost wins; with none in the mix, the first.
-	auto top = seedFromPrefixes({{"a", "2 - A", true, true, 1}, {"b", "2 - B", true, true, 3}}, 6);
-	CHECK(top[1] == "b");
-	auto first = seedFromPrefixes({{"a", "2 - A"}, {"b", "2 - B"}}, 6);
-	CHECK(first[1] == "a");
-	// Prefixes beyond the channel count are ignored.
-	CHECK(seedFromPrefixes({{"x", "7 - X"}}, 6) == std::vector<std::string>(6));
-}
-
 static void testSaveSnapshotOverwritesByName()
 {
 	MixerState state = sixChannels();
@@ -240,8 +199,6 @@ int main()
 	testPlacementRoundTrip();
 	testRememberAndRecall();
 	testFitModes();
-	testChannelPrefix();
-	testSeedPrefersVisibleInMix();
 	testSaveSnapshotOverwritesByName();
 	testRecallPlanSkipsUnchangedAndMissing();
 	testNamesAndHints();

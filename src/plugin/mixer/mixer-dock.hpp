@@ -34,9 +34,10 @@ class PreviewAtlas;
 class MixerLane;
 class LibraryTile;
 
-// The VJ Mixer dock: a snapshot bar, one lane per channel (pre-fader live
-// preview, source picker, fader and hue synced both ways with MIDI, grid,
-// distort, chroma key, blend, mute, fit and media transport), a master strip, and a
+// The VJ Mixer dock: a snapshot bar and one lane per channel (pre-fader
+// live preview, source picker, fader and hue synced both ways with MIDI,
+// grid, distort, chroma key, blend, mute, fit and media transport). It also
+// builds the two panels that live in docks of their own: the master strip, and a
 // library of live source tiles to drag onto lanes.
 class MixerDock : public QWidget {
 	Q_OBJECT
@@ -44,6 +45,11 @@ class MixerDock : public QWidget {
 public:
 	MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent = nullptr);
 	~MixerDock() override;
+
+	// The library and the master strip, each added to OBS as its own dock.
+	// The panels share this dock's previews, MIDI hooks and state.
+	QWidget *libraryPanel() const;
+	QWidget *masterPanel() const;
 
 	// The latest atlas frame; previews paint their slice of it.
 	const QImage &frame() const { return frame_; }
@@ -74,12 +80,20 @@ public:
 	void addMidiActions(QMenu *menu, const std::vector<MidiHookTarget> &targets);
 	MidiRouter *midi() const { return midi_; }
 
+signals:
+	// The layout button, or setup with "Arrange docks" ticked.
+	void resetLayoutRequested();
+
 protected:
 	void showEvent(QShowEvent *event) override;
 	void hideEvent(QHideEvent *event) override;
 	bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+	void noteShown(bool lanes, bool library);
+	void libraryDestroyed();
+	void masterDestroyed();
+	QString libraryFilterText() const;
 	void onStructureChanged();
 	void rebuildLanes();
 	void updateLanePreviews();
@@ -94,7 +108,7 @@ private:
 	void updatePreviewRequests();
 	void updateShowing();
 	void openSettings();
-	void runSetup(bool fromExisting);
+	void runSetup();
 	void populateAddMenu();
 	void removeFromLibrary(const std::string &uuid);
 	void renameSource(const std::string &uuid);
@@ -110,12 +124,17 @@ private:
 	uint64_t lastFrame_ = 0;
 	QTimer *repaintTimer_;
 	QTimer *hideTimer_;
-	bool dockVisible_ = false;
-	bool libraryHeightSet_ = false;
+	bool dockVisible_ = false; // any of the three docks
+	bool lanesShown_ = false;
+	bool libraryShown_ = false;
 	int selected_ = 1;
 
 	QStackedWidget *pages_;
+	QPointer<QStackedWidget> libraryPanel_; // the panels belong to OBS's docks and can go first
+	QPointer<QStackedWidget> masterPanel_;
 	QLabel *setupStatus_;
+	QLabel *setupIntro_;
+	QCheckBox *arrangeDocks_;
 	QHBoxLayout *snapshotBar_;
 	QHBoxLayout *lanesLayout_;
 	std::vector<MixerLane *> lanes_;
@@ -123,10 +142,10 @@ private:
 	QShortcut *pickEscape_ = nullptr;  // focus in the dock: cancels a key colour pick
 	std::vector<int> laneOrder_;
 
-	QVBoxLayout *masterRows_;
+	QVBoxLayout *masterRows_ = nullptr;
 	std::vector<std::string> masterNames_;
-	QSlider *masterFader_;
-	QPushButton *blackout_;
+	QSlider *masterFader_ = nullptr;
+	QPushButton *blackout_ = nullptr;
 	QLabel *statusLabel_;
 
 	struct MidiHook {
@@ -143,19 +162,19 @@ private:
 	QLabel *bankLabel_;
 	QLabel *midiStatus_;
 
-	QScrollArea *libraryScroll_;
-	QWidget *libraryHost_;
+	QScrollArea *libraryScroll_ = nullptr;
+	QWidget *libraryHost_ = nullptr;
 	int libraryColumns_ = 0;
-	QGridLayout *libraryGrid_;
-	QLineEdit *libraryFilter_;
-	QCheckBox *liveLibrary_;
+	QGridLayout *libraryGrid_ = nullptr;
+	QLineEdit *libraryFilter_ = nullptr;
+	QCheckBox *liveLibrary_ = nullptr;
 	std::vector<LibraryTile *> tiles_;
 	std::string selectedSource_;
-	QLabel *libraryEmpty_;
-	QMenu *addMenu_;
-	QToolButton *removeButton_;
-	QToolButton *propertiesButton_;
-	QToolButton *filtersButton_;
+	QLabel *libraryEmpty_ = nullptr;
+	QMenu *addMenu_ = nullptr;
+	QToolButton *removeButton_ = nullptr;
+	QToolButton *propertiesButton_ = nullptr;
+	QToolButton *filtersButton_ = nullptr;
 	std::vector<std::string> libraryKeys_; // uuid + name, to skip needless rebuilds
 };
 

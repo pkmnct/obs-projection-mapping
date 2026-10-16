@@ -13,7 +13,7 @@
 - `tests/` - core tests, and save/load tests (layout, mixer, MIDI) against
   libobs
 - `tools/` - `midi-probe` (lists MIDI ports and prints messages, no OBS
-  needed) and a one-off obs-midi-mg migration script
+  needed)
 - `scripts/setup-obs-sdk.ps1`, `scripts/setup-obs-sdk.sh` - fetch and build the OBS SDK into `.deps` (Windows, macOS)
 - `buildspec.json` - the OBS version the plugin builds against
 

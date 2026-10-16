@@ -147,6 +147,8 @@ target_sources(
     src/plugin/canvas-snapshot.hpp
     src/plugin/control-dock.cpp
     src/plugin/control-dock.hpp
+    src/plugin/dock-layouts.cpp
+    src/plugin/dock-layouts.hpp
     src/plugin/identify-overlay.cpp
     src/plugin/identify-overlay.hpp
     src/plugin/mapping-controller.cpp
