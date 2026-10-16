@@ -864,7 +864,9 @@ bool ChannelManager::setUpFromExisting(QString *report)
 		return false;
 	}
 	const QString stamp = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
-	const QString backup = collection.left(collection.size() - 5) + ".before-vj-mixer-" + stamp + ".json";
+	// Not ".json": OBS lists every .json file in the scenes folder as a
+	// scene collection. Rename the backup to .json to restore it.
+	const QString backup = collection + ".before-vj-mixer-" + stamp + ".bak";
 	if (!QFile::copy(collection, backup)) {
 		*report = "Could not write the backup " + backup + "; nothing was changed.";
 		return false;

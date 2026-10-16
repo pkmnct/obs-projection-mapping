@@ -148,7 +148,9 @@ Do this in a portable development OBS first, never on the installed
 config (see Building).
 
 1. **Docks > VJ Mixer**, then **Set up from existing scene**. It backs up
-   the scene collection file next to itself, picks a starting source for
+   the scene collection file next to itself (as
+   `<collection>.json.before-vj-mixer-<time>.bak`; rename it to `.json` to
+   restore it), picks a starting source for
    each channel from `N - ` name prefixes (a source visible in the mix
    scene wins over hidden ones with the same prefix), moves every source in
    the mix scene into `VJ Library`, and replaces them with the channel
