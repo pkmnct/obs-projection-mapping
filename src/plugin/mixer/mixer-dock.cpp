@@ -1,4 +1,5 @@
 #include "plugin/mixer/mixer-dock.hpp"
+#include "plugin/flow-layout.hpp"
 #include "plugin/mixer/channel-manager.hpp"
 #include "plugin/mixer/preview-atlas.hpp"
 #include "plugin/midi/midi-dialog.hpp"
@@ -32,6 +33,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -850,12 +852,14 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	auto *library = new QWidget;
 	auto *libraryLayout = new QVBoxLayout(library);
 	libraryLayout->setContentsMargins(0, 0, 0, 0);
-	auto *libraryTop = new QHBoxLayout;
+	// Wraps onto more rows when the dock is narrow.
+	auto *libraryTop = new FlowLayout;
 	libraryTop->addWidget(new QLabel("Library"));
 	libraryFilter_ = new QLineEdit;
 	libraryFilter_->setPlaceholderText("Filter sources");
 	libraryFilter_->setClearButtonEnabled(true);
-	libraryTop->addWidget(libraryFilter_, 1);
+	libraryFilter_->setMinimumWidth(120);
+	libraryTop->addWidget(libraryFilter_);
 	liveLibrary_ = new QCheckBox("Live library previews");
 	liveLibrary_->setToolTip("Off: tiles refresh about once a second and off-air captures may show black, "
 				 "saving GPU");
@@ -904,10 +908,15 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	libraryGrid_ = new QGridLayout(libraryHost_);
 	libraryGrid_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
 	libraryScroll_->setWidget(libraryHost_);
+	// Always room for one whole tile across (so it never scrolls sideways)
+	// and down, which is also how tall the library opens.
+	libraryScroll_->setMinimumSize(kTileBox.width() + 2 * libraryScroll_->frameWidth() + 24 +
+					       libraryScroll_->verticalScrollBar()->sizeHint().width(),
+				       kTileBox.height() + 2 * libraryScroll_->frameWidth() + 12);
 	libraryScroll_->viewport()->installEventFilter(this);
 	libraryLayout->addWidget(libraryScroll_, 1);
 	splitter->addWidget(library);
-	splitter->setStretchFactor(0, 3);
+	splitter->setStretchFactor(0, 2);
 	splitter->setStretchFactor(1, 1);
 	connect(libraryFilter_, &QLineEdit::textChanged, this, [this] {
 		layoutLibrary(true);
@@ -984,6 +993,18 @@ MixerDock::~MixerDock()
 void MixerDock::showEvent(QShowEvent *event)
 {
 	QWidget::showEvent(event);
+	// The library opens just taller than one row of previews; the splitter
+	// would otherwise hand it a share of the height by stretch factor.
+	if (!libraryHeightSet_) {
+		// The splitter is on the mixer page, which is hidden until the
+		// collection is set up; try again on a later show.
+		auto *splitter = findChild<QSplitter *>();
+		if (splitter && splitter->isVisible()) {
+			libraryHeightSet_ = true;
+			const int library = splitter->widget(1)->minimumSizeHint().height();
+			splitter->setSizes({std::max(1, splitter->height() - library), library});
+		}
+	}
 	hideTimer_->stop();
 	if (dockVisible_) {
 		return;
