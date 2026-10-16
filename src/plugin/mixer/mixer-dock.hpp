@@ -84,7 +84,10 @@ protected:
 	bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-	void noteShown();
+	void noteShown(bool lanes, bool library);
+	void libraryDestroyed();
+	void masterDestroyed();
+	QString libraryFilterText() const;
 	void onStructureChanged();
 	void rebuildLanes();
 	void rebuildLibrary();
@@ -112,11 +115,13 @@ private:
 	uint64_t lastFrame_ = 0;
 	QTimer *repaintTimer_;
 	QTimer *hideTimer_;
-	bool dockVisible_ = false;
+	bool dockVisible_ = false; // any of the three docks
+	bool lanesShown_ = false;
+	bool libraryShown_ = false;
 	int selected_ = 1;
 
 	QStackedWidget *pages_;
-	QPointer<QStackedWidget> libraryPanel_;
+	QPointer<QStackedWidget> libraryPanel_; // the panels belong to OBS's docks and can go first
 	QPointer<QStackedWidget> masterPanel_;
 	QLabel *setupStatus_;
 	QCheckBox *arrangeDocks_;
@@ -125,10 +130,10 @@ private:
 	std::vector<MixerLane *> lanes_;
 	std::vector<int> laneOrder_;
 
-	QVBoxLayout *masterRows_;
+	QVBoxLayout *masterRows_ = nullptr;
 	std::vector<std::string> masterNames_;
-	QSlider *masterFader_;
-	QPushButton *blackout_;
+	QSlider *masterFader_ = nullptr;
+	QPushButton *blackout_ = nullptr;
 	QLabel *statusLabel_;
 
 	struct MidiHook {
@@ -146,18 +151,18 @@ private:
 	QLabel *midiStatus_;
 
 	QScrollArea *libraryScroll_ = nullptr;
-	QWidget *libraryHost_;
+	QWidget *libraryHost_ = nullptr;
 	int libraryColumns_ = 0;
-	QGridLayout *libraryGrid_;
-	QLineEdit *libraryFilter_;
-	QCheckBox *liveLibrary_;
+	QGridLayout *libraryGrid_ = nullptr;
+	QLineEdit *libraryFilter_ = nullptr;
+	QCheckBox *liveLibrary_ = nullptr;
 	std::vector<LibraryTile *> tiles_;
 	std::string selectedSource_;
-	QLabel *libraryEmpty_;
-	QMenu *addMenu_;
-	QToolButton *removeButton_;
-	QToolButton *propertiesButton_;
-	QToolButton *filtersButton_;
+	QLabel *libraryEmpty_ = nullptr;
+	QMenu *addMenu_ = nullptr;
+	QToolButton *removeButton_ = nullptr;
+	QToolButton *propertiesButton_ = nullptr;
+	QToolButton *filtersButton_ = nullptr;
 	std::vector<std::string> libraryKeys_; // uuid + name, to skip needless rebuilds
 };
 

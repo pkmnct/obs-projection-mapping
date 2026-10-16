@@ -96,7 +96,7 @@ from a library and the faders and knobs keep working, with no MIDI remap.
 ### Model
 
 ```
-Mix scene (default "Main Scene"; master effects stay on it)
+Mix scene (default "VJ Mix"; master effects stay on it)
  +- CH 1 .. CH n   nested scene items, CH 1 at the bottom; filter: Opacity
      +- CH n FX    filters: Color Correction, Grid, Distort; holds the source
 VJ Library         holds every library source so none is destroyed
@@ -123,15 +123,11 @@ VJ Library         holds every library source so none is destroyed
 
 ### Setting up
 
-Setup starts from scratch. To keep your existing scenes, make a new scene
-collection first (**Scene Collection > New**) and set up there.
-
-1. **Docks > VJ Mixer**, then **Set up...**. It backs up the scene
-   collection file next to itself (as
-   `<collection>.json.before-vj-mixer-<time>.bak`; rename it to `.json` to
-   restore it), removes every scene in the collection after you confirm,
-   and creates the mix scene with empty channels. The sources those scenes
-   held stay in the collection and can be added to the library.
+1. **Docks > VJ Mixer**, then **Set up...**. It adds the mix scene
+   (default `VJ Mix`) with empty channels and a `VJ Library` scene, and
+   puts the mix scene on air. Nothing already in the collection is changed
+   or removed. If a scene with the mix scene's name exists and has sources
+   in it, setup stops: pick another mix scene in Settings.
 2. Connect a controller (see MIDI controllers below). Coming from
    obs-midi-mg, open **MIDI... > Mappings > Import from obs-midi-mg...**,
    then disable those bindings in obs-midi-mg so nothing acts twice.

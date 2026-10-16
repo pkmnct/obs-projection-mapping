@@ -3,7 +3,7 @@
 // The VJ mixer data model. Hardware and the dock bind to stable channels
 // (CH 1..CH n); sources are loaded into channels from a library:
 //
-//   Mix scene (Main Scene)
+//   Mix scene (VJ Mix)
 //    +- CH n:     channel scene, holds only the Opacity filter (the fader)
 //        +- CH n FX: holds the loaded source and the channel effects
 //                    (hue, grid, distort); lane previews render this
@@ -117,7 +117,7 @@ struct Snapshot {
 };
 
 struct MixerSettings {
-	std::string mixScene = "Main Scene";
+	std::string mixScene = "VJ Mix";
 	std::string gridShader = "D:/OBS Config/Shaders/Repeat Grid.shader";
 	std::string distortShader = "D:/OBS Config/Shaders/Custom VHS.shader";
 	int channelCount = kHardwareStrips; // channels shown; extra ones are kept

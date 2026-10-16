@@ -788,59 +788,28 @@ bool ChannelManager::setUp(QString *report)
 		return false;
 	}
 
-	// 1. Back up the collection file before removing anything.
-	char *profilePath = obs_frontend_get_current_profile_path();
-	const char *file = config_get_string(obs_frontend_get_user_config(), "Basic", "SceneCollectionFile");
-	QString collection;
-	if (profilePath && file) {
-		// <config>/basic/profiles/<profile> -> <config>/basic/scenes/<file>
-		QDir scenes(QString::fromUtf8(profilePath));
-		scenes.cdUp();
-		scenes.cdUp();
-		QString name = QString::fromUtf8(file);
-		if (!name.endsWith(".json")) {
-			name += ".json";
+	// Nothing existing is removed or changed: the mixer adds its own mix
+	// scene, channels and library next to whatever the collection has.
+	const QString name = QString::fromStdString(state_.settings.mixScene);
+	OBSSourceAutoRelease mix = mixSource();
+	if (mix) {
+		if (!sceneItems(obs_scene_from_source(mix)).empty()) {
+			*report = QString("The scene \"%1\" already has sources in it. Choose another mix scene in "
+					  "Settings, or empty that scene, then set up again.")
+					  .arg(name);
+			return false;
 		}
-		collection = scenes.filePath("scenes/" + name);
-	}
-	bfree(profilePath);
-	if (collection.isEmpty() || !QFile::exists(collection)) {
-		*report = "Could not find the scene collection file to back up; nothing was changed.";
-		return false;
-	}
-	const QString stamp = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
-	// Not ".json": OBS lists every .json file in the scenes folder as a
-	// scene collection. Rename the backup to .json to restore it.
-	const QString backup = collection + ".before-vj-mixer-" + stamp + ".bak";
-	if (!QFile::copy(collection, backup)) {
-		*report = "Could not write the backup " + backup + "; nothing was changed.";
-		return false;
-	}
-	blog(LOG_INFO, "[vj-mixer] collection backed up to %s", backup.toUtf8().constData());
-
-	// 2. Make a fresh mix scene and put it on air, then remove every other
-	// scene. The sources they held stay in the collection.
-	OBSSourceAutoRelease mix = ensureScene(state_.settings.mixScene);
-	if (!mix) {
-		*report = QString("Could not create the mix scene \"%1\": a source with that name exists. "
-				  "Rename it or change the mix scene in the mixer settings.")
-				  .arg(QString::fromStdString(state_.settings.mixScene));
-		return false;
+	} else {
+		mix = ensureScene(state_.settings.mixScene);
+		if (!mix) {
+			*report = QString("Could not create the mix scene \"%1\": a source with that name exists. "
+					  "Choose another mix scene in Settings.")
+					  .arg(name);
+			return false;
+		}
 	}
 	obs_frontend_set_current_scene(mix);
-	int removed = 0;
-	struct obs_frontend_source_list scenes = {};
-	obs_frontend_get_scenes(&scenes);
-	for (size_t i = 0; i < scenes.sources.num; ++i) {
-		obs_source_t *scene = scenes.sources.array[i];
-		if (scene != mix.Get()) {
-			obs_source_remove(scene);
-			++removed;
-		}
-	}
-	obs_frontend_source_list_free(&scenes);
 
-	// 3. Create the empty channels.
 	state_.configured = true;
 	setChannelCount(state_, state_.settings.channelCount);
 	ensureStructure();
@@ -848,11 +817,7 @@ bool ChannelManager::setUp(QString *report)
 	edited();
 	emit structureChanged();
 	emit controlsChanged();
-	*report = QString("Created %1 empty channels in \"%2\" and removed %3 scene(s).\nBackup: %4")
-			  .arg(shownCount())
-			  .arg(QString::fromStdString(state_.settings.mixScene))
-			  .arg(removed)
-			  .arg(QDir::toNativeSeparators(backup));
+	*report = QString("Created %1 empty channels in \"%2\".").arg(shownCount()).arg(name);
 	return true;
 }
 

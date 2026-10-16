@@ -138,8 +138,15 @@ void resetVjLayout(QMainWindow *window)
 	QDockWidget *library = dockNamed("vj-library");
 	QDockWidget *master = dockNamed("vj-master");
 	QDockWidget *mapping = dockNamed("projection-mapping");
-	if (!mixer || !library || !master || !mapping) {
-		QMessageBox::warning(window, "Reset VJ layout", "The plugin's docks could not be found.");
+	// Whichever of the docks exist get arranged; a missing one is skipped.
+	std::vector<QDockWidget *> found;
+	for (QDockWidget *dock : {mixer, library, master, mapping}) {
+		if (dock) {
+			found.push_back(dock);
+		}
+	}
+	if (found.empty()) {
+		QMessageBox::warning(window, "Reset VJ layout", "None of the plugin's docks could be found.");
 		return;
 	}
 	previousState = window->saveState(kDockStateVersion);
@@ -147,36 +154,55 @@ void resetVjLayout(QMainWindow *window)
 	// Like a layout built by hand: the mixer is a tall column on the left,
 	// with the library under it and the master strip beside it. Projection
 	// Mapping goes on the right.
-	for (QDockWidget *dock : {mixer, library, master, mapping}) {
+	for (QDockWidget *dock : found) {
 		dock->setFloating(false);
 		window->removeDockWidget(dock);
 	}
-	window->addDockWidget(Qt::LeftDockWidgetArea, mixer);
-	window->splitDockWidget(mixer, library, Qt::Vertical);
-	window->splitDockWidget(mixer, master, Qt::Horizontal);
-	window->addDockWidget(Qt::RightDockWidgetArea, mapping);
-	for (QDockWidget *dock : {mixer, library, master, mapping}) {
+	// The first of mixer, library, master that exists anchors the column.
+	QDockWidget *anchor = mixer ? mixer : library ? library : master;
+	if (anchor) {
+		window->addDockWidget(Qt::LeftDockWidgetArea, anchor);
+		if (library && library != anchor) {
+			window->splitDockWidget(anchor, library, Qt::Vertical);
+		}
+		if (master && master != anchor) {
+			window->splitDockWidget(anchor, master, Qt::Horizontal);
+		}
+	}
+	if (mapping) {
+		window->addDockWidget(Qt::RightDockWidgetArea, mapping);
+	}
+	for (QDockWidget *dock : found) {
 		dock->show();
 	}
 	const int height = std::max(300, window->height() / 2);
-	window->resizeDocks({mixer, master}, {460, 200}, Qt::Horizontal);
-	window->resizeDocks({mixer, library}, {height * 3 / 5, height * 2 / 5}, Qt::Vertical);
+	if (mixer && master) {
+		window->resizeDocks({mixer, master}, {460, 200}, Qt::Horizontal);
+	}
+	if (mixer && library) {
+		window->resizeDocks({mixer, library}, {height * 3 / 5, height * 2 / 5}, Qt::Vertical);
+	}
 }
 
 void restorePreviousDockLayout(QMainWindow *window)
 {
-	if (previousState.isEmpty() || !window->restoreState(previousState, kDockStateVersion)) {
+	if (previousState.isEmpty()) {
 		QMessageBox::warning(window, "Dock layout", "There is no previous layout to restore.");
+	} else if (!window->restoreState(previousState, kDockStateVersion)) {
+		QMessageBox::warning(window, "Dock layout", "The previous layout could not be restored.");
 	}
 }
 
 QMenu *createDockLayoutsMenu(QMainWindow *mainWindow)
 {
 	auto *menu = new QMenu(mainWindow);
+	// Created once: clear() does not delete submenus, so making a new one on
+	// every open would leak.
+	auto *del = new QMenu("Delete Layout", menu);
 
 	// Rebuilt on open, so layouts saved a moment ago are there and the
 	// file is the only state.
-	QObject::connect(menu, &QMenu::aboutToShow, menu, [menu, mainWindow] {
+	QObject::connect(menu, &QMenu::aboutToShow, menu, [menu, del, mainWindow] {
 		menu->clear();
 		QAction *reset = menu->addAction("Reset VJ Layout");
 		QObject::connect(reset, &QAction::triggered, mainWindow, [mainWindow] { resetVjLayout(mainWindow); });
@@ -196,7 +222,8 @@ QMenu *createDockLayoutsMenu(QMainWindow *mainWindow)
 		QAction *save = menu->addAction("Save Current Layout...");
 		QObject::connect(save, &QAction::triggered, mainWindow, [mainWindow] { saveCurrent(mainWindow); });
 
-		QMenu *del = menu->addMenu("Delete Layout");
+		del->clear();
+		menu->addMenu(del);
 		del->setEnabled(!presets.empty());
 		for (const Preset &p : presets) {
 			QObject::connect(del->addAction(p.name), &QAction::triggered, mainWindow,
