@@ -33,6 +33,7 @@ protected:
 	bool eventFilter(QObject *watched, QEvent *event) override;
 	void paintEvent(QPaintEvent *event) override;
 	void resizeEvent(QResizeEvent *event) override;
+	void showEvent(QShowEvent *event) override;
 	void closeEvent(QCloseEvent *event) override;
 
 private:
@@ -40,11 +41,18 @@ private:
 	void createDisplay();
 	void destroyDisplay();
 	void placeOnScreen();
+#ifdef __APPLE__
+	void pinNative(); // idempotent; see output-window-macos.mm
+#endif
 	QSize pixelSize() const;
 
 	QScreen *screen_;
 	OutputKind kind_;
 	obs_display_t *display_ = nullptr;
+#ifdef __APPLE__
+	bool pinned_ = false; // level and frame applied to the current native window
+	bool repin_ = false;  // the native window was recreated since it was pinned
+#endif
 
 	std::mutex renderMutex_;
 	OutputRender render_;

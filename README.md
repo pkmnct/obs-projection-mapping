@@ -4,11 +4,14 @@ An OBS Studio plugin that maps regions of the OBS canvas onto physical
 displays and projectors. Compose content in ordinary OBS scenes; the plugin
 renders slices of the program canvas into its own fullscreen output windows.
 
-Windows only for now. Targets the latest OBS release (currently 32.2.2).
+Runs on Windows and macOS. Targets the latest OBS release (currently 32.2.2).
 
 ## Install
 
-Requires OBS Studio 32.2 or newer on 64-bit Windows 10 or 11.
+Requires OBS Studio 32.2 or newer on 64-bit Windows 10 or 11, or macOS 13
+or newer on Apple Silicon.
+
+### Windows
 
 1. Download `obs-projection-mapping-<version>-windows-x64.zip` from the
    [latest release](https://github.com/pkmnct/obs-projection-mapping/releases/latest).
@@ -21,6 +24,25 @@ Requires OBS Studio 32.2 or newer on 64-bit Windows 10 or 11.
 
 To update, close OBS and replace that folder with the new release. To
 uninstall, delete it.
+
+### macOS
+
+1. Download `obs-projection-mapping-<version>-macos-arm64.zip` from the
+   latest release and close OBS.
+2. Unzip it into `~/Library/Application Support/obs-studio/plugins/`, so you
+   end up with `.../plugins/obs-projection-mapping.plugin`.
+3. The build is not notarized, so clear the download quarantine flag:
+   `xattr -dr com.apple.quarantine ~/Library/Application\ Support/obs-studio/plugins/obs-projection-mapping.plugin`
+4. Start OBS. **Tools > Projection Mapping Editor** should now be there.
+
+Update or uninstall by replacing or deleting the `.plugin` folder.
+
+Limits: the plugin finds OBS's libraries in `/Applications/OBS.app` (or, if
+it is inside the app bundle, the bundle it is in), so OBS installed
+anywhere else, such as `~/Applications` or a renamed beta copy, needs the
+plugin placed inside that app's `Contents/PlugIns` instead. Only Apple
+Silicon is built and supported; the build scripts accept Intel
+(`--arch x86_64`), but it is untested and not released.
 
 If the plugin doesn't appear, check **Help > Log Files > View Current Log**
 for a line starting with `[projection-mapping]`.
@@ -36,7 +58,8 @@ Surface (the OBS canvas)
 - One CRT per monitor = one output with one slice.
 - A 2x2 video-wall controller = one output with four slices.
 - A **preview** output shows the whole surface with every slice outlined.
-- Monitors are identified by their Windows connector device path, so outputs
+- Monitors are identified by their connector device path (Windows) or display
+  UUID (macOS), so outputs
   stay on the right display across reboots even when monitors share a name.
 - The layout is saved inside the OBS scene collection.
 

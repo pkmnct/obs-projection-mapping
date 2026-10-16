@@ -52,7 +52,7 @@ public:
 	std::vector<PortStatus> status() const;
 	void closeAll();
 
-	// The backend in use, e.g. "Windows MultiMedia".
+	// The backend in use, e.g. "Windows MultiMedia" or "CoreMIDI".
 	std::string backendName() const;
 
 private:

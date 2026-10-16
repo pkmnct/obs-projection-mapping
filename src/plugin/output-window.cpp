@@ -2,12 +2,18 @@
 #include "plugin/renderer.hpp"
 
 #include <QCloseEvent>
+#include <QMetaObject>
+#include <QShowEvent>
 #include <QPlatformSurfaceEvent>
 #include <QScreen>
 #include <QWindow>
 #include <QtGui/qscreen_platform.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include "plugin/output-window-platform.hpp"
+#endif
 
 namespace pm {
 
@@ -52,9 +58,21 @@ bool OutputWindow::eventFilter(QObject *watched, QEvent *event)
 		switch (static_cast<QPlatformSurfaceEvent *>(event)->surfaceEventType()) {
 		case QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed:
 			destroyDisplay();
+#ifdef __APPLE__
+			repin_ = pinned_;
+			pinned_ = false;
+#endif
 			break;
 		case QPlatformSurfaceEvent::SurfaceCreated:
 			createDisplay();
+#ifdef __APPLE__
+			// A recreated window loses its level and frame. Wait a turn of
+			// the event loop so the native view is in its window.
+			if (repin_) {
+				repin_ = false;
+				QMetaObject::invokeMethod(this, [this] { pinNative(); }, Qt::QueuedConnection);
+			}
+#endif
 			break;
 		}
 	}
@@ -63,6 +81,7 @@ bool OutputWindow::eventFilter(QObject *watched, QEvent *event)
 
 void OutputWindow::placeOnScreen()
 {
+#ifdef _WIN32
 	auto *native = screen_->nativeInterface<QNativeInterface::QWindowsScreen>();
 	MONITORINFO info = {};
 	info.cbSize = sizeof(info);
@@ -83,7 +102,36 @@ void OutputWindow::placeOnScreen()
 	blog(LOG_INFO, "[projection-mapping] output window on %s: monitor (%ld,%ld %ldx%ld), window (%ld,%ld %ldx%ld)",
 	     qUtf8Printable(screen_->name()), r.left, r.top, r.right - r.left, r.bottom - r.top, actual.left,
 	     actual.top, actual.right - actual.left, actual.bottom - actual.top);
+#elif defined(__APPLE__)
+	pinNative();
+#else
+	setGeometry(screen_->geometry());
+#endif
 }
+
+#ifdef __APPLE__
+void OutputWindow::pinNative()
+{
+	if (pinned_) {
+		return;
+	}
+	if (!platform::pinOutputWindow(winId(), kind_ == OutputKind::Projection)) {
+		// Called again when the window is shown, so this is only a failure
+		// if the window is already visible.
+		if (isVisible()) {
+			blog(LOG_WARNING, "[projection-mapping] could not place the output window on %s",
+			     qUtf8Printable(screen_->name()));
+		}
+		return;
+	}
+	pinned_ = true;
+
+	const QRect g = screen_->geometry();
+	blog(LOG_INFO, "[projection-mapping] output window on %s: screen (%d,%d %dx%d), window (%d,%d %dx%d)",
+	     qUtf8Printable(screen_->name()), g.x(), g.y(), g.width(), g.height(), geometry().x(), geometry().y(),
+	     width(), height());
+}
+#endif
 
 OutputWindow::~OutputWindow()
 {
@@ -122,7 +170,14 @@ void OutputWindow::createDisplay()
 	info.cy = size.height();
 	info.format = GS_BGRA;
 	info.zsformat = GS_ZS_NONE;
+#ifdef _WIN32
 	info.window.hwnd = (HWND)windowHandle()->winId();
+#elif defined(__APPLE__)
+	// winId() is the NSView on macOS.
+	info.window.view = reinterpret_cast<decltype(info.window.view)>(windowHandle()->winId());
+#else
+#error "OutputWindow does not support this platform"
+#endif
 
 	display_ = obs_display_create(&info, 0xFF000000);
 	if (display_) {
@@ -151,6 +206,16 @@ void OutputWindow::resizeEvent(QResizeEvent *event)
 		QSize size = pixelSize();
 		obs_display_resize(display_, size.width(), size.height());
 	}
+}
+
+void OutputWindow::showEvent(QShowEvent *event)
+{
+	QWidget::showEvent(event);
+#ifdef __APPLE__
+	// The first show creates the native window, so this is where it can
+	// first be pinned; a no-op if it already was.
+	pinNative();
+#endif
 }
 
 void OutputWindow::closeEvent(QCloseEvent *event)

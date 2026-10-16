@@ -7,7 +7,17 @@
       "displayName": "Windows x64",
       "description": "Builds against the OBS SDK from scripts/setup-obs-sdk.ps1, or an OBS source checkout given by the OBS_SOURCE_DIR environment variable (see CONTRIBUTING.md).",
       "architecture": "x64",
-      "binaryDir": "${sourceDir}/build_x64"
+      "binaryDir": "${sourceDir}/build_x64",
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"}
+    },
+    {
+      "name": "macos",
+      "displayName": "macOS",
+      "description": "Builds against the OBS SDK from scripts/setup-obs-sdk.sh, or an OBS source checkout given by the OBS_SOURCE_DIR environment variable (see CONTRIBUTING.md). Builds for the host architecture; the SDK must match.",
+      "generator": "Xcode",
+      "binaryDir": "${sourceDir}/build_macos",
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin"},
+      "cacheVariables": {"CMAKE_OSX_DEPLOYMENT_TARGET": "13.0"}
     },
     {
       "name": "core-only",
@@ -25,6 +35,7 @@
   ],
   "buildPresets": [
     {"name": "windows-x64", "configurePreset": "windows-x64", "configuration": "RelWithDebInfo"},
+    {"name": "macos", "configurePreset": "macos", "configuration": "RelWithDebInfo"},
     {"name": "core-only", "configurePreset": "core-only", "configuration": "Debug"},
     {"name": "ci-core", "configurePreset": "ci-core", "configuration": "Release"}
   ],

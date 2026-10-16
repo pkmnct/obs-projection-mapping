@@ -376,7 +376,7 @@ bool MappingController::setCanvasSize(QSize size, QString *error)
 		return false;
 	}
 
-	// Even dimensions keep 4:2:0 output formats happy; 16384 is the D3D11
+	// Even dimensions keep 4:2:0 output formats happy; 16384 is the D3D11 (and Metal)
 	// texture limit.
 	const QSize base(std::clamp(size.width() & ~1, 32, 16384), std::clamp(size.height() & ~1, 32, 16384));
 	const QSize output = plannedOutputSize(base);
