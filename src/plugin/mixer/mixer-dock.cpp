@@ -1,6 +1,8 @@
 #include "plugin/mixer/mixer-dock.hpp"
 #include "plugin/mixer/channel-manager.hpp"
 #include "plugin/mixer/preview-atlas.hpp"
+#include "plugin/midi/midi-dialog.hpp"
+#include "plugin/midi/midi-router.hpp"
 
 #include <obs-frontend-api.h>
 
@@ -30,6 +32,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
@@ -245,12 +248,27 @@ public:
 		QFont bold = title_->font();
 		bold.setBold(true);
 		title_->setFont(bold);
-		hint_ = new QLabel(QString::fromStdString(hardwareHint(channel)));
+		hint_ = new QLabel("mouse only");
 		hint_->setEnabled(false);
+		strip_ = new QComboBox;
+		strip_->setToolTip("The controller strip (fader and knob) that drives this channel");
 		header->addWidget(title_);
 		header->addStretch();
 		header->addWidget(hint_);
+		header->addWidget(strip_);
 		root->addLayout(header);
+		connect(strip_, &QComboBox::activated, this, [this](int index) {
+			MidiRouter *midi = dock_->midi();
+			const int strip = strip_->itemData(index).toInt();
+			// One strip per channel: unlink the one that drove it before.
+			const int previous = midi->stripForChannel(channel_);
+			if (previous >= 0 && previous != strip) {
+				midi->linkStrip(previous, 0);
+			}
+			if (strip >= 0) {
+				midi->linkStrip(strip, channel_);
+			}
+		});
 
 		preview_ = new PreviewView(dock);
 		preview_->setMinimumHeight(110);
@@ -296,9 +314,9 @@ public:
 			return button;
 		};
 		playPause_ = tool("⏯", "Play / pause", [this] { mixer_->mediaPlayPause(channel_); });
-		tool("↺", "Restart", [this] { mixer_->mediaRestart(channel_); });
-		tool("⏮", "Previous", [this] { mixer_->mediaPrevious(channel_); });
-		tool("⏭", "Next", [this] { mixer_->mediaNext(channel_); });
+		QToolButton *restart = tool("↺", "Restart", [this] { mixer_->mediaRestart(channel_); });
+		QToolButton *previous = tool("⏮", "Previous", [this] { mixer_->mediaPrevious(channel_); });
+		QToolButton *next = tool("⏭", "Next", [this] { mixer_->mediaNext(channel_); });
 		speed_ = new QSpinBox;
 		speed_->setRange(1, 200);
 		speed_->setSuffix("%");
@@ -333,6 +351,12 @@ public:
 		dialColumn->addStretch();
 		mixRow->addLayout(dialColumn);
 		root->addLayout(mixRow);
+		pickup_ = new QLabel;
+		pickup_->setWordWrap(true);
+		pickup_->setToolTip("The controller is waiting to pick up: move it to the on-screen value to take over");
+		pickup_->setStyleSheet("color: #FF9800;");
+		pickup_->hide();
+		root->addWidget(pickup_);
 
 		// Grid.
 		auto *gridRow = new QHBoxLayout;
@@ -413,6 +437,63 @@ public:
 		connect(transition_, &QSpinBox::valueChanged, this, [this](int ms) { mixer_->setTransitionMs(channel_, ms); });
 		connect(channelFx, &QPushButton::clicked, this, [this] { mixer_->openChannelFilters(channel_); });
 		connect(sourceFx, &QPushButton::clicked, this, [this] { mixer_->openSourceFilters(channel_); });
+
+		using midi::Param;
+		auto target = [channel](Param p) { return midi::Target{p, channel}; };
+		dock_->attachMidi(opacity_, {{"", target(Param::Opacity)}});
+		dock_->attachMidi(hue_, {{"", target(Param::Hue)}});
+		dock_->attachMidi(mute_, {{"", target(Param::Mute)}});
+		dock_->attachMidi(grid_, {{"", target(Param::GridEnabled)}});
+		dock_->attachMidi(gridW_, {{"", target(Param::GridWidth)}});
+		dock_->attachMidi(gridH_, {{"", target(Param::GridHeight)}});
+		dock_->attachMidi(distort_, {{"", target(Param::DistortEnabled)}});
+		dock_->attachMidi(distortAmount_, {{"", target(Param::DistortAmount)}});
+		dock_->attachMidi(transition_, {{"", target(Param::TransitionMs)}});
+		dock_->attachMidi(source_, {{"next source", target(Param::NextSource)},
+					    {"previous source", target(Param::PreviousSource)}});
+		for (QAbstractButton *b : fitGroup_->buttons()) {
+			dock_->attachMidi(b, {{"", target(Param::CycleFit)}});
+		}
+		dock_->attachMidi(playPause_, {{"", target(Param::MediaPlayPause)}});
+		dock_->attachMidi(restart, {{"", target(Param::MediaRestart)}});
+		dock_->attachMidi(previous, {{"", target(Param::MediaPrevious)}});
+		dock_->attachMidi(next, {{"", target(Param::MediaNext)}});
+		dock_->attachMidi(title_, {{"", target(Param::SelectLane)}});
+	}
+
+	// Strip picker, hint and pickup marker.
+	void refreshMidi()
+	{
+		MidiRouter *midi = dock_->midi();
+		const int strips = midi->stripCount();
+		strip_->setVisible(strips > 0);
+		hint_->setVisible(strips == 0);
+		if (strips > 0) {
+			QSignalBlocker block(strip_);
+			strip_->clear();
+			strip_->addItem("no strip", -1);
+			const midi::Profile &profile = midi->config().profile;
+			for (int s = 0; s < strips; ++s) {
+				QStringList ids;
+				for (const midi::StripControl &sc : profile.strips[(size_t)s].controls) {
+					ids << QString::fromStdString(sc.control);
+				}
+				strip_->addItem(ids.isEmpty() ? QString::fromStdString(profile.strips[(size_t)s].name)
+							      : ids.join(" / "),
+						s);
+			}
+			strip_->setCurrentIndex(std::max(0, strip_->findData(midi->stripForChannel(channel_))));
+		}
+
+		QStringList waiting;
+		if (auto at = midi->pickup({midi::Param::Opacity, channel_})) {
+			waiting << QString("fader at %1%").arg(std::lround(*at * 100));
+		}
+		if (auto at = midi->pickup({midi::Param::Hue, channel_})) {
+			waiting << QString("knob at %1°").arg(std::lround(*at));
+		}
+		pickup_->setText(waiting.isEmpty() ? QString() : "Pick up: " + waiting.join(", "));
+		pickup_->setVisible(!waiting.isEmpty());
 	}
 
 	int channel() const { return channel_; }
@@ -542,6 +623,8 @@ private:
 	int channel_;
 	QLabel *title_;
 	QLabel *hint_;
+	QComboBox *strip_;
+	QLabel *pickup_;
 	PreviewView *preview_;
 	QComboBox *source_;
 	QButtonGroup *fitGroup_;
@@ -564,9 +647,10 @@ private:
 
 // --- Dock --------------------------------------------------------------------
 
-MixerDock::MixerDock(ChannelManager *mixer, QWidget *parent)
+MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	: QWidget(parent),
 	  mixer_(mixer),
+	  midi_(midi),
 	  atlas_(std::make_unique<PreviewAtlas>()),
 	  repaintTimer_(new QTimer(this)),
 	  hideTimer_(new QTimer(this))
@@ -611,6 +695,45 @@ MixerDock::MixerDock(ChannelManager *mixer, QWidget *parent)
 	auto *mixLayout = new QVBoxLayout(mix);
 	mixLayout->setContentsMargins(0, 0, 0, 0);
 
+	// Shown while learning MIDI, and briefly after.
+	learnBanner_ = new QFrame;
+	learnBanner_->setStyleSheet("background: #2196F3; color: white; border-radius: 3px;");
+	auto *bannerLayout = new QHBoxLayout(learnBanner_);
+	bannerLayout->setContentsMargins(8, 4, 4, 4);
+	learnText_ = new QLabel;
+	learnText_->setStyleSheet("color: white;");
+	auto *cancelLearn = new QPushButton("Cancel");
+	bannerLayout->addWidget(learnText_, 1);
+	bannerLayout->addWidget(cancelLearn);
+	learnBanner_->hide();
+	mixLayout->addWidget(learnBanner_);
+	learnedTimer_ = new QTimer(this);
+	learnedTimer_->setSingleShot(true);
+	learnedTimer_->setInterval(3000);
+	connect(learnedTimer_, &QTimer::timeout, learnBanner_, &QWidget::hide);
+	connect(cancelLearn, &QPushButton::clicked, midi_, &MidiRouter::cancelLearn);
+	auto *escape = new QShortcut(QKeySequence(Qt::Key_Escape), this, nullptr, nullptr, Qt::ApplicationShortcut);
+	escape->setEnabled(false);
+	connect(escape, &QShortcut::activated, midi_, &MidiRouter::cancelLearn);
+	connect(midi_, &MidiRouter::learnChanged, this, [this, escape, cancelLearn] {
+		const bool learning = midi_->learning();
+		escape->setEnabled(learning);
+		cancelLearn->setVisible(learning);
+		if (learning) {
+			learnedTimer_->stop();
+			learnText_->setText(QString("Learning %1: move a control on your controller (Esc to cancel)")
+						    .arg(QString::fromStdString(midi::describe(*midi_->learnTarget()))));
+			learnBanner_->show();
+		} else if (!learnedTimer_->isActive()) {
+			learnBanner_->hide();
+		}
+	});
+	connect(midi_, &MidiRouter::learned, this, [this](const QString &description) {
+		learnText_->setText("Learned " + description);
+		learnBanner_->show();
+		learnedTimer_->start();
+	});
+
 	auto *top = new QHBoxLayout;
 	top->addWidget(new QLabel("Snapshots:"));
 	snapshotBar_ = new QHBoxLayout;
@@ -619,6 +742,35 @@ MixerDock::MixerDock(ChannelManager *mixer, QWidget *parent)
 	saveSnapshot->setToolTip("Save every channel's source, effects and blend mode as a snapshot");
 	top->addWidget(saveSnapshot);
 	top->addStretch();
+
+	// Bank: which channels the controller's strips drive.
+	bankBox_ = new QWidget;
+	auto *bankLayout = new QHBoxLayout(bankBox_);
+	bankLayout->setContentsMargins(0, 0, 0, 0);
+	auto *bankDown = new QToolButton;
+	bankDown->setText("◀");
+	bankDown->setAutoRaise(true);
+	auto *bankUp = new QToolButton;
+	bankUp->setText("▶");
+	bankUp->setAutoRaise(true);
+	bankLabel_ = new QLabel;
+	bankLayout->addWidget(bankDown);
+	bankLayout->addWidget(bankLabel_);
+	bankLayout->addWidget(bankUp);
+	top->addWidget(bankBox_);
+	connect(bankDown, &QToolButton::clicked, this, [this] { midi_->setBank(midi_->bank() - 1); });
+	connect(bankUp, &QToolButton::clicked, this, [this] { midi_->setBank(midi_->bank() + 1); });
+	attachMidi(bankDown, {{"", {midi::Param::BankDown}}});
+	attachMidi(bankUp, {{"", {midi::Param::BankUp}}});
+
+	midiStatus_ = new QLabel;
+	midiStatus_->setEnabled(false);
+	top->addWidget(midiStatus_);
+	auto *midiButton = new QPushButton("MIDI...");
+	midiButton->setToolTip("Controllers, profiles, mappings and a live monitor");
+	top->addWidget(midiButton);
+	connect(midiButton, &QPushButton::clicked, this, &MixerDock::openMidiDialog);
+
 	statusLabel_ = new QLabel;
 	statusLabel_->setEnabled(false);
 	top->addWidget(statusLabel_);
@@ -682,6 +834,8 @@ MixerDock::MixerDock(ChannelManager *mixer, QWidget *parent)
 	splitter->addWidget(upper);
 	connect(masterFader_, &QSlider::valueChanged, this, [this](int v) { mixer_->setMasterLevel(v / 1000.0); });
 	connect(blackout_, &QPushButton::clicked, this, [this] { mixer_->toggleBlackout(); });
+	attachMidi(masterFader_, {{"", {midi::Param::MasterLevel}}});
+	attachMidi(blackout_, {{"", {midi::Param::Blackout}}});
 
 	// Library.
 	auto *library = new QWidget;
@@ -795,6 +949,14 @@ MixerDock::MixerDock(ChannelManager *mixer, QWidget *parent)
 	connect(mixer_, &ChannelManager::masterChanged, this, &MixerDock::refreshMaster);
 	connect(mixer_, &ChannelManager::snapshotsChanged, this, &MixerDock::rebuildSnapshots);
 	connect(mixer_, &ChannelManager::canvasChanged, this, [this] { updatePreviewRequests(); });
+	connect(midi_, &MidiRouter::configChanged, this, [this] {
+		refreshMidi();
+		refreshMidiStatus();
+	});
+	connect(midi_, &MidiRouter::portsChanged, this, &MixerDock::refreshMidiStatus);
+	connect(midi_, &MidiRouter::monitorChanged, this, &MixerDock::refreshMidi);
+	connect(midi_, &MidiRouter::laneSelected, this, &MixerDock::selectChannel);
+	refreshMidiStatus();
 	onStructureChanged();
 	rebuildSnapshots();
 }
@@ -1060,6 +1222,7 @@ void MixerDock::refreshControls()
 	for (MixerLane *lane : lanes_) {
 		lane->refresh(mixer_->controls(lane->channel()), shaderTip);
 	}
+	refreshMidi();
 	// Badges follow assignments.
 	for (LibraryTile *tile : tiles_) {
 		QStringList channels;
@@ -1098,6 +1261,7 @@ void MixerDock::rebuildMaster()
 		const std::string name = f.name;
 		connect(enabled, &QCheckBox::toggled, this,
 			[this, name](bool on) { mixer_->setMasterFilterEnabled(name, on); });
+		attachMidi(enabled, {{"", {midi::Param::MasterFilterEnabled, 0, name}}});
 		if (!f.key.empty()) {
 			auto *slider = new QSlider(Qt::Horizontal);
 			slider->setObjectName("value");
@@ -1109,9 +1273,11 @@ void MixerDock::rebuildMaster()
 			layout->addWidget(slider);
 			connect(slider, &QSlider::valueChanged, this,
 				[this, name, step](int v) { mixer_->setMasterFilterValue(name, v * step); });
+			attachMidi(slider, {{"", {midi::Param::MasterFilterValue, 0, name}}});
 		}
 		masterRows_->addWidget(row);
 	}
+	refreshMidi();
 	refreshMaster();
 }
 
@@ -1164,11 +1330,15 @@ void MixerDock::rebuildSnapshots()
 						      : QString()));
 		button->setContextMenuPolicy(Qt::CustomContextMenu);
 		connect(button, &QPushButton::clicked, this, [this, i] { mixer_->recallSnapshot(i); });
-		connect(button, &QPushButton::customContextMenuRequested, this, [this, i, button](const QPoint &pos) {
+		const std::vector<MidiHookTarget> recall = {{"", {midi::Param::RecallSnapshot, 0, "", i + 1}}};
+		attachMidi(button, recall, false);
+		connect(button, &QPushButton::customContextMenuRequested, this, [this, i, button, recall](const QPoint &pos) {
 			QMenu menu;
 			QAction *save = menu.addAction("Save over");
 			QAction *rename = menu.addAction("Rename...");
 			QAction *remove = menu.addAction("Delete");
+			menu.addSeparator();
+			addMidiActions(&menu, recall);
 			QAction *chosen = menu.exec(button->mapToGlobal(pos));
 			if (chosen == save) {
 				mixer_->overwriteSnapshot(i);
@@ -1185,6 +1355,7 @@ void MixerDock::rebuildSnapshots()
 		});
 		snapshotBar_->addWidget(button);
 	}
+	refreshMidi();
 }
 
 void MixerDock::openSettings()
@@ -1428,6 +1599,103 @@ void MixerDock::showLibraryMenu(const std::string &uuid, const QPoint &globalPos
 	menu.addSeparator();
 	menu.addAction("Remove from library...", this, [this, uuid] { removeFromLibrary(uuid); });
 	menu.exec(globalPos);
+}
+
+
+// --- MIDI ----------------------------------------------------------------------
+
+void MixerDock::addMidiActions(QMenu *menu, const std::vector<MidiHookTarget> &targets)
+{
+	for (const MidiHookTarget &t : targets) {
+		const QString suffix = t.label.isEmpty() ? QString() : " (" + t.label + ")";
+		const midi::Target target = t.target;
+		menu->addAction("Learn MIDI" + suffix + "...", this, [this, target] { midi_->startLearn(target); });
+		const QString bound = midi_->bindingLabel(target);
+		if (!bound.isEmpty()) {
+			menu->addAction("Forget MIDI" + suffix + ": " + bound, this, [this, target] { midi_->forget(target); });
+		}
+	}
+}
+
+void MixerDock::attachMidi(QWidget *widget, std::vector<MidiHookTarget> targets, bool menu)
+{
+	MidiHook hook;
+	hook.widget = widget;
+	hook.baseTip = widget->toolTip();
+	hook.targets = targets;
+	// A small dot in the corner marks a control the controller drives.
+	auto *dot = new QLabel("●", widget);
+	dot->setStyleSheet("color: #2196F3; font-size: 7px; background: transparent;");
+	dot->setAttribute(Qt::WA_TransparentForMouseEvents);
+	dot->adjustSize();
+	dot->move(0, 0);
+	dot->hide();
+	hook.dot = dot;
+	if (menu) {
+		widget->setContextMenuPolicy(Qt::CustomContextMenu);
+		connect(widget, &QWidget::customContextMenuRequested, this, [this, widget, targets](const QPoint &pos) {
+			QMenu m;
+			addMidiActions(&m, targets);
+			m.exec(widget->mapToGlobal(pos));
+		});
+	}
+	midiHooks_.push_back(std::move(hook));
+}
+
+void MixerDock::refreshMidi()
+{
+	std::erase_if(midiHooks_, [](const MidiHook &h) { return h.widget.isNull(); });
+	for (MidiHook &hook : midiHooks_) {
+		QStringList bound;
+		for (const MidiHookTarget &t : hook.targets) {
+			const QString label = midi_->bindingLabel(t.target);
+			if (!label.isEmpty()) {
+				bound << (t.label.isEmpty() ? label : t.label + ": " + label);
+			}
+		}
+		if (hook.dot) {
+			hook.dot->setVisible(!bound.isEmpty());
+			hook.dot->raise();
+		}
+		// Disabled controls keep the tooltip saying why.
+		if (hook.widget->isEnabled()) {
+			const QString midiTip = bound.isEmpty() ? "Right-click to learn MIDI" : "MIDI: " + bound.join(", ");
+			hook.widget->setToolTip(hook.baseTip.isEmpty() ? midiTip : hook.baseTip + "\n" + midiTip);
+		}
+	}
+	for (MixerLane *lane : lanes_) {
+		lane->refreshMidi();
+	}
+	const int strips = midi_->stripCount();
+	const int bankSize = midi::bankSize(midi_->config());
+	bankBox_->setVisible(strips > 0 && mixer_->shownCount() > bankSize);
+	const int first = midi_->bank() * bankSize + 1;
+	bankLabel_->setText(QString("Bank %1 (CH %2-%3)").arg(midi_->bank() + 1).arg(first).arg(first + bankSize - 1));
+}
+
+void MixerDock::refreshMidiStatus()
+{
+	int open = 0;
+	QStringList busy;
+	for (const midi::PortStatus &port : midi_->ports()) {
+		if (port.open) {
+			++open;
+		} else if (!port.error.empty()) {
+			busy << QString::fromStdString(port.name);
+		}
+	}
+	const QString profile = QString::fromStdString(midi_->config().profile.name);
+	QString text = open > 0 ? QString("MIDI: %1 (%2 port%3)").arg(profile).arg(open).arg(open == 1 ? "" : "s")
+				: QString("MIDI: no controller");
+	if (!busy.isEmpty()) {
+		text += " — busy: " + busy.join(", ");
+	}
+	midiStatus_->setText(text);
+}
+
+void MixerDock::openMidiDialog()
+{
+	showMidiDialog(midi_, mixer_, this);
 }
 
 } // namespace pm

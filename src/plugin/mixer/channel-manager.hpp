@@ -126,6 +126,10 @@ public:
 	void setBlend(int channel, const std::string &blend);
 	void setTransitionMs(int channel, int ms); // -1 = global default
 	void setFit(int channel, FitMode fit);
+	// Fit -> Fill -> Stretch -> Fit (a free placement goes to Fit).
+	void cycleFit(int channel);
+	// Loads the next (+1) or previous (-1) library source, wrapping.
+	void stepSource(int channel, int direction);
 
 	void openChannelFilters(int channel);
 	void openSourceFilters(int channel);
@@ -183,6 +187,8 @@ public:
 	void saveSnapshot(const std::string &name);
 	void overwriteSnapshot(int index);
 	void recallSnapshot(int index);
+	// Recalls the snapshot after (+1) or before (-1) the last one recalled.
+	void stepSnapshot(int direction);
 	void renameSnapshot(int index, const std::string &name);
 	void deleteSnapshot(int index);
 
@@ -258,6 +264,7 @@ private:
 	int masterDurationMs_ = 0;
 	bool attaching_ = false;
 	std::atomic<unsigned> generation_ = 0; // bumped on collection change, cancels queued work
+	int lastSnapshot_ = -1;
 };
 
 } // namespace pm

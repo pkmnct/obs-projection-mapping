@@ -82,6 +82,9 @@ endif()
 if(NOT WIN32)
   message(FATAL_ERROR "The plugin currently targets Windows only (set PM_BUILD_PLUGIN=OFF to build the core)")
 endif()
+if(NOT PM_BUILD_MIDI)
+  message(FATAL_ERROR "The plugin needs MIDI input (PM_BUILD_MIDI=ON)")
+endif()
 
 # Building against an OBS source checkout: find its installed SDK and the
 # prebuilt dependencies (including Qt) it downloaded, whatever their date.
@@ -124,6 +127,10 @@ target_sources(
     src/plugin/mixer/mixer-dock.hpp
     src/plugin/mixer/preview-atlas.cpp
     src/plugin/mixer/preview-atlas.hpp
+    src/plugin/midi/midi-dialog.cpp
+    src/plugin/midi/midi-dialog.hpp
+    src/plugin/midi/midi-router.cpp
+    src/plugin/midi/midi-router.hpp
 )
 set_target_properties(obs-projection-mapping PROPERTIES AUTOMOC ON PREFIX "")
 target_compile_definitions(obs-projection-mapping PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -144,7 +151,7 @@ target_link_libraries(projection-store PUBLIC projection-core OBS::libobs)
 
 target_link_libraries(
   obs-projection-mapping
-  PRIVATE projection-core projection-store OBS::libobs OBS::obs-frontend-api Qt6::Widgets
+  PRIVATE projection-core projection-store midi-input OBS::libobs OBS::obs-frontend-api Qt6::Widgets
 )
 
 if(BUILD_TESTING)

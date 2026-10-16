@@ -1,6 +1,10 @@
 #pragma once
 
+#include "core/midi.hpp"
+
 #include <QImage>
+#include <QPointer>
+#include <QString>
 #include <QWidget>
 
 #include <memory>
@@ -24,6 +28,7 @@ class QVBoxLayout;
 namespace pm {
 
 class ChannelManager;
+class MidiRouter;
 class PreviewAtlas;
 class MixerLane;
 class LibraryTile;
@@ -36,7 +41,7 @@ class MixerDock : public QWidget {
 	Q_OBJECT
 
 public:
-	MixerDock(ChannelManager *mixer, QWidget *parent = nullptr);
+	MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent = nullptr);
 	~MixerDock() override;
 
 	// The latest atlas frame; previews paint their slice of it.
@@ -50,6 +55,18 @@ public:
 	const std::string &selectedSource() const { return selectedSource_; }
 	void selectLibrarySource(const std::string &uuid);
 	void showLibraryMenu(const std::string &uuid, const QPoint &globalPos);
+
+	// MIDI learn on a control: right-click offers "Learn MIDI" for each
+	// target, and a dot plus the tooltip show what drives it. With
+	// `menu` false only the dot and tooltip are added (the widget has its
+	// own context menu, which calls addMidiActions).
+	struct MidiHookTarget {
+		QString label; // "" for a single target
+		midi::Target target;
+	};
+	void attachMidi(QWidget *widget, std::vector<MidiHookTarget> targets, bool menu = true);
+	void addMidiActions(QMenu *menu, const std::vector<MidiHookTarget> &targets);
+	MidiRouter *midi() const { return midi_; }
 
 protected:
 	void showEvent(QShowEvent *event) override;
@@ -73,8 +90,12 @@ private:
 	void removeFromLibrary(const std::string &uuid);
 	void renameSource(const std::string &uuid);
 	void updateLibraryButtons();
+	void refreshMidi();
+	void refreshMidiStatus();
+	void openMidiDialog();
 
 	ChannelManager *mixer_;
+	MidiRouter *midi_;
 	std::unique_ptr<PreviewAtlas> atlas_;
 	QImage frame_;
 	uint64_t lastFrame_ = 0;
@@ -95,6 +116,20 @@ private:
 	QSlider *masterFader_;
 	QPushButton *blackout_;
 	QLabel *statusLabel_;
+
+	struct MidiHook {
+		QPointer<QWidget> widget;
+		QPointer<QLabel> dot;
+		QString baseTip;
+		std::vector<MidiHookTarget> targets;
+	};
+	std::vector<MidiHook> midiHooks_;
+	QWidget *learnBanner_;
+	QLabel *learnText_;
+	QTimer *learnedTimer_;
+	QWidget *bankBox_;
+	QLabel *bankLabel_;
+	QLabel *midiStatus_;
 
 	QScrollArea *libraryScroll_;
 	QWidget *libraryHost_;

@@ -1303,6 +1303,39 @@ void ChannelManager::setTransitionMs(int ch, int ms)
 	emit controlsChanged();
 }
 
+void ChannelManager::cycleFit(int ch)
+{
+	switch (controls(ch).fit) {
+	case FitMode::Fit:
+		setFit(ch, FitMode::Fill);
+		break;
+	case FitMode::Fill:
+		setFit(ch, FitMode::Stretch);
+		break;
+	default:
+		setFit(ch, FitMode::Fit);
+		break;
+	}
+}
+
+void ChannelManager::stepSource(int ch, int direction)
+{
+	const std::vector<OBSSource> sources = librarySources();
+	if (sources.empty() || ch < 1 || ch > shownCount()) {
+		return;
+	}
+	const std::string &current = state_.channels[(size_t)ch - 1].sourceUuid;
+	int index = -1;
+	for (size_t i = 0; i < sources.size(); ++i) {
+		if (current == obs_source_get_uuid(sources[i])) {
+			index = (int)i;
+		}
+	}
+	const int count = (int)sources.size();
+	const int next = index < 0 ? (direction > 0 ? 0 : count - 1) : ((index + direction) % count + count) % count;
+	assign(ch, obs_source_get_uuid(sources[(size_t)next]));
+}
+
 void ChannelManager::setFit(int ch, FitMode fit)
 {
 	obs_sceneitem_t *item = loadedItem(ch);
@@ -1818,11 +1851,22 @@ void ChannelManager::applyFx(int ch, const ChannelSnapshot &target)
 	applyFilterJson(distort, target.distortJson, true);
 }
 
+void ChannelManager::stepSnapshot(int direction)
+{
+	const int count = (int)state_.snapshots.size();
+	if (count == 0) {
+		return;
+	}
+	const int from = lastSnapshot_ < 0 ? (direction > 0 ? -1 : 0) : lastSnapshot_;
+	recallSnapshot(((from + direction) % count + count) % count);
+}
+
 void ChannelManager::recallSnapshot(int index)
 {
 	if (!state_.configured || index < 0 || index >= (int)state_.snapshots.size()) {
 		return;
 	}
+	lastSnapshot_ = index;
 	const Snapshot target = state_.snapshots[(size_t)index];
 	const auto plan = snapshotRecallPlan(captureAll("live"), target, [](const std::string &uuid) {
 		OBSSourceAutoRelease source = obs_get_source_by_uuid(uuid.c_str());

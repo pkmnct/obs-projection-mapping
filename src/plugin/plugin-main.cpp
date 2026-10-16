@@ -5,6 +5,7 @@
 #include "plugin/mixer/channel-manager.hpp"
 #include "plugin/mixer/mixer-dock.hpp"
 #include "plugin/mixer/mixer-store.hpp"
+#include "plugin/midi/midi-router.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-hotkey.h>
@@ -43,6 +44,7 @@ constexpr int kSnapshotHotkeys = 8;
 // pointer.
 QPointer<pm::MappingController> controller;
 QPointer<pm::ChannelManager> mixer;
+QPointer<pm::MidiRouter> midiRouter;
 
 // Global hotkeys. Output windows are frameless, topmost and hide the
 // cursor, so there must always be a way to turn them off from the keyboard.
@@ -230,6 +232,9 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		// graphics is alive. The frontend drops save callbacks after
 		// this, so unhook here.
 		controller->shutdown();
+		if (midiRouter) {
+			midiRouter->shutdown();
+		}
 		if (mixer) {
 			mixer->shutdown();
 		}
@@ -264,7 +269,9 @@ bool obs_module_load(void)
 	obs_frontend_add_dock_by_id("projection-mapping", "Projection Mapping", dock);
 
 	mixer = new pm::ChannelManager(mainWindow);
-	auto *mixerDock = new pm::MixerDock(mixer, mainWindow);
+	midiRouter = new pm::MidiRouter(mixer, mainWindow);
+	midiRouter->load();
+	auto *mixerDock = new pm::MixerDock(mixer, midiRouter, mainWindow);
 	obs_frontend_add_dock_by_id("vj-mixer", "VJ Mixer", mixerDock);
 
 	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("Projection Mapping Editor"));

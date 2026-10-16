@@ -1,0 +1,328 @@
+{
+  "version": 1,
+  "name": "Akai MPD24",
+  "port_match": "MPD24",
+  "bank_size": 6,
+  "controls": [
+    {
+      "id": "F1",
+      "label": "Fader 1",
+      "type": "cc",
+      "channel": 1,
+      "number": 1,
+      "kind": "absolute"
+    },
+    {
+      "id": "F2",
+      "label": "Fader 2",
+      "type": "cc",
+      "channel": 1,
+      "number": 2,
+      "kind": "absolute"
+    },
+    {
+      "id": "F3",
+      "label": "Fader 3",
+      "type": "cc",
+      "channel": 1,
+      "number": 3,
+      "kind": "absolute"
+    },
+    {
+      "id": "F4",
+      "label": "Fader 4",
+      "type": "cc",
+      "channel": 1,
+      "number": 4,
+      "kind": "absolute"
+    },
+    {
+      "id": "F5",
+      "label": "Fader 5",
+      "type": "cc",
+      "channel": 1,
+      "number": 5,
+      "kind": "absolute"
+    },
+    {
+      "id": "F6",
+      "label": "Fader 6",
+      "type": "cc",
+      "channel": 1,
+      "number": 6,
+      "kind": "absolute"
+    },
+    {
+      "id": "K1",
+      "label": "Knob 1",
+      "type": "cc",
+      "channel": 1,
+      "number": 15,
+      "kind": "absolute"
+    },
+    {
+      "id": "K2",
+      "label": "Knob 2",
+      "type": "cc",
+      "channel": 1,
+      "number": 16,
+      "kind": "absolute"
+    },
+    {
+      "id": "K3",
+      "label": "Knob 3",
+      "type": "cc",
+      "channel": 1,
+      "number": 13,
+      "kind": "absolute"
+    },
+    {
+      "id": "K4",
+      "label": "Knob 4",
+      "type": "cc",
+      "channel": 1,
+      "number": 14,
+      "kind": "absolute"
+    },
+    {
+      "id": "K5",
+      "label": "Knob 5",
+      "type": "cc",
+      "channel": 1,
+      "number": 11,
+      "kind": "absolute"
+    },
+    {
+      "id": "K6",
+      "label": "Knob 6",
+      "type": "cc",
+      "channel": 1,
+      "number": 12,
+      "kind": "absolute"
+    },
+    {
+      "id": "K7",
+      "label": "Knob 7",
+      "type": "cc",
+      "channel": 1,
+      "number": 10,
+      "kind": "absolute"
+    },
+    {
+      "id": "K8",
+      "label": "Knob 8",
+      "type": "cc",
+      "channel": 1,
+      "number": 7,
+      "kind": "absolute"
+    },
+    {
+      "id": "P1",
+      "label": "Pad 1",
+      "type": "note",
+      "channel": 10,
+      "number": 36,
+      "kind": "button"
+    },
+    {
+      "id": "P2",
+      "label": "Pad 2",
+      "type": "note",
+      "channel": 10,
+      "number": 37,
+      "kind": "button"
+    },
+    {
+      "id": "P3",
+      "label": "Pad 3",
+      "type": "note",
+      "channel": 10,
+      "number": 38,
+      "kind": "button"
+    },
+    {
+      "id": "P4",
+      "label": "Pad 4",
+      "type": "note",
+      "channel": 10,
+      "number": 39,
+      "kind": "button"
+    },
+    {
+      "id": "P5",
+      "label": "Pad 5",
+      "type": "note",
+      "channel": 10,
+      "number": 40,
+      "kind": "button"
+    },
+    {
+      "id": "P6",
+      "label": "Pad 6",
+      "type": "note",
+      "channel": 10,
+      "number": 41,
+      "kind": "button"
+    },
+    {
+      "id": "P7",
+      "label": "Pad 7",
+      "type": "note",
+      "channel": 10,
+      "number": 42,
+      "kind": "button"
+    },
+    {
+      "id": "P8",
+      "label": "Pad 8",
+      "type": "note",
+      "channel": 10,
+      "number": 43,
+      "kind": "button"
+    },
+    {
+      "id": "P9",
+      "label": "Pad 9",
+      "type": "note",
+      "channel": 10,
+      "number": 44,
+      "kind": "button"
+    },
+    {
+      "id": "P10",
+      "label": "Pad 10",
+      "type": "note",
+      "channel": 10,
+      "number": 45,
+      "kind": "button"
+    },
+    {
+      "id": "P11",
+      "label": "Pad 11",
+      "type": "note",
+      "channel": 10,
+      "number": 46,
+      "kind": "button"
+    },
+    {
+      "id": "P12",
+      "label": "Pad 12",
+      "type": "note",
+      "channel": 10,
+      "number": 47,
+      "kind": "button"
+    },
+    {
+      "id": "P13",
+      "label": "Pad 13",
+      "type": "note",
+      "channel": 10,
+      "number": 48,
+      "kind": "button"
+    },
+    {
+      "id": "P14",
+      "label": "Pad 14",
+      "type": "note",
+      "channel": 10,
+      "number": 49,
+      "kind": "button"
+    },
+    {
+      "id": "P15",
+      "label": "Pad 15",
+      "type": "note",
+      "channel": 10,
+      "number": 50,
+      "kind": "button"
+    },
+    {
+      "id": "P16",
+      "label": "Pad 16",
+      "type": "note",
+      "channel": 10,
+      "number": 51,
+      "kind": "button"
+    }
+  ],
+  "strips": [
+    {
+      "name": "Strip 1",
+      "controls": [
+        {
+          "control": "F1",
+          "role": "opacity"
+        },
+        {
+          "control": "K1",
+          "role": "hue"
+        }
+      ]
+    },
+    {
+      "name": "Strip 2",
+      "controls": [
+        {
+          "control": "F2",
+          "role": "opacity"
+        },
+        {
+          "control": "K2",
+          "role": "hue"
+        }
+      ]
+    },
+    {
+      "name": "Strip 3",
+      "controls": [
+        {
+          "control": "F3",
+          "role": "opacity"
+        },
+        {
+          "control": "K3",
+          "role": "hue"
+        }
+      ]
+    },
+    {
+      "name": "Strip 4",
+      "controls": [
+        {
+          "control": "F4",
+          "role": "opacity"
+        },
+        {
+          "control": "K4",
+          "role": "hue"
+        }
+      ]
+    },
+    {
+      "name": "Strip 5",
+      "controls": [
+        {
+          "control": "F5",
+          "role": "opacity"
+        },
+        {
+          "control": "K5",
+          "role": "hue"
+        }
+      ]
+    },
+    {
+      "name": "Strip 6",
+      "controls": [
+        {
+          "control": "F6",
+          "role": "opacity"
+        },
+        {
+          "control": "K6",
+          "role": "hue"
+        }
+      ]
+    }
+  ]
+}
