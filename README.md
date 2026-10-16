@@ -151,8 +151,9 @@ VJ Library         holds every library source so none is destroyed
 ### Setting up
 
 1. **Docks > VJ Mixer**, then **Set up...**. It adds the mix scene
-   (default `VJ Mix`) with empty channels and a `VJ Library` scene, and
-   puts the mix scene on air (unless you are streaming or recording).
+   (default `VJ Mix`) with empty channels and a `VJ Library` scene. It
+   never switches the program, which may be going out to a projector; in
+   studio mode the mix scene goes to the preview. Switch to it when ready.
    Nothing already in the collection is changed or removed. Setup stops if
    `VJ Library`, `CH n` or `CH n FX` already exist, or if the mix scene
    exists and has sources in it: rename them, choose another mix scene in
@@ -209,7 +210,8 @@ back to later.
   click to recall them all at once (with crossfades), right-click to save
   over, rename or delete. Opacity and mute are left out unless enabled in
   the settings, so a recall never fights the physical faders.
-- **Settings**: mix scene, shader paths, channel count (lowering it keeps
+- **Settings**: mix scene, shader paths, channel count (raising it stops
+  if the new `CH n` or `CH n FX` scenes already exist; lowering it keeps
   the extra scenes and takes them off air), how new and reset sources fill
   the output (stretch, fill or fit; sources added to the library start this
   way), default crossfade, blackout time, preview rate.

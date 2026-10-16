@@ -254,6 +254,11 @@ MixerState mixerFromData(obs_data_t *data)
 	obs_data_t *settings = obs_data_get_obj(data, "settings");
 	state.settings = settingsFromData(settings);
 	obs_data_release(settings);
+	// Builds before the default changed to "VJ Mix" saved "Main Scene" even
+	// in collections never set up; only set-up ones keep it.
+	if (!state.configured && state.settings.mixScene == "Main Scene") {
+		state.settings.mixScene = MixerSettings{}.mixScene;
+	}
 
 	forEachItem(data, "channels", [&](obs_data_t *d) {
 		if (state.channels.size() >= (size_t)kMaxChannels) {

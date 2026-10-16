@@ -91,6 +91,7 @@ protected:
 
 private:
 	void noteShown(bool lanes, bool library);
+	void setAtlasActive(bool active);
 	void libraryDestroyed();
 	void masterDestroyed();
 	QString libraryFilterText() const;
@@ -124,7 +125,7 @@ private:
 	uint64_t lastFrame_ = 0;
 	QTimer *repaintTimer_;
 	QTimer *hideTimer_;
-	bool dockVisible_ = false; // any of the three docks
+	bool atlasActive_ = false; // lanes or library shown
 	bool lanesShown_ = false;
 	bool libraryShown_ = false;
 	int selected_ = 1;

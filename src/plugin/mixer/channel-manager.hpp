@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QSize>
 #include <QString>
+#include <QStringList>
 
 #include <atomic>
 #include <map>
@@ -97,13 +98,15 @@ public:
 	// watched on the next event loop turn.
 	void setState(MixerState state);
 
-	void setSettings(const MixerSettings &settings);
+	// Returns false (with a reason in `error`) and changes nothing if
+	// raising the channel count would take over existing scenes.
+	bool setSettings(const MixerSettings &settings, QString *error = nullptr);
 
 	// Sets the VJ Mixer up in this collection: creates the mix scene if
-	// missing (an existing one must be empty), puts it on air (unless streaming or recording) and creates
-	// the empty channels and the library (refusing if scenes with their
-	// names exist). Nothing already in the collection
-	// is removed or changed. Returns false (with a reason) if it cannot
+	// missing (an existing one must be empty) and the empty channels and
+	// the library (refusing if scenes with their names exist). The program
+	// is never switched; in studio mode the mix scene is previewed.
+	// Nothing already in the collection is removed or changed. Returns false (with a reason) if it cannot
 	// run. `report` says what was done.
 	bool setUp(QString *report);
 
@@ -220,6 +223,7 @@ public:
 	QSize canvasSize() const;
 
 signals:
+	void stateReplaced();    // another collection's state was loaded
 	void structureChanged(); // configured, channels, assignments, lane order
 	void controlsChanged();  // values changed in OBS (MIDI, dock, filters dialog)
 	void masterChanged();
@@ -235,6 +239,8 @@ private:
 	void attach();  // look up and watch OBS objects for the current state
 	void detach();  // stop watching
 	void ensureStructure();
+	// Names of CH n / CH n FX scenes for first..last that already exist.
+	QStringList takenChannelScenes(int first, int last) const;
 	void ensureChannel(int channel);
 	void ensureLibrary();
 	void ensureMaster();

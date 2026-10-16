@@ -981,7 +981,7 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	setupButtons->addWidget(setupSettings);
 	setupButtons->addStretch();
 	setupLayout->addLayout(setupButtons);
-	arrangeDocks_ = new QCheckBox("Arrange the VJ docks (mixer, library, master) afterwards");
+	arrangeDocks_ = new QCheckBox("Arrange the plugin's docks (mixer, library, master, Projection Mapping) afterwards");
 	arrangeDocks_->setToolTip("Moves only this plugin's docks; Tools > Dock Layouts can undo it");
 	setupLayout->insertWidget(setupLayout->indexOf(intro) + 1, arrangeDocks_);
 	setupStatus_ = new QLabel;
@@ -1083,7 +1083,8 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	connect(midiButton, &QPushButton::clicked, this, &MixerDock::openMidiDialog);
 
 	auto *layoutButton = new QPushButton("Reset layout");
-	layoutButton->setToolTip("Put the VJ docks back in the default arrangement (undo: Tools > Dock Layouts)");
+	layoutButton->setToolTip("Put the VJ docks and Projection Mapping back in the default arrangement (undo: "
+				 "Tools > Dock Layouts)");
 	top->addWidget(layoutButton);
 	connect(layoutButton, &QPushButton::clicked, this, &MixerDock::resetLayoutRequested);
 
@@ -1251,28 +1252,23 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	connect(masterPanel_.data(), &QObject::destroyed, this, [this] { masterDestroyed(); });
 
 	// Rearranging docks hides and shows them in quick succession; only stop
-	// previews (and release off-air captures) once the dock stays hidden.
+	// previews (and release off-air captures) once a dock stays hidden. A
+	// show never cancels the timer: switching tabs hides one VJ dock and
+	// shows another, and the hidden one must still stop.
 	hideTimer_->setSingleShot(true);
 	hideTimer_->setInterval(1000);
 	connect(hideTimer_, &QTimer::timeout, this, [this] {
 		// Previews run for the docks that are still visible, and the atlas
-		// for as long as any of the three is.
+		// while lanes or library are (the master strip has no previews).
 		const bool lanes = isVisible();
 		const bool library = libraryPanel_ && libraryPanel_->isVisible();
-		const bool master = masterPanel_ && masterPanel_->isVisible();
 		const bool changed = lanes != lanesShown_ || library != libraryShown_;
 		lanesShown_ = lanes;
 		libraryShown_ = library;
 		if (changed) {
 			updatePreviewRequests();
 		}
-		if (lanes || library || master) {
-			updateShowing();
-			return;
-		}
-		dockVisible_ = false;
-		atlas_->setActive(false);
-		repaintTimer_->stop();
+		setAtlasActive(lanes || library);
 		updateShowing();
 	});
 
@@ -1292,6 +1288,7 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 		}
 	});
 
+	connect(mixer_, &ChannelManager::stateReplaced, setupStatus_, &QLabel::clear);
 	connect(mixer_, &ChannelManager::structureChanged, this, &MixerDock::onStructureChanged);
 	connect(mixer_, &ChannelManager::controlsChanged, this, &MixerDock::refreshControls);
 	connect(mixer_, &ChannelManager::masterChanged, this, &MixerDock::refreshMaster);
@@ -1351,19 +1348,30 @@ QWidget *MixerDock::masterPanel() const
 
 void MixerDock::noteShown(bool lanes, bool library)
 {
-	hideTimer_->stop();
 	const bool changed = (lanes && !lanesShown_) || (library && !libraryShown_);
 	lanesShown_ = lanesShown_ || lanes;
 	libraryShown_ = libraryShown_ || library;
-	if (!dockVisible_) {
-		dockVisible_ = true;
-		atlas_->setActive(true);
-		repaintTimer_->start(1000 / std::max(1, mixer_->state().settings.previewFps));
+	if (lanesShown_ || libraryShown_) {
+		setAtlasActive(true);
 	}
 	if (changed) {
 		updatePreviewRequests();
 	}
 	updateShowing();
+}
+
+void MixerDock::setAtlasActive(bool active)
+{
+	if (active == atlasActive_) {
+		return;
+	}
+	atlasActive_ = active;
+	atlas_->setActive(active);
+	if (active) {
+		repaintTimer_->start(1000 / std::max(1, mixer_->state().settings.previewFps));
+	} else {
+		repaintTimer_->stop();
+	}
 }
 
 void MixerDock::libraryDestroyed()
@@ -1430,6 +1438,7 @@ void MixerDock::runSetup()
 {
 	QString report;
 	if (mixer_->setUp(&report)) {
+		setupStatus_->clear();
 		QMessageBox::information(this, "VJ Mixer", report);
 		if (arrangeDocks_->isChecked()) {
 			emit resetLayoutRequested();
@@ -1448,7 +1457,7 @@ void MixerDock::onStructureChanged()
 		QString("The VJ Mixer binds hardware and the dock to stable channels (CH 1, CH 2, ...) and loads "
 			"sources into them from a library, so swapping a source never needs a MIDI remap.\n\n"
 			"Set up adds a mix scene (\"%1\") with empty channels and a \"VJ Library\" scene next to "
-			"your existing scenes, and puts the mix scene on air unless you are streaming or recording. "
+			"your existing scenes. The program is not switched (in studio mode the mix scene is previewed). "
 			"Nothing you have is changed or removed; if scenes with those names already exist, setup "
 			"stops.")
 			.arg(QString::fromStdString(state.settings.mixScene)));
@@ -1462,7 +1471,7 @@ void MixerDock::onStructureChanged()
 		QSignalBlocker block(liveLibrary_);
 		liveLibrary_->setChecked(state.settings.livePreviews);
 	}
-	if (dockVisible_) {
+	if (atlasActive_) {
 		repaintTimer_->setInterval(1000 / std::max(1, state.settings.previewFps));
 	}
 	atlas_->setFps(state.settings.previewFps);
@@ -1947,7 +1956,10 @@ void MixerDock::openSettings()
 	s.livePreviews = live->isChecked();
 	s.snapshotsIncludeLevels = levels->isChecked();
 	s.defaultFit = (FitMode)defaultFit->currentData().toInt();
-	mixer_->setSettings(s);
+	QString error;
+	if (!mixer_->setSettings(s, &error)) {
+		QMessageBox::warning(this, "VJ Mixer settings", error);
+	}
 }
 
 

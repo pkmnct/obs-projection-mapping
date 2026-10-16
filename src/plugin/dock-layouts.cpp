@@ -49,14 +49,24 @@ QString storePath()
 	return result;
 }
 
-std::vector<Preset> loadPresets()
+// False if the file exists but cannot be read; saving over it then would
+// lose every preset in it.
+bool loadPresets(std::vector<Preset> &presets)
 {
-	std::vector<Preset> presets;
+	presets.clear();
 	QFile file(storePath());
-	if (!file.open(QIODevice::ReadOnly)) {
-		return presets;
+	if (!file.exists()) {
+		return true;
 	}
-	const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+	if (!file.open(QIODevice::ReadOnly)) {
+		return false;
+	}
+	QJsonParseError error;
+	const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
+	if (error.error != QJsonParseError::NoError || !document.isObject()) {
+		return false;
+	}
+	const QJsonObject root = document.object();
 	for (const QJsonValue &value : root.value("presets").toArray()) {
 		const QJsonObject o = value.toObject();
 		Preset p{o.value("name").toString(), QByteArray::fromBase64(o.value("state").toString().toLatin1())};
@@ -64,7 +74,15 @@ std::vector<Preset> loadPresets()
 			presets.push_back(std::move(p));
 		}
 	}
-	return presets;
+	return true;
+}
+
+void warnUnreadable(QWidget *parent)
+{
+	QMessageBox::warning(parent, "Dock layouts",
+			     QString("The dock layouts file cannot be read, so it was left as it is:\n%1\n"
+				     "Fix or remove it to save layouts again.")
+				     .arg(QDir::toNativeSeparators(storePath())));
 }
 
 bool savePresets(const std::vector<Preset> &presets)
@@ -89,7 +107,11 @@ bool savePresets(const std::vector<Preset> &presets)
 
 void saveCurrent(QMainWindow *window)
 {
-	std::vector<Preset> presets = loadPresets();
+	std::vector<Preset> presets;
+	if (!loadPresets(presets)) {
+		warnUnreadable(window);
+		return;
+	}
 	bool ok = false;
 	const QString name = QInputDialog::getText(window, "Save dock layout", "Name:", QLineEdit::Normal, "VJ", &ok).trimmed();
 	if (!ok || name.isEmpty()) {
@@ -122,7 +144,11 @@ void apply(QMainWindow *window, const Preset &preset)
 
 void remove(QMainWindow *window, const QString &name)
 {
-	std::vector<Preset> presets = loadPresets();
+	std::vector<Preset> presets;
+	if (!loadPresets(presets)) {
+		warnUnreadable(window);
+		return;
+	}
 	std::erase_if(presets, [&](const Preset &p) { return p.name == name; });
 	if (!savePresets(presets)) {
 		QMessageBox::warning(window, "Dock layout", "Could not write the dock layouts file.");
@@ -211,7 +237,12 @@ QMenu *createDockLayoutsMenu(QMainWindow *mainWindow)
 		QObject::connect(restore, &QAction::triggered, mainWindow,
 				 [mainWindow] { restorePreviousDockLayout(mainWindow); });
 		menu->addSeparator();
-		const std::vector<Preset> presets = loadPresets();
+		std::vector<Preset> presets;
+		if (!loadPresets(presets)) {
+			QAction *unreadable = menu->addAction("Saved layouts unreadable...");
+			QObject::connect(unreadable, &QAction::triggered, mainWindow,
+					 [mainWindow] { warnUnreadable(mainWindow); });
+		}
 		for (const Preset &p : presets) {
 			QAction *action = menu->addAction(p.name);
 			QObject::connect(action, &QAction::triggered, mainWindow, [mainWindow, p] { apply(mainWindow, p); });

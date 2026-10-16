@@ -293,12 +293,27 @@ void ChannelManager::setState(MixerState state)
 			}
 		},
 		Qt::QueuedConnection);
+	emit stateReplaced();
 	emit structureChanged();
 	emit snapshotsChanged();
 }
 
-void ChannelManager::setSettings(const MixerSettings &settings)
+bool ChannelManager::setSettings(const MixerSettings &settings, QString *error)
 {
+	// Channels past those ever created get new scenes; refuse to take over
+	// scenes of the same names (as setup does).
+	if (state_.configured) {
+		const int count = std::clamp(settings.channelCount, 1, kMaxChannels);
+		const QStringList taken = takenChannelScenes((int)state_.channels.size() + 1, count);
+		if (!taken.isEmpty()) {
+			if (error) {
+				*error = QString("These already exist in this collection, and the mixer would take them "
+						 "over: %1.\nRename or remove them to raise the channel count.")
+						 .arg(taken.join(", "));
+			}
+			return false;
+		}
+	}
 	const bool countChanged = settings.channelCount != state_.settings.channelCount;
 	state_.settings = settings;
 	setChannelCount(state_, settings.channelCount);
@@ -311,6 +326,21 @@ void ChannelManager::setSettings(const MixerSettings &settings)
 	}
 	edited();
 	emit structureChanged();
+	return true;
+}
+
+QStringList ChannelManager::takenChannelScenes(int first, int last) const
+{
+	QStringList taken;
+	for (int ch = first; ch <= last; ++ch) {
+		for (const std::string &name : {channelSceneName(ch), channelFxSceneName(ch)}) {
+			OBSSourceAutoRelease existing = obs_get_source_by_name(name.c_str());
+			if (existing) {
+				taken << QString::fromStdString(name);
+			}
+		}
+	}
+	return taken;
 }
 
 void ChannelManager::attach()
@@ -830,17 +860,10 @@ bool ChannelManager::setUp(QString *report)
 	// channel and library scenes would be taken over (given filters and
 	// items) if they existed, so refuse instead.
 	QStringList taken;
-	auto check = [&taken](const std::string &sceneName) {
-		OBSSourceAutoRelease existing = obs_get_source_by_name(sceneName.c_str());
-		if (existing) {
-			taken << QString::fromStdString(sceneName);
-		}
-	};
-	check(kLibrarySceneName);
-	for (int ch = 1; ch <= std::clamp(state_.settings.channelCount, 1, kMaxChannels); ++ch) {
-		check(channelSceneName(ch));
-		check(channelFxSceneName(ch));
+	if (OBSSourceAutoRelease library = obs_get_source_by_name(kLibrarySceneName)) {
+		taken << kLibrarySceneName;
 	}
+	taken << takenChannelScenes(1, std::clamp(state_.settings.channelCount, 1, kMaxChannels));
 	if (!taken.isEmpty()) {
 		*report = QString("These already exist in this collection, and the mixer would take them over: %1.\n"
 				  "Rename or remove them, or set up in a new scene collection.")
@@ -866,13 +889,18 @@ bool ChannelManager::setUp(QString *report)
 			return false;
 		}
 	}
-	// Never switch the program while it is going out to anyone.
-	const bool live = obs_frontend_streaming_active() || obs_frontend_recording_active();
-	if (!live) {
-		obs_frontend_set_current_scene(mix);
+	// Never put the empty mix scene on the program: it may be going out
+	// to a projector or output window, which OBS cannot tell us about. In
+	// studio mode it goes to the preview, which is off air.
+	const bool studio = obs_frontend_preview_program_mode_active();
+	if (studio) {
+		obs_frontend_set_current_preview_scene(mix);
 	}
 
 	state_.configured = true;
+	// Channels counted before setup were never created; from here on,
+	// channels.size() is the number whose scenes the mixer made.
+	state_.channels.clear();
 	setChannelCount(state_, state_.settings.channelCount);
 	ensureStructure();
 	watch();
@@ -880,8 +908,8 @@ bool ChannelManager::setUp(QString *report)
 	emit structureChanged();
 	emit controlsChanged();
 	*report = QString("Created %1 empty channels in \"%2\".").arg(shownCount()).arg(name);
-	report->append(live ? "\nStreaming or recording is active, so the program was not switched to it."
-			    : "\nThe mix scene is now the program scene.");
+	report->append(studio ? "\nIt is in the studio mode preview; transition to put it on air."
+			      : "\nThe program was not changed; switch to the mix scene when you are ready.");
 	return true;
 }
 
