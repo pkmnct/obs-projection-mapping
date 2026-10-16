@@ -121,7 +121,7 @@ std::vector<Param> allParams();
 struct Target {
 	Param param = Param::Opacity;
 	int channel = 0;   // per-channel params: 1-based; 0 in strip roles (from the link)
-	std::string name;  // master filter params: the filter's name
+	std::string name{}; // master filter params: the filter's name
 	int index = 0;     // RecallSnapshot: 1-based snapshot number
 
 	bool operator==(const Target &) const = default;
