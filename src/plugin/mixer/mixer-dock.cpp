@@ -670,6 +670,9 @@ public:
 		}
 		preview_->setMouseTracking(picking);
 		preview_->setCursor(picking ? Qt::CrossCursor : Qt::ArrowCursor);
+		if (picking) {
+			preview_->setFocus(Qt::OtherFocusReason); // for Escape
+		}
 		preview_->setToolTip(picking ? "Click the colour to key out (right-click to cancel)" : kPreviewTip);
 		preview_->setCaption(picking ? "Click the key colour" : caption_);
 		keyColor_->setIcon(swatchIcon(keyColorValue_));
@@ -810,6 +813,12 @@ protected:
 
 	bool eventFilter(QObject *watched, QEvent *event) override
 	{
+		if (watched == preview_ && swallowRelease_ &&
+		    (event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::MouseButtonDblClick)) {
+			// The rest of the click that ended a pick goes nowhere.
+			swallowRelease_ = event->type() != QEvent::MouseButtonRelease;
+			return true;
+		}
 		if (watched != preview_ || !picking_) {
 			return QFrame::eventFilter(watched, event);
 		}
@@ -828,6 +837,7 @@ protected:
 				mixer_->setKeyColor(channel_, colorToObs(*color));
 				mixer_->setKeyEnabled(channel_, true);
 			}
+			swallowRelease_ = true;
 			dock_->pickKeyColor(channel_, false);
 			return true;
 		} else if (event->type() == QEvent::ContextMenu) {
@@ -884,6 +894,7 @@ private:
 	QSlider *keySpill_;
 	QColor keyColorValue_;
 	bool picking_ = false;
+	bool swallowRelease_ = false;
 	std::string sourceUuid_;
 	std::string pickedSource_; // the source being sampled
 	std::string keyColorType_;
@@ -962,16 +973,19 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	connect(cancelLearn, &QPushButton::clicked, midi_, &MidiRouter::cancelLearn);
 	auto *escape = new QShortcut(QKeySequence(Qt::Key_Escape), this, nullptr, nullptr, Qt::ApplicationShortcut);
 	escape->setEnabled(false);
-	escape_ = escape;
+	learnEscape_ = escape;
 	connect(escape, &QShortcut::activated, this, [this] {
-		if (midi_->learning()) {
-			midi_->cancelLearn();
-		}
-		pickKeyColor(0, false); // also ends a key colour pick
+		midi_->cancelLearn();
+		pickKeyColor(0, false); // a pick under way ends too
 	});
+	// A key colour pick ends on Escape only while the focus is in the dock,
+	// so a dialog open meanwhile keeps its own Escape.
+	pickEscape_ = new QShortcut(QKeySequence(Qt::Key_Escape), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	pickEscape_->setEnabled(false);
+	connect(pickEscape_, &QShortcut::activated, this, [this] { pickKeyColor(0, false); });
 	connect(midi_, &MidiRouter::learnChanged, this, [this, cancelLearn] {
 		const bool learning = midi_->learning();
-		escape_->setEnabled(learning || anyPicking());
+		updateEscapes();
 		cancelLearn->setVisible(learning);
 		if (learning) {
 			learnedTimer_->stop();
@@ -1332,7 +1346,7 @@ void MixerDock::rebuildLanes()
 			delete lane;
 		}
 		lanes_.clear();
-		escape_->setEnabled(midi_->learning());
+		updateEscapes();
 		laneOrder_ = order;
 		for (int ch : order) {
 			auto *lane = new MixerLane(this, mixer_, ch);
@@ -1385,15 +1399,20 @@ void MixerDock::pickKeyColor(int channel, bool picking)
 			lane->setPicking(true);
 		}
 	}
-	escape_->setEnabled(midi_->learning() || anyPicking());
+	updateEscapes();
 	updateLanePreviews();
 	updatePreviewRequests();
 	updateShowing();
 }
 
-bool MixerDock::anyPicking() const
+void MixerDock::updateEscapes()
 {
-	return std::any_of(lanes_.begin(), lanes_.end(), [](const MixerLane *lane) { return lane->picking(); });
+	// Never both: two enabled shortcuts on one key make neither fire.
+	const bool learning = midi_->learning();
+	const bool picking =
+		std::any_of(lanes_.begin(), lanes_.end(), [](const MixerLane *lane) { return lane->picking(); });
+	learnEscape_->setEnabled(learning);
+	pickEscape_->setEnabled(picking && !learning);
 }
 
 void MixerDock::rebuildLibrary()

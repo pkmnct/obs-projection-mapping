@@ -80,7 +80,7 @@ private:
 	void onStructureChanged();
 	void rebuildLanes();
 	void updateLanePreviews();
-	bool anyPicking() const;
+	void updateEscapes();
 	void rebuildLibrary();
 	void layoutLibrary(bool force);
 	void refreshControls();
@@ -114,7 +114,8 @@ private:
 	QHBoxLayout *snapshotBar_;
 	QHBoxLayout *lanesLayout_;
 	std::vector<MixerLane *> lanes_;
-	QShortcut *escape_ = nullptr; // cancels MIDI learn and a key colour pick
+	QShortcut *learnEscape_ = nullptr; // anywhere in OBS: cancels MIDI learn (and a pick)
+	QShortcut *pickEscape_ = nullptr;  // focus in the dock: cancels a key colour pick
 	std::vector<int> laneOrder_;
 
 	QVBoxLayout *masterRows_;
