@@ -32,7 +32,11 @@ and resizes slices; corner-pin editing is not built yet.
 - `src/plugin/` - OBS module: dock, output windows, renderer, persistence
 - `src/plugin/mixer/` - VJ Mixer: channel manager, dock, preview atlas
 - `data/effects/projection.effect` - slice mapping shader
-- `tools/` - one-off migration scripts
+- `src/plugin/midi/` - MIDI input (libremidi), routing to the mixer,
+  MIDI dialog, profiles and import from obs-midi-mg
+- `data/midi-profiles/` - built-in controller profiles
+- `tools/` - `midi-probe` (lists ports and prints messages) and a one-off
+  migration script
 - `tests/` - core and serialization tests
 
 ## Building
@@ -63,7 +67,9 @@ Run the development OBS with `obs64.exe --portable` from
 `rundir\RelWithDebInfo\bin\64bit` to keep its config separate from an
 installed OBS.
 
-The core library builds without OBS: `cmake --preset core-only`.
+The core library builds without OBS: `cmake --preset core-only`. MIDI
+input (`PM_BUILD_MIDI`, on by default) fetches libremidi at configure
+time and also builds without OBS or Qt.
 
 ## Usage
 
@@ -158,7 +164,11 @@ config (see Building).
    carried over to its channel, and reset on every prefixed source. Run it
    with outputs off: the program may flicker for a frame.
    **Create empty channels** adds channels without moving anything.
-2. Retarget obs-midi-mg with OBS closed:
+2. Connect a controller (see MIDI controllers below). Coming from
+   obs-midi-mg, open **MIDI... > Mappings > Import from obs-midi-mg...**,
+   then disable those bindings in obs-midi-mg so nothing acts twice.
+
+   To keep using obs-midi-mg instead, retarget its bindings with OBS closed:
 
    ```
    python tools/migrate-midi-to-channels.py <rundir>\config\obs-studio\plugin_config\obs-midi-mg\obs-midi-mg-config.json
@@ -198,22 +208,88 @@ config (see Building).
   click to recall them all at once (with crossfades), right-click to save
   over, rename or delete. Opacity and mute are left out unless enabled in
   the settings, so a recall never fights the physical faders.
-- **Settings**: mix scene, shader paths, channel count (channels past 6
-  have no hardware strip and are mouse only; lowering the count keeps the
-  extra scenes and takes them off air), default crossfade, blackout time,
-  preview rate.
+- **Settings**: mix scene, shader paths, channel count (lowering it keeps
+  the extra scenes and takes them off air), default crossfade, blackout
+  time, preview rate.
 
 Hotkeys (Settings > Hotkeys, unbound by default): **VJ Mixer: Blackout**
-and **VJ Mixer: Recall snapshot 1-8**. The `Master` filter can also be
-bound to a pad in obs-midi-mg.
+and **VJ Mixer: Recall snapshot 1-8**.
 
 Previews are rendered only while the dock is visible: one texture for all
 of them, read back without stalling the GPU.
 
+### MIDI controllers
+
+The mixer reads MIDI itself (through
+[libremidi](https://github.com/celtera/libremidi): WinMM on Windows,
+CoreMIDI on macOS, ALSA on Linux). Controls bind to mixer controls such as
+"CH 3 opacity", "Blackout" or "Snapshot 2", never to OBS sources or filters
+by name, so renaming or swapping sources never breaks a mapping.
+
+- **Profiles** describe a controller: its controls (what each sends) and
+  its **strips**, groups of controls with a role each (fader = opacity,
+  knob = hue) that drive whichever channel the strip is linked to. Strip
+  *n* drives CH *n* until relinked from the picker in a lane's header.
+  **Banks** shift every strip by the bank size (the stepper in the dock's
+  top bar), so six strips reach CH 7-12. On first start a built-in
+  profile for a connected controller is picked; **Akai MPD24** and
+  **Generic** ship with the plugin.
+- **MIDI learn**: right-click any lane control, master control or snapshot
+  button and choose **Learn MIDI...**, then move a control. A dot marks
+  controls that MIDI drives; the tooltip says by what. **Forget MIDI**
+  removes it. Learned mappings override a strip's role on the same control.
+- **Soft takeover**: after a value changes from elsewhere (the dock, a
+  snapshot, a bank switch) a fader or knob does nothing until it reaches
+  that value. The lane shows "Pick up: fader at 40%" meanwhile.
+- **MIDI...** (top bar) opens the settings: the profile and input ports
+  (with activity lights), strips and bank size, the mapping table (button
+  mode toggle / momentary / trigger, invert, pick up), import from
+  obs-midi-mg, and a live monitor of every message and what it did.
+
+Settings are per machine (`plugin_config/obs-projection-mapping/midi.json`),
+since the controller belongs to the computer, and mappings name mixer
+controls that every collection has. With Windows MIDI Services installed
+(Windows 11) ports are shared, so obs-midi-mg and other apps can keep the
+controller open too.
+
+A profile is a JSON file; **Save profile...** writes the current one to
+share, and **Load profile...** adds one:
+
+```json
+{
+  "name": "My Controller",
+  "port_match": "MyCtl",
+  "bank_size": 8,
+  "controls": [
+    {"id": "F1", "label": "Fader 1", "type": "cc", "channel": 1, "number": 1, "kind": "absolute"},
+    {"id": "E1", "label": "Encoder 1", "type": "cc", "channel": 1, "number": 16,
+     "kind": "relative", "relative": "twos_complement"},
+    {"id": "P1", "label": "Pad 1", "type": "note", "channel": 10, "number": 36, "kind": "button"}
+  ],
+  "strips": [
+    {"name": "Strip 1", "controls": [{"control": "F1", "role": "opacity"}, {"control": "E1", "role": "hue"}]}
+  ]
+}
+```
+
+- `port_match`: ports whose name contains it (any case) are opened.
+- `type`: `cc`, `note`, `pitch_bend` or `program`. `kind`: `absolute`
+  (faders, knobs), `relative` (encoders: `twos_complement`,
+  `binary_offset` or `sign_magnitude`) or `button`.
+- Strip roles: `opacity`, `hue`, `mute`, `grid`, `grid_width`,
+  `grid_height`, `distort`, `distort_amount`, `crossfade_ms`,
+  `next_source`, `previous_source`, `cycle_fit`, `media_play_pause`,
+  `media_restart`, `media_next`, `media_previous`, `select_lane`.
+
+To find out what a controller sends, use the monitor, or run
+`midi-probe` (built with the plugin; no OBS needed): with no arguments it
+lists ports, and `midi-probe mpd24` prints every message from matching
+ports.
+
 ### Roadmap
 
-1. Native MIDI with MIDI-learn on any dock control, relinkable strips and
-   banks, soft takeover and LED feedback, retiring obs-midi-mg.
+1. MIDI feedback: LEDs and motor faders following the mixer, and pad lights
+   for loaded channels and the active snapshot.
 2. Built-in effect filters (grid, VHS, mirror, kaleidoscope, feedback)
    instead of external shader files.
 3. An Arena-style clip grid per channel, decks, per-clip presets and media
