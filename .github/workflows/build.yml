@@ -26,6 +26,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # ALSA headers, so libremidi builds its Linux MIDI backend.
+      - name: Install ALSA headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
       - name: Configure
         run: cmake --preset ci-core
 

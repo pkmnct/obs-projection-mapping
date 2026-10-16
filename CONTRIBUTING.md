@@ -2,10 +2,18 @@
 
 ## Layout
 
-- `src/core/` - geometry and data model, no OBS or Qt dependency (unit tested)
+- `src/core/` - geometry and data models (mapping, VJ mixer, MIDI), no OBS
+  or Qt dependency (unit tested)
 - `src/plugin/` - OBS module: dock, output windows, renderer, persistence
+- `src/plugin/mixer/` - VJ Mixer: channel manager, dock, preview atlas
+- `src/plugin/midi/` - MIDI input (libremidi), routing to the mixer, the
+  MIDI dialog, profiles and import from obs-midi-mg
 - `data/effects/projection.effect` - slice mapping shader
-- `tests/` - core tests, and layout save/load tests against libobs
+- `data/midi-profiles/` - built-in controller profiles
+- `tests/` - core tests, and save/load tests (layout, mixer, MIDI) against
+  libobs
+- `tools/` - `midi-probe` (lists MIDI ports and prints messages, no OBS
+  needed) and a one-off obs-midi-mg migration script
 - `scripts/setup-obs-sdk.ps1` - fetches and builds the OBS SDK into `.deps`
 - `buildspec.json` - the OBS version the plugin builds against
 
@@ -43,6 +51,11 @@ The core library and its tests build without OBS:
 `ctest --test-dir build_core -C Debug`. The `ci-core` preset builds the
 same with warnings as errors (`cmake --preset ci-core`,
 `cmake --build --preset ci-core`, `ctest --preset ci-core`).
+
+MIDI input (`PM_BUILD_MIDI`, on by default) fetches
+[libremidi](https://github.com/celtera/libremidi), pinned by commit, at
+configure time; it needs no OBS or Qt, so the core presets build it and
+`midi-probe` too, on Windows, macOS and Linux (ALSA headers optional).
 
 ## Running it
 

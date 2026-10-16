@@ -87,6 +87,197 @@ at 30 FPS motion judders on 60 Hz displays and projectors.
 Outputs are drawn as SDR. With an HDR canvas color space (Rec. 2100 PQ or
 HLG) highlights clip; the plugin logs a warning when going live.
 
+## VJ Mixer
+
+A second dock, **VJ Mixer**, mixes visuals on stable **channels** instead
+of binding hardware to individual sources. Load any source into a channel
+from a library and the faders and knobs keep working, with no MIDI remap.
+
+### Model
+
+```
+Mix scene (default "Main Scene"; master effects stay on it)
+ +- CH 1 .. CH n   nested scene items, CH 1 at the bottom; filter: Opacity
+     +- CH n FX    filters: Color Correction, Grid, Distort; holds the source
+VJ Library         holds every library source so none is destroyed
+```
+
+- **Channel effects** are filters on the channel scenes and stay put when
+  the source changes. Their order is fixed: hue, grid, distort on `CH n FX`,
+  and opacity alone on `CH n`, applied after everything else.
+- **Source effects** (keys, crops) stay on the source and travel with it.
+- Opacity sits on its own scene so lane previews can show each channel
+  *pre-fader*: they render `CH n FX`. Rendering a filter directly does not
+  work, because outside the main render libobs re-runs the parent's whole
+  filter chain, opacity included.
+- Sources are referenced by UUID, so renaming them breaks nothing. Each
+  source's placement is remembered when it leaves a channel, stored in
+  libobs's own canvas-relative units, so it survives profile switches
+  between canvas sizes. Fit, Fill and Stretch are re-applied when the
+  canvas changes.
+- The channel scenes are ordinary scenes: the collection still opens
+  without the plugin, and MIDI and obs-websocket can target them by name.
+- Grid and distort use obs-shaderfilter and two shader files (paths in the
+  mixer settings). Without them the mixer still works; those controls are
+  greyed out.
+
+### Setting up
+
+Do this in a portable development OBS first, never on the installed
+config (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+
+1. **Docks > VJ Mixer**, then **Set up from existing scene**. It backs up
+   the scene collection file next to itself (as
+   `<collection>.json.before-vj-mixer-<time>.bak`; rename it to `.json` to
+   restore it), picks a starting source for
+   each channel from `N - ` name prefixes (a source visible in the mix
+   scene wins over hidden ones with the same prefix), moves every source in
+   the mix scene into `VJ Library`, and replaces them with the channel
+   scenes, stacked as before. Each seeded source's fader opacity and hue are
+   carried over to its channel, and reset on every prefixed source. Run it
+   with outputs off: the program may flicker for a frame.
+   **Create empty channels** adds channels without moving anything.
+2. Connect a controller (see MIDI controllers below). Coming from
+   obs-midi-mg, open **MIDI... > Mappings > Import from obs-midi-mg...**,
+   then disable those bindings in obs-midi-mg so nothing acts twice.
+
+   To keep using obs-midi-mg instead, retarget its bindings with OBS closed:
+
+   ```
+   python tools/migrate-midi-to-channels.py <rundir>\config\obs-studio\plugin_config\obs-midi-mg\obs-midi-mg-config.json
+   ```
+
+   Faders move to `CH N` / `Opacity`, knobs to `CH N FX` /
+   `Color Correction`. Bindings that become duplicates are disabled,
+   bindings on the mix scene are untouched, and the config is backed up
+   first. Add `--dry-run` to only see the diff. The script refuses any path
+   under `%APPDATA%`.
+
+### The dock
+
+- **Lanes**, one per channel, in the mix scene's order: a pre-fader live
+  preview, the source picker (or drag a library tile onto the lane),
+  **Reset** (clear the source's transform and crop and size it to the full
+  output) and Fit / Fill / Stretch, media transport (play/pause, restart, previous,
+  next; speed for media sources), the opacity fader and hue dial (both
+  follow MIDI live), mute, grid on/off with tile counts, distort, blend
+  mode, the crossfade time, and **Channel FX...** / **Source FX...** for
+  the full filter dialogs.
+- **Crossfade on swap**: with a crossfade time set, loading a source fades
+  it in over the old one using scene item show/hide transitions.
+- **Library**: live tiles of the sources and scenes you have added (setup
+  adds the mix scene's sources). **+** creates a new source of any type or
+  adds an existing source or scene; the trash can removes the selected one
+  (a source used in no other scene is deleted, after asking; one loaded in a
+  channel must be unloaded first); the gear and filter buttons open its
+  properties and filters. Right-click a tile to load it into a channel or
+  rename it. Drag a tile onto a lane, or select a lane and double-click the
+  tile. A badge shows the channels a source is loaded in. Turn off **Live
+  library previews** to save GPU; tiles then refresh about once a second.
+- **Master**: a master fader (the `Master` filter, always last on the mix
+  scene) and **Blackout**, which fades to black over the blackout time
+  (0 = cut) and back again. Each other filter on the mix scene gets an
+  on/off toggle and its main parameter.
+- **Snapshots**: save every channel's source, effects and blend mode;
+  click to recall them all at once (with crossfades), right-click to save
+  over, rename or delete. Opacity and mute are left out unless enabled in
+  the settings, so a recall never fights the physical faders.
+- **Settings**: mix scene, shader paths, channel count (lowering it keeps
+  the extra scenes and takes them off air), how new and reset sources fill
+  the output (stretch, fill or fit; sources added to the library start this
+  way), default crossfade, blackout time, preview rate.
+
+Hotkeys (Settings > Hotkeys, unbound by default): **VJ Mixer: Blackout**
+and **VJ Mixer: Recall snapshot 1-8**.
+
+Previews are rendered only while the dock is visible: one texture for all
+of them, read back without stalling the GPU.
+
+### MIDI controllers
+
+The mixer reads MIDI itself (through
+[libremidi](https://github.com/celtera/libremidi): WinMM on Windows,
+CoreMIDI on macOS, ALSA on Linux). Controls bind to mixer controls such as
+"CH 3 opacity", "Blackout" or "Snapshot 2", never to OBS sources or filters
+by name, so renaming or swapping sources never breaks a mapping.
+
+- **Profiles** describe a controller: its controls (what each sends) and
+  its **strips**, groups of controls with a role each (fader = opacity,
+  knob = hue) that drive whichever channel the strip is linked to. Strip
+  *n* drives CH *n* until relinked from the picker in a lane's header.
+  **Banks** shift every strip by the bank size (the stepper in the dock's
+  top bar), so six strips reach CH 7-12. On first start a built-in
+  profile for a connected controller is picked; **Akai MPD24** and
+  **Generic** ship with the plugin.
+- **MIDI learn**: right-click any lane control, master control or snapshot
+  button and choose **Learn MIDI...**, then move a control. A dot marks
+  controls that MIDI drives; the tooltip says by what. **Forget MIDI**
+  removes it. Learned mappings override a strip's role on the same control.
+- **Soft takeover**: after a value changes from elsewhere (the dock, a
+  snapshot, a bank switch) a fader or knob does nothing until it reaches
+  that value. The lane shows "Pick up: fader at 40%" meanwhile.
+- **MIDI...** (top bar) opens the settings: the profile and input ports
+  (with activity lights), strips and bank size, the mapping table (button
+  mode toggle / momentary / trigger, invert, pick up), import from
+  obs-midi-mg, and a live monitor of every message and what it did.
+
+Settings are per machine (`plugin_config/obs-projection-mapping/midi.json`),
+since the controller belongs to the computer, and mappings name mixer
+controls that every collection has. With Windows MIDI Services installed
+(Windows 11) ports are shared, so obs-midi-mg and other apps can keep the
+controller open too.
+
+A profile is a JSON file; **Save profile...** writes the current one to
+share, and **Load profile...** adds one:
+
+```json
+{
+  "name": "My Controller",
+  "port_match": "MyCtl",
+  "bank_size": 8,
+  "controls": [
+    {"id": "F1", "label": "Fader 1", "type": "cc", "channel": 1, "number": 1, "kind": "absolute"},
+    {"id": "E1", "label": "Encoder 1", "type": "cc", "channel": 1, "number": 16,
+     "kind": "relative", "relative": "twos_complement"},
+    {"id": "P1", "label": "Pad 1", "type": "note", "channel": 10, "number": 36, "kind": "button"}
+  ],
+  "strips": [
+    {"name": "Strip 1", "controls": [{"control": "F1", "role": "opacity"}, {"control": "E1", "role": "hue"}]}
+  ]
+}
+```
+
+- `port_match`: ports whose name contains it (any case) are opened.
+- `type`: `cc`, `note`, `pitch_bend` or `program`. `kind`: `absolute`
+  (faders, knobs), `relative` (encoders: `twos_complement`,
+  `binary_offset` or `sign_magnitude`) or `button`.
+- Strip roles: `opacity`, `hue`, `mute`, `grid`, `grid_width`,
+  `grid_height`, `distort`, `distort_amount`, `crossfade_ms`,
+  `next_source`, `previous_source`, `cycle_fit`, `media_play_pause`,
+  `media_restart`, `media_next`, `media_previous`, `select_lane`.
+
+To find out what a controller sends, use the monitor, or run
+`midi-probe` (built with the plugin; no OBS needed): with no arguments it
+lists ports, and `midi-probe mpd24` prints every message from matching
+ports.
+
+### Roadmap
+
+1. MIDI feedback: LEDs and motor faders following the mixer, and pad lights
+   for loaded channels and the active snapshot.
+2. Built-in effect filters (grid, VHS, mirror, kaleidoscope, feedback)
+   instead of external shader files.
+3. An Arena-style clip grid per channel, decks, per-clip presets and media
+   cue points.
+4. Tempo (tap, Ableton Link, MIDI clock) and modulators (LFOs, audio and
+   beat envelopes) for any parameter, tempo-synced crossfades and autopilot.
+5. An A/B crossfader.
+6. Solo and a cue output: any lane's pre-fader preview on the console
+   display through projection mapping.
+7. Native OSC. obs-websocket already works, since channels are ordinary
+   scenes and filters.
+8. Routing channels to projection-mapping slices and outputs.
+
 ## Building from source
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
