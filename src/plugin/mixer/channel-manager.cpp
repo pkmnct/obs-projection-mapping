@@ -789,7 +789,28 @@ bool ChannelManager::setUp(QString *report)
 	}
 
 	// Nothing existing is removed or changed: the mixer adds its own mix
-	// scene, channels and library next to whatever the collection has.
+	// scene, channels and library next to whatever the collection has. The
+	// channel and library scenes would be taken over (given filters and
+	// items) if they existed, so refuse instead.
+	QStringList taken;
+	auto check = [&taken](const std::string &sceneName) {
+		OBSSourceAutoRelease existing = obs_get_source_by_name(sceneName.c_str());
+		if (existing) {
+			taken << QString::fromStdString(sceneName);
+		}
+	};
+	check(kLibrarySceneName);
+	for (int ch = 1; ch <= std::clamp(state_.settings.channelCount, 1, kMaxChannels); ++ch) {
+		check(channelSceneName(ch));
+		check(channelFxSceneName(ch));
+	}
+	if (!taken.isEmpty()) {
+		*report = QString("These already exist in this collection, and the mixer would take them over: %1.\n"
+				  "Rename or remove them, or set up in a new scene collection.")
+				  .arg(taken.join(", "));
+		return false;
+	}
+
 	const QString name = QString::fromStdString(state_.settings.mixScene);
 	OBSSourceAutoRelease mix = mixSource();
 	if (mix) {
@@ -808,7 +829,11 @@ bool ChannelManager::setUp(QString *report)
 			return false;
 		}
 	}
-	obs_frontend_set_current_scene(mix);
+	// Never switch the program while it is going out to anyone.
+	const bool live = obs_frontend_streaming_active() || obs_frontend_recording_active();
+	if (!live) {
+		obs_frontend_set_current_scene(mix);
+	}
 
 	state_.configured = true;
 	setChannelCount(state_, state_.settings.channelCount);
@@ -818,6 +843,8 @@ bool ChannelManager::setUp(QString *report)
 	emit structureChanged();
 	emit controlsChanged();
 	*report = QString("Created %1 empty channels in \"%2\".").arg(shownCount()).arg(name);
+	report->append(live ? "\nStreaming or recording is active, so the program was not switched to it."
+			    : "\nThe mix scene is now the program scene.");
 	return true;
 }
 

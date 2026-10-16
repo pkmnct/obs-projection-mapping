@@ -125,9 +125,14 @@ VJ Library         holds every library source so none is destroyed
 
 1. **Docks > VJ Mixer**, then **Set up...**. It adds the mix scene
    (default `VJ Mix`) with empty channels and a `VJ Library` scene, and
-   puts the mix scene on air. Nothing already in the collection is changed
-   or removed. If a scene with the mix scene's name exists and has sources
-   in it, setup stops: pick another mix scene in Settings.
+   puts the mix scene on air (unless you are streaming or recording).
+   Nothing already in the collection is changed or removed. Setup stops if
+   `VJ Library`, `CH n` or `CH n FX` already exist, or if the mix scene
+   exists and has sources in it: rename them, choose another mix scene in
+   Settings, or set up in a new scene collection.
+
+   The default mix scene changed from `Main Scene` to `VJ Mix`; collections
+   already set up keep the name they saved.
 2. Connect a controller (see MIDI controllers below). Coming from
    obs-midi-mg, open **MIDI... > Mappings > Import from obs-midi-mg...**,
    then disable those bindings in obs-midi-mg so nothing acts twice.

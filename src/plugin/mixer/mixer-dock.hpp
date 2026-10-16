@@ -124,6 +124,7 @@ private:
 	QPointer<QStackedWidget> libraryPanel_; // the panels belong to OBS's docks and can go first
 	QPointer<QStackedWidget> masterPanel_;
 	QLabel *setupStatus_;
+	QLabel *setupIntro_;
 	QCheckBox *arrangeDocks_;
 	QHBoxLayout *snapshotBar_;
 	QHBoxLayout *lanesLayout_;

@@ -686,11 +686,8 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	// Setup page, shown until the collection has channels.
 	auto *setup = new QWidget;
 	auto *setupLayout = new QVBoxLayout(setup);
-	auto *intro = new QLabel(
-		"The VJ Mixer binds hardware and the dock to stable channels (CH 1, CH 2, ...) and loads "
-		"sources into them from a library, so swapping a source never needs a MIDI remap.\n\n"
-		"Set up adds a mix scene (\"VJ Mix\") with empty channels and a \"VJ Library\" scene next to "
-		"your existing scenes, and puts the mix scene on air. Nothing you have is changed or removed.");
+	setupIntro_ = new QLabel;
+	auto *intro = setupIntro_;
 	intro->setWordWrap(true);
 	setupLayout->addWidget(intro);
 	auto *setupButtons = new QHBoxLayout;
@@ -1082,6 +1079,8 @@ void MixerDock::libraryDestroyed()
 	propertiesButton_ = nullptr;
 	filtersButton_ = nullptr;
 	libraryShown_ = false;
+	// Stop rendering the old tiles.
+	updatePreviewRequests();
 }
 
 void MixerDock::masterDestroyed()
@@ -1142,6 +1141,14 @@ void MixerDock::onStructureChanged()
 {
 	const MixerState &state = mixer_->state();
 	pages_->setCurrentIndex(state.configured ? 1 : 0);
+	setupIntro_->setText(
+		QString("The VJ Mixer binds hardware and the dock to stable channels (CH 1, CH 2, ...) and loads "
+			"sources into them from a library, so swapping a source never needs a MIDI remap.\n\n"
+			"Set up adds a mix scene (\"%1\") with empty channels and a \"VJ Library\" scene next to "
+			"your existing scenes, and puts the mix scene on air unless you are streaming or recording. "
+			"Nothing you have is changed or removed; if scenes with those names already exist, setup "
+			"stops.")
+			.arg(QString::fromStdString(state.settings.mixScene)));
 	if (libraryPanel_) {
 		libraryPanel_->setCurrentIndex(state.configured ? 1 : 0);
 	}
@@ -1215,7 +1222,7 @@ void MixerDock::rebuildLanes()
 
 void MixerDock::rebuildLibrary()
 {
-	if (!libraryPanel_) {
+	if (!libraryHost_ || !libraryEmpty_) {
 		return;
 	}
 	const std::vector<OBSSource> sources = mixer_->configured() ? mixer_->librarySources() : std::vector<OBSSource>{};
@@ -1252,7 +1259,7 @@ void MixerDock::rebuildLibrary()
 
 void MixerDock::layoutLibrary(bool force)
 {
-	if (!libraryPanel_) {
+	if (!libraryGrid_ || !libraryScroll_) {
 		return;
 	}
 	// Columns from the viewport, which (with fixed scroll bars) does not
@@ -1355,7 +1362,7 @@ void MixerDock::refreshControls()
 
 void MixerDock::rebuildMaster()
 {
-	if (!masterPanel_) {
+	if (!masterRows_) {
 		return;
 	}
 	std::vector<std::string> names;
@@ -1406,7 +1413,7 @@ void MixerDock::rebuildMaster()
 
 void MixerDock::refreshMaster()
 {
-	if (!masterPanel_) {
+	if (!masterRows_ || !masterFader_ || !blackout_) {
 		return;
 	}
 	if (!masterFader_->isSliderDown()) {
@@ -1603,7 +1610,7 @@ void MixerDock::selectLibrarySource(const std::string &uuid)
 
 void MixerDock::updateLibraryButtons()
 {
-	if (!libraryPanel_) {
+	if (!removeButton_ || !propertiesButton_ || !filtersButton_) {
 		return;
 	}
 	const bool selected = !selectedSource_.empty();

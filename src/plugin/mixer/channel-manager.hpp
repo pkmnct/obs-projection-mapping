@@ -91,8 +91,9 @@ public:
 	void setSettings(const MixerSettings &settings);
 
 	// Sets the VJ Mixer up in this collection: creates the mix scene if
-	// missing (an existing one must be empty), puts it on air and creates
-	// the empty channels and the library. Nothing already in the collection
+	// missing (an existing one must be empty), puts it on air (unless streaming or recording) and creates
+	// the empty channels and the library (refusing if scenes with their
+	// names exist). Nothing already in the collection
 	// is removed or changed. Returns false (with a reason) if it cannot
 	// run. `report` says what was done.
 	bool setUp(QString *report);
