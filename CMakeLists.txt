@@ -103,6 +103,8 @@ add_library(
   src/plugin/layout-store.hpp
   src/plugin/mixer/mixer-store.cpp
   src/plugin/mixer/mixer-store.hpp
+  src/plugin/midi/midi-store.cpp
+  src/plugin/midi/midi-store.hpp
 )
 target_link_libraries(projection-store PUBLIC projection-core OBS::libobs)
 
@@ -118,6 +120,9 @@ if(BUILD_TESTING)
   add_executable(mixer-store-tests tests/mixer-store-tests.cpp)
   target_link_libraries(mixer-store-tests PRIVATE projection-store)
   add_test(NAME mixer-store-tests COMMAND mixer-store-tests)
+  add_executable(midi-store-tests tests/midi-store-tests.cpp)
+  target_link_libraries(midi-store-tests PRIVATE projection-store)
+  add_test(NAME midi-store-tests COMMAND midi-store-tests)
   # obs.dll is in the SDK; its own dependencies (FFmpeg, zlib, ...) are in
   # the OBS prebuilt dependencies. Without them Windows shows a loader
   # dialog and the test hangs.
@@ -127,7 +132,7 @@ if(BUILD_TESTING)
       list(APPEND _test_path "PATH=path_list_prepend:${_dep}/bin")
     endif()
   endforeach()
-  set_tests_properties(layout-store-tests mixer-store-tests PROPERTIES ENVIRONMENT_MODIFICATION "${_test_path}")
+  set_tests_properties(layout-store-tests mixer-store-tests midi-store-tests PROPERTIES ENVIRONMENT_MODIFICATION "${_test_path}")
 endif()
 
 # Installs with the same layout as an OBS install or build rundir, so
