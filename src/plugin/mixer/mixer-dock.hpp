@@ -102,6 +102,7 @@ private:
 	QTimer *repaintTimer_;
 	QTimer *hideTimer_;
 	bool dockVisible_ = false;
+	bool libraryHeightSet_ = false;
 	int selected_ = 1;
 
 	QStackedWidget *pages_;
