@@ -877,6 +877,8 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	addMenu_ = new QMenu(add);
 	add->setMenu(addMenu_);
 	add->setPopupMode(QToolButton::InstantPopup);
+	// The menu arrow would be drawn over the icon, which fills the button.
+	add->setStyleSheet("QToolButton::menu-indicator { image: none; }");
 	connect(addMenu_, &QMenu::aboutToShow, this, &MixerDock::populateAddMenu);
 	removeButton_ = toolButton("btn-tool icon-trash", "Remove", "Remove the selected source from the library");
 	propertiesButton_ = toolButton("btn-tool icon-gear", "Properties", "Properties of the selected source");
