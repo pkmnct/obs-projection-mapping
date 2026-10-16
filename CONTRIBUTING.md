@@ -14,10 +14,32 @@
   libobs
 - `tools/` - `midi-probe` (lists MIDI ports and prints messages, no OBS
   needed) and a one-off obs-midi-mg migration script
-- `scripts/setup-obs-sdk.ps1` - fetches and builds the OBS SDK into `.deps`
+- `scripts/setup-obs-sdk.ps1`, `scripts/setup-obs-sdk.sh` - fetch and build the OBS SDK into `.deps` (Windows, macOS)
 - `buildspec.json` - the OBS version the plugin builds against
 
+Platform code is split by file: `monitors-windows.cpp` / `monitors-macos.cpp`
+(display identity), and the `#ifdef`s in `output-window.cpp` with
+`output-window-macos.mm` (window placement and level).
+
 ## Requirements
+
+### macOS
+
+- macOS 13 or newer, Xcode (OBS requires the Xcode generator) with its
+  first-launch components installed, CMake 3.28 or newer, Git
+
+```
+scripts/setup-obs-sdk.sh
+cmake --preset macos
+cmake --build --preset macos
+ctest --test-dir build_macos -C RelWithDebInfo --output-on-failure
+cmake --install build_macos --config RelWithDebInfo --prefix ~/Library/Application\ Support/obs-studio/plugins
+```
+
+The build is ad-hoc signed so it loads locally. The SDK is built for the
+host architecture (`--arch x86_64` for Intel).
+
+### Windows
 
 - Windows 10 or 11, x64
 - Visual Studio 2026 with the "Desktop development with C++" workload and

@@ -168,7 +168,7 @@ void MappingEditor::buildUi()
 	auto *arrange = new QPushButton("Auto-arrange");
 	arrange->setToolTip("Reposition every slice on the canvas");
 	auto *arrangeMenu = new QMenu(arrange);
-	auto *matchDesktop = arrangeMenu->addAction("Match Windows display layout");
+	auto *matchDesktop = arrangeMenu->addAction("Match system display layout");
 	auto *pack = arrangeMenu->addAction("Pack at native size");
 	arrange->setMenu(arrangeMenu);
 	arrangeButtons->addWidget(setUp);

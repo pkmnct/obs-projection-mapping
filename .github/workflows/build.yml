@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         # Linux checks that the OBS-independent core stays portable.
-        os: [windows-2025-vs2026, ubuntu-latest]
+        os: [windows-2025-vs2026, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -99,9 +99,57 @@ jobs:
           path: release/*.zip
           if-no-files-found: error
 
+  build-macos:
+    name: Build (macOS arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Restore OBS SDK
+        id: obs-sdk
+        uses: actions/cache@v6
+        with:
+          path: |
+            .deps/obs-sdk-macos-arm64
+            .deps/obs-studio-*/.deps/obs-deps-*-universal
+            .deps/prefix-path-macos-arm64.txt
+          key: obs-sdk-macos-arm64-${{ hashFiles('buildspec.json', 'scripts/setup-obs-sdk.sh') }}
+
+      - name: Build OBS SDK
+        if: steps.obs-sdk.outputs.cache-hit != 'true'
+        run: ./scripts/setup-obs-sdk.sh --arch arm64
+
+      - name: Configure
+        run: cmake --preset macos -DPM_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build --preset macos
+
+      - name: Test
+        run: ctest --test-dir build_macos -C RelWithDebInfo --output-on-failure
+
+      - name: Package
+        run: |
+          project=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' build_macos/CMakeCache.txt)
+          if [[ "${{ github.ref_type }}" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$project-dev.${GITHUB_SHA:0:7}"
+          fi
+          name="obs-projection-mapping-$version-macos-arm64"
+          cmake --install build_macos --config RelWithDebInfo --prefix release/stage
+          ditto -c -k --keepParent release/stage/obs-projection-mapping.plugin "release/$name.zip"
+          echo "name=$name" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.name }}
+          path: release/*.zip
+          if-no-files-found: error
+
   release:
     name: Publish release
-    needs: [core, build]
+    needs: [core, build, build-macos]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -119,7 +167,7 @@ jobs:
         run: |
           prerelease=()
           [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)
-          notes="Install: extract the zip into \`C:\ProgramData\obs-studio\plugins\\` and restart OBS. See the README for details."
+          notes="Install: on Windows extract the windows-x64 zip into \`C:\ProgramData\obs-studio\plugins\\`; on macOS extract the macos-arm64 zip into \`~/Library/Application Support/obs-studio/plugins/\`. Then restart OBS. See the README for details."
           gh release create "$GITHUB_REF_NAME" release/*.zip \
             --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --verify-tag \
             --generate-notes --notes "$notes" "${prerelease[@]}"

@@ -32,6 +32,7 @@ if(PM_BUILD_MIDI)
     libremidi
     GIT_REPOSITORY https://github.com/celtera/libremidi.git
     GIT_TAG 390707b5d18b590509e823386f03fa712ef6ac1b # v5.4.3
+    EXCLUDE_FROM_ALL # linked statically; keeps its headers out of our install
   )
   FetchContent_MakeAvailable(libremidi)
 endif()
@@ -80,26 +81,55 @@ if(NOT PM_BUILD_PLUGIN)
   return()
 endif()
 
-if(NOT WIN32)
-  message(FATAL_ERROR "The plugin currently targets Windows only (set PM_BUILD_PLUGIN=OFF to build the core)")
+if(NOT WIN32 AND NOT APPLE)
+  message(FATAL_ERROR "The plugin targets Windows and macOS (set PM_BUILD_PLUGIN=OFF to build the core)")
+endif()
+if(APPLE)
+  enable_language(OBJCXX)
 endif()
 if(NOT PM_BUILD_MIDI)
   message(FATAL_ERROR "The plugin needs MIDI input (PM_BUILD_MIDI=ON)")
 endif()
 
-# Building against an OBS source checkout: find its installed SDK and the
-# prebuilt dependencies (including Qt) it downloaded, whatever their date.
-set(OBS_SOURCE_DIR "$ENV{OBS_SOURCE_DIR}" CACHE PATH "OBS source checkout (built, SDK installed to build_x64/sdk)")
-if(OBS_SOURCE_DIR)
-  file(GLOB _obs_deps LIST_DIRECTORIES true "${OBS_SOURCE_DIR}/.deps/obs-deps-*-x64")
-  list(APPEND CMAKE_PREFIX_PATH "${OBS_SOURCE_DIR}/build_x64/sdk" ${_obs_deps})
+# The OBS SDK location differs per platform: the build tree and the
+# prebuilt dependency packages are named after the platform.
+if(APPLE)
+  if(CMAKE_OSX_ARCHITECTURES)
+    list(GET CMAKE_OSX_ARCHITECTURES 0 _pm_arch)
+  else()
+    set(_pm_arch "${CMAKE_HOST_SYSTEM_PROCESSOR}")
+  endif()
+  set(_pm_obs_build_dir "build_macos_${_pm_arch}")
+  set(_pm_obs_deps_glob "obs-deps-*-universal")
+  set(_pm_prefix_file "prefix-path-macos-${_pm_arch}.txt")
+else()
+  set(_pm_obs_build_dir "build_x64")
+  set(_pm_obs_deps_glob "obs-deps-*-x64")
+  set(_pm_prefix_file "prefix-path.txt")
 endif()
 
-# Or the SDK from scripts/setup-obs-sdk.ps1, which records where it put the
-# SDK and its prebuilt dependencies.
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/prefix-path.txt")
-  file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/prefix-path.txt" _pm_sdk_prefix)
+# Building against an OBS source checkout: find its installed SDK and the
+# prebuilt dependencies (including Qt) it downloaded, whatever their date.
+set(OBS_SOURCE_DIR "$ENV{OBS_SOURCE_DIR}" CACHE PATH "OBS source checkout (built, SDK installed to <build dir>/sdk)")
+if(OBS_SOURCE_DIR)
+  file(GLOB _obs_deps LIST_DIRECTORIES true "${OBS_SOURCE_DIR}/.deps/${_pm_obs_deps_glob}")
+  list(APPEND CMAKE_PREFIX_PATH "${OBS_SOURCE_DIR}/${_pm_obs_build_dir}/sdk" ${_obs_deps})
+  if(APPLE)
+    list(APPEND CMAKE_PREFIX_PATH "${OBS_SOURCE_DIR}/${_pm_obs_build_dir}/sdk/Frameworks")
+  endif()
+endif()
+
+# Or the SDK from scripts/setup-obs-sdk.ps1 (Windows) or setup-obs-sdk.sh
+# (macOS), which record where they put the SDK and its prebuilt dependencies.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/${_pm_prefix_file}")
+  file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/${_pm_prefix_file}" _pm_sdk_prefix)
   list(APPEND CMAKE_PREFIX_PATH ${_pm_sdk_prefix})
+  if(APPLE)
+    # libobs is a framework inside the SDK's Frameworks folder.
+    foreach(_prefix IN LISTS _pm_sdk_prefix)
+      list(APPEND CMAKE_PREFIX_PATH "${_prefix}/Frameworks")
+    endforeach()
+  endif()
   list(FILTER _pm_sdk_prefix INCLUDE REGEX "/obs-deps-[^/]*$")
   list(APPEND _obs_deps ${_pm_sdk_prefix})
 endif()
@@ -125,6 +155,7 @@ target_sources(
     src/plugin/mapping-editor.hpp
     src/plugin/monitors.cpp
     src/plugin/monitors.hpp
+    src/plugin/output-window-platform.hpp
     src/plugin/output-window.cpp
     src/plugin/output-window.hpp
     src/plugin/renderer.cpp
@@ -143,10 +174,51 @@ target_sources(
     src/plugin/midi/midi-router.hpp
 )
 set_target_properties(obs-projection-mapping PROPERTIES AUTOMOC ON PREFIX "")
-target_compile_definitions(
-  obs-projection-mapping
-  PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN PM_VERSION="${PROJECT_VERSION}"
-)
+target_compile_definitions(obs-projection-mapping PRIVATE PM_VERSION="${PROJECT_VERSION}")
+if(WIN32)
+  target_sources(obs-projection-mapping PRIVATE src/plugin/monitors-windows.cpp)
+  target_compile_definitions(obs-projection-mapping PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+elseif(APPLE)
+  target_sources(obs-projection-mapping PRIVATE src/plugin/monitors-macos.cpp src/plugin/output-window-macos.mm)
+  target_link_libraries(obs-projection-mapping PRIVATE "-framework Cocoa" "-framework ApplicationServices" "-framework CoreFoundation")
+  # OBS loads macOS plugins as bundles, either from
+  # ~/Library/Application Support/obs-studio/plugins/<name>.plugin or from
+  # inside OBS.app. The data folder lives in Contents/Resources.
+  set_target_properties(
+    obs-projection-mapping
+    PROPERTIES
+      BUNDLE ON
+      BUNDLE_EXTENSION plugin
+      MACOSX_BUNDLE_GUI_IDENTIFIER "com.pkmnct.obs-projection-mapping"
+      XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.pkmnct.obs-projection-mapping"
+      MACOSX_BUNDLE_BUNDLE_NAME "obs-projection-mapping"
+      MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+      MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+  )
+  file(GLOB_RECURSE _pm_data_files RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/data" "${CMAKE_CURRENT_SOURCE_DIR}/data/*")
+  foreach(_file IN LISTS _pm_data_files)
+    get_filename_component(_dir "${_file}" DIRECTORY)
+    target_sources(obs-projection-mapping PRIVATE "data/${_file}")
+    set_source_files_properties("data/${_file}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/${_dir}")
+  endforeach()
+  # An installed plugin resolves libobs, Qt and the frontend API from the
+  # OBS.app that loads it, whether it sits in OBS.app/Contents/PlugIns or in
+  # ~/Library/Application Support/obs-studio/plugins.
+  set_property(
+    TARGET obs-projection-mapping
+    APPEND
+    PROPERTY INSTALL_RPATH "@loader_path/../../../../Frameworks" "/Applications/OBS.app/Contents/Frameworks"
+  )
+  set_property(TARGET obs-projection-mapping PROPERTY BUILD_WITH_INSTALL_RPATH OFF)
+  # Apple Silicon refuses unsigned code; ad-hoc sign so a local build loads.
+  # Release builds are signed properly in CI when a certificate is available.
+  add_custom_command(
+    TARGET obs-projection-mapping
+    POST_BUILD
+    COMMAND codesign --force --sign - "$<TARGET_BUNDLE_DIR:obs-projection-mapping>"
+    VERBATIM
+  )
+endif()
 
 # Layout and mixer serialization only need libobs's obs_data, so they are a
 # separate library that tests can link without the frontend or Qt.
@@ -177,19 +249,38 @@ if(BUILD_TESTING)
   add_executable(midi-store-tests tests/midi-store-tests.cpp)
   target_link_libraries(midi-store-tests PRIVATE projection-store)
   add_test(NAME midi-store-tests COMMAND midi-store-tests)
-  # obs.dll is in the SDK; its own dependencies (FFmpeg, zlib, ...) are in
-  # the OBS prebuilt dependencies. Without them Windows shows a loader
-  # dialog and the test hangs.
-  set(_test_path "PATH=path_list_prepend:$<TARGET_FILE_DIR:OBS::libobs>")
-  foreach(_dep IN LISTS _obs_deps)
-    if(EXISTS "${_dep}/bin")
-      list(APPEND _test_path "PATH=path_list_prepend:${_dep}/bin")
-    endif()
-  endforeach()
-  set_tests_properties(layout-store-tests mixer-store-tests midi-store-tests PROPERTIES ENVIRONMENT_MODIFICATION "${_test_path}")
+  if(WIN32)
+    # obs.dll is in the SDK; its own dependencies (FFmpeg, zlib, ...) are in
+    # the OBS prebuilt dependencies. Without them Windows shows a loader
+    # dialog and the test hangs.
+    set(_test_path "PATH=path_list_prepend:$<TARGET_FILE_DIR:OBS::libobs>")
+    foreach(_dep IN LISTS _obs_deps)
+      if(EXISTS "${_dep}/bin")
+        list(APPEND _test_path "PATH=path_list_prepend:${_dep}/bin")
+      endif()
+    endforeach()
+    set_tests_properties(layout-store-tests mixer-store-tests midi-store-tests PROPERTIES ENVIRONMENT_MODIFICATION "${_test_path}")
+  elseif(APPLE)
+    # libobs links FFmpeg and friends through @rpath, which resolves into the
+    # OBS prebuilt dependencies.
+    set(_test_path "")
+    foreach(_dep IN LISTS _obs_deps)
+      if(EXISTS "${_dep}/lib")
+        list(APPEND _test_path "DYLD_LIBRARY_PATH=path_list_prepend:${_dep}/lib")
+      endif()
+    endforeach()
+    set_tests_properties(layout-store-tests mixer-store-tests midi-store-tests PROPERTIES ENVIRONMENT_MODIFICATION "${_test_path}")
+  endif()
 endif()
 
-if(PM_PACKAGE_LAYOUT)
+if(APPLE)
+  # The bundle carries its own data. Release layout: the install prefix is
+  # the folder OBS scans, ~/Library/Application Support/obs-studio/plugins;
+  # the default prefix is a development OBS's Contents/PlugIns.
+  install(TARGETS obs-projection-mapping BUNDLE DESTINATION . LIBRARY DESTINATION .)
+  # Installing rewrites the rpath, which invalidates the build's signature.
+  install(CODE "execute_process(COMMAND codesign --force --sign - \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/obs-projection-mapping.plugin\")")
+elseif(PM_PACKAGE_LAYOUT)
   # Release layout: the install prefix is the plugin folder OBS loads from
   # %ProgramData%/obs-studio/plugins/obs-projection-mapping.
   install(TARGETS obs-projection-mapping LIBRARY DESTINATION bin/64bit RUNTIME DESTINATION bin/64bit)

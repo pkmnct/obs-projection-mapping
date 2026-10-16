@@ -17,7 +17,7 @@ namespace pm {
 class CanvasSnapshot;
 class MappingController;
 
-// Arrangement view in the spirit of the Windows display settings: the OBS
+// Arrangement view in the spirit of the system display settings: the OBS
 // canvas with a live thumbnail, and every projection slice drawn as a
 // coloured box that can be dragged, resized and snapped into place. The box
 // is the region of the canvas that slice shows.

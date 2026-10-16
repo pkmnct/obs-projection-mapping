@@ -45,7 +45,7 @@ public:
 	int setUpDisplays();
 
 	enum class ArrangeMode {
-		MatchDesktop, // mirror the Windows display arrangement
+		MatchDesktop, // mirror the system display arrangement
 		Pack,         // native size, left to right in rows
 	};
 

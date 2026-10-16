@@ -263,7 +263,7 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 bool obs_module_load(void)
 {
 	// Two installed copies (say one in obs-plugins and an older one in
-	// ProgramData) would each open an output window per display. The Qt
+	// a system-wide folder) would each open an output window per display. The Qt
 	// application is shared, so the second copy can tell and stand down.
 	constexpr const char *kLoadedProperty = "obs-projection-mapping.loaded";
 	if (qApp && qApp->property(kLoadedProperty).toBool()) {

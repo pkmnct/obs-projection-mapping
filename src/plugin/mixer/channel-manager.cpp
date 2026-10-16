@@ -105,13 +105,13 @@ PixelTransform itemTransform(obs_sceneitem_t *item)
 void setItemTransform(obs_sceneitem_t *item, const PixelTransform &t)
 {
 	obs_transform_info info = {};
-	info.pos = {(float)t.posX, (float)t.posY};
+	vec2_set(&info.pos, (float)t.posX, (float)t.posY);
 	info.rot = (float)t.rot;
-	info.scale = {(float)t.scaleX, (float)t.scaleY};
+	vec2_set(&info.scale, (float)t.scaleX, (float)t.scaleY);
 	info.alignment = t.alignment;
 	info.bounds_type = (obs_bounds_type)t.boundsType;
 	info.bounds_alignment = t.boundsAlignment;
-	info.bounds = {(float)t.boundsX, (float)t.boundsY};
+	vec2_set(&info.bounds, (float)t.boundsX, (float)t.boundsY);
 	info.crop_to_bounds = t.cropToBounds;
 	obs_sceneitem_crop crop = {t.cropLeft, t.cropTop, t.cropRight, t.cropBottom};
 	obs_sceneitem_defer_update_begin(item);

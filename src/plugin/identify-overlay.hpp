@@ -9,7 +9,7 @@ class QScreen;
 namespace pm {
 
 // Briefly shows a large label on a monitor, like the Identify button in the
-// Windows display settings. Deletes itself.
+// system display settings. Deletes itself.
 class IdentifyOverlay : public QWidget {
 	Q_OBJECT
 
