@@ -33,9 +33,10 @@ class PreviewAtlas;
 class MixerLane;
 class LibraryTile;
 
-// The VJ Mixer dock: a snapshot bar, one lane per channel (pre-fader live
-// preview, source picker, fader and hue synced both ways with MIDI, grid,
-// distort, blend, mute, fit and media transport), a master strip, and a
+// The VJ Mixer dock: a snapshot bar and one lane per channel (pre-fader
+// live preview, source picker, fader and hue synced both ways with MIDI,
+// grid, distort, blend, mute, fit and media transport). It also builds the
+// two panels that live in docks of their own: the master strip, and a
 // library of live source tiles to drag onto lanes.
 class MixerDock : public QWidget {
 	Q_OBJECT
@@ -43,6 +44,11 @@ class MixerDock : public QWidget {
 public:
 	MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent = nullptr);
 	~MixerDock() override;
+
+	// The library and the master strip, each added to OBS as its own dock.
+	// The panels share this dock's previews, MIDI hooks and state.
+	QWidget *libraryPanel() const;
+	QWidget *masterPanel() const;
 
 	// The latest atlas frame; previews paint their slice of it.
 	const QImage &frame() const { return frame_; }
@@ -74,6 +80,7 @@ protected:
 	bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+	void noteShown();
 	void onStructureChanged();
 	void rebuildLanes();
 	void rebuildLibrary();
@@ -102,10 +109,11 @@ private:
 	QTimer *repaintTimer_;
 	QTimer *hideTimer_;
 	bool dockVisible_ = false;
-	bool libraryHeightSet_ = false;
 	int selected_ = 1;
 
 	QStackedWidget *pages_;
+	QPointer<QStackedWidget> libraryPanel_;
+	QPointer<QStackedWidget> masterPanel_;
 	QLabel *setupStatus_;
 	QHBoxLayout *snapshotBar_;
 	QHBoxLayout *lanesLayout_;
@@ -132,7 +140,7 @@ private:
 	QLabel *bankLabel_;
 	QLabel *midiStatus_;
 
-	QScrollArea *libraryScroll_;
+	QScrollArea *libraryScroll_ = nullptr;
 	QWidget *libraryHost_;
 	int libraryColumns_ = 0;
 	QGridLayout *libraryGrid_;

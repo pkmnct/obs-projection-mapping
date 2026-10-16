@@ -38,7 +38,6 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
-#include <QSplitter>
 #include <QStackedWidget>
 #include <QTimer>
 #include <QToolButton>
@@ -795,13 +794,23 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	});
 	connect(settings, &QPushButton::clicked, this, &MixerDock::openSettings);
 
-	auto *splitter = new QSplitter(Qt::Vertical);
-	mixLayout->addWidget(splitter, 1);
+	// The library and the master strip are docks of their own: each panel
+	// is built here, because they share this dock's atlas, MIDI hooks and
+	// state, and added to OBS by the plugin. Until the collection is set
+	// up a panel shows a hint instead.
+	auto wrapPanel = [this](QWidget *content) {
+		auto *panel = new QStackedWidget;
+		auto *hint = new QLabel("Set up the VJ Mixer first (Docks > VJ Mixer).");
+		hint->setWordWrap(true);
+		hint->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+		hint->setEnabled(false);
+		panel->addWidget(hint);
+		panel->addWidget(content);
+		panel->installEventFilter(this);
+		return panel;
+	};
 
-	// Lanes (scrolling) and the master strip.
-	auto *upper = new QWidget;
-	auto *upperLayout = new QHBoxLayout(upper);
-	upperLayout->setContentsMargins(0, 0, 0, 0);
+	// Lanes, scrolling.
 	auto *lanesScroll = new QScrollArea;
 	lanesScroll->setWidgetResizable(true);
 	lanesScroll->setFrameShape(QFrame::NoFrame);
@@ -810,17 +819,12 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	lanesLayout_->setContentsMargins(0, 0, 0, 0);
 	lanesLayout_->addStretch();
 	lanesScroll->setWidget(lanesHost);
-	upperLayout->addWidget(lanesScroll, 1);
+	mixLayout->addWidget(lanesScroll, 1);
 
-	auto *master = new QFrame;
-	master->setFrameShape(QFrame::StyledPanel);
-	master->setFixedWidth(220);
+	// Master.
+	auto *master = new QWidget;
+	master->setMinimumWidth(160);
 	auto *masterLayout = new QVBoxLayout(master);
-	auto *masterTitle = new QLabel("Master");
-	QFont bold = masterTitle->font();
-	bold.setBold(true);
-	masterTitle->setFont(bold);
-	masterLayout->addWidget(masterTitle);
 	auto *faderRow = new QHBoxLayout;
 	masterFader_ = new QSlider(Qt::Vertical);
 	masterFader_->setRange(0, 1000);
@@ -837,8 +841,7 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	masterRows_ = new QVBoxLayout;
 	masterLayout->addLayout(masterRows_);
 	masterLayout->addStretch();
-	upperLayout->addWidget(master);
-	splitter->addWidget(upper);
+	masterPanel_ = wrapPanel(master);
 	connect(masterFader_, &QSlider::valueChanged, this, [this](int v) { mixer_->setMasterLevel(v / 1000.0); });
 	connect(blackout_, &QPushButton::clicked, this, [this] { mixer_->toggleBlackout(); });
 	attachMidi(masterFader_, {{"", {midi::Param::MasterLevel}}});
@@ -850,7 +853,6 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	libraryLayout->setContentsMargins(0, 0, 0, 0);
 	// Wraps onto more rows when the dock is narrow.
 	auto *libraryTop = new FlowLayout;
-	libraryTop->addWidget(new QLabel("Library"));
 	libraryFilter_ = new QLineEdit;
 	libraryFilter_->setPlaceholderText("Filter sources");
 	libraryFilter_->setClearButtonEnabled(true);
@@ -913,9 +915,7 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 				       kTileBox.height() + 2 * libraryScroll_->frameWidth() + kGridSlackY);
 	libraryScroll_->viewport()->installEventFilter(this);
 	libraryLayout->addWidget(libraryScroll_, 1);
-	splitter->addWidget(library);
-	splitter->setStretchFactor(0, 2);
-	splitter->setStretchFactor(1, 1);
+	libraryPanel_ = wrapPanel(library);
 	connect(libraryFilter_, &QLineEdit::textChanged, this, [this] {
 		layoutLibrary(true);
 		updatePreviewRequests();
@@ -938,6 +938,11 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	hideTimer_->setSingleShot(true);
 	hideTimer_->setInterval(1000);
 	connect(hideTimer_, &QTimer::timeout, this, [this] {
+		// Any of the three docks being visible keeps the previews going.
+		if (isVisible() || (libraryPanel_ && libraryPanel_->isVisible()) ||
+		    (masterPanel_ && masterPanel_->isVisible())) {
+			return;
+		}
 		dockVisible_ = false;
 		atlas_->setActive(false);
 		repaintTimer_->stop();
@@ -979,30 +984,38 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 
 MixerDock::~MixerDock()
 {
-	// Tiles release their showing references before the atlas goes.
+	// The panels may already be gone (OBS deletes docks in its own order);
+	// tiles release their showing references when destroyed.
 	for (MixerLane *lane : lanes_) {
 		lane->preview()->setShowing(false);
-	}
-	for (LibraryTile *tile : tiles_) {
-		tile->setShowing(false);
 	}
 }
 
 void MixerDock::showEvent(QShowEvent *event)
 {
 	QWidget::showEvent(event);
-	// The library opens just taller than one row of previews; the splitter
-	// would otherwise hand it a share of the height by stretch factor.
-	if (!libraryHeightSet_) {
-		// The splitter is on the mixer page, which is hidden until the
-		// collection is set up; try again on a later show.
-		auto *splitter = findChild<QSplitter *>();
-		if (splitter && splitter->isVisible()) {
-			libraryHeightSet_ = true;
-			const int library = splitter->widget(1)->minimumSizeHint().height();
-			splitter->setSizes({std::max(1, splitter->height() - library), library});
-		}
-	}
+	noteShown();
+}
+
+void MixerDock::hideEvent(QHideEvent *event)
+{
+	QWidget::hideEvent(event);
+	// Hidden (closed or a background tab): no rendering, no readback.
+	hideTimer_->start();
+}
+
+QWidget *MixerDock::libraryPanel() const
+{
+	return libraryPanel_;
+}
+
+QWidget *MixerDock::masterPanel() const
+{
+	return masterPanel_;
+}
+
+void MixerDock::noteShown()
+{
 	hideTimer_->stop();
 	if (dockVisible_) {
 		return;
@@ -1013,17 +1026,16 @@ void MixerDock::showEvent(QShowEvent *event)
 	updateShowing();
 }
 
-void MixerDock::hideEvent(QHideEvent *event)
-{
-	QWidget::hideEvent(event);
-	// Hidden (closed or a background tab): no rendering, no readback.
-	hideTimer_->start();
-}
-
 bool MixerDock::eventFilter(QObject *watched, QEvent *event)
 {
-	if (watched == libraryScroll_->viewport() && event->type() == QEvent::Resize) {
+	if (libraryScroll_ && watched == libraryScroll_->viewport() && event->type() == QEvent::Resize) {
 		layoutLibrary(false);
+	} else if (watched == libraryPanel_ || watched == masterPanel_) {
+		if (event->type() == QEvent::Show) {
+			noteShown();
+		} else if (event->type() == QEvent::Hide) {
+			hideTimer_->start();
+		}
 	}
 	return QWidget::eventFilter(watched, event);
 }
@@ -1075,6 +1087,8 @@ void MixerDock::onStructureChanged()
 {
 	const MixerState &state = mixer_->state();
 	pages_->setCurrentIndex(state.configured ? 1 : 0);
+	libraryPanel_->setCurrentIndex(state.configured ? 1 : 0);
+	masterPanel_->setCurrentIndex(state.configured ? 1 : 0);
 	{
 		QSignalBlocker block(liveLibrary_);
 		liveLibrary_->setChecked(state.settings.livePreviews);

@@ -291,6 +291,8 @@ bool obs_module_load(void)
 	midiRouter->load();
 	auto *mixerDock = new pm::MixerDock(mixer, midiRouter, mainWindow);
 	obs_frontend_add_dock_by_id("vj-mixer", "VJ Mixer", mixerDock);
+	obs_frontend_add_dock_by_id("vj-library", "VJ Library", mixerDock->libraryPanel());
+	obs_frontend_add_dock_by_id("vj-master", "VJ Master", mixerDock->masterPanel());
 
 	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("Projection Mapping Editor"));
 	QObject::connect(action, &QAction::triggered, [mainWindow] {
