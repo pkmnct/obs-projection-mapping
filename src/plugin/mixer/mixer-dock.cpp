@@ -113,16 +113,29 @@ public:
 	{
 		const QImage &frame = dock_->frame();
 		const QRect target = targetRect();
-		if (!weak_ || target.isEmpty() || !frame.rect().contains(rect_) || !target.contains(pos)) {
+		OBSSourceAutoRelease source = obs_weak_source_get_source(weak_);
+		if (!source || target.isEmpty() || !frame.rect().contains(rect_) || !target.contains(pos)) {
 			return std::nullopt;
 		}
 		const QPoint at(rect_.left() + (pos.x() - target.left()) * rect_.width() / target.width(),
 				rect_.top() + (pos.y() - target.top()) * rect_.height() / target.height());
+		// The atlas draws the source aspect-correct in its box, as below;
+		// the bars around it are not the source.
+		const uint32_t cx = obs_source_get_width(source), cy = obs_source_get_height(source);
+		if (!cx || !cy) {
+			return std::nullopt;
+		}
+		const double scale = std::min((double)rect_.width() / cx, (double)rect_.height() / cy);
+		const int w = std::max(1, (int)(cx * scale)), h = std::max(1, (int)(cy * scale));
+		const QRect picture(rect_.left() + (rect_.width() - w) / 2, rect_.top() + (rect_.height() - h) / 2, w, h);
+		if (!picture.contains(at)) {
+			return std::nullopt;
+		}
 		int r = 0, g = 0, b = 0, n = 0;
 		for (int dy = -1; dy <= 1; ++dy) {
 			for (int dx = -1; dx <= 1; ++dx) {
 				const QPoint p = at + QPoint(dx, dy);
-				if (rect_.contains(p)) {
+				if (picture.contains(p)) {
 					const QColor c = frame.pixelColor(p);
 					r += c.red();
 					g += c.green();
@@ -471,6 +484,7 @@ public:
 			connect(action, &QAction::triggered, this, [this, preset = type] {
 				mixer_->setKeyPreset(channel_, preset);
 				mixer_->setKeyEnabled(channel_, true);
+				keyColorType_ = preset;
 				syncKeyChecks();
 			});
 		}
@@ -483,6 +497,7 @@ public:
 			if (color.isValid()) {
 				mixer_->setKeyColor(channel_, colorToObs(color));
 				mixer_->setKeyEnabled(channel_, true);
+				keyColorType_ = "custom";
 			}
 			syncKeyChecks(); // Qt toggled it; a cancelled dialog changed nothing
 		});
@@ -672,6 +687,7 @@ public:
 		preview_->setCursor(picking ? Qt::CrossCursor : Qt::ArrowCursor);
 		if (picking) {
 			preview_->setFocus(Qt::OtherFocusReason); // for Escape
+			pickFrame_ = dock_->atlasFrame();
 		}
 		preview_->setToolTip(picking ? "Click the colour to key out (right-click to cancel)" : kPreviewTip);
 		preview_->setCaption(picking ? "Click the key colour" : caption_);
@@ -813,26 +829,34 @@ protected:
 
 	bool eventFilter(QObject *watched, QEvent *event) override
 	{
-		if (watched == preview_ && swallowRelease_ &&
-		    (event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::MouseButtonDblClick)) {
-			// The rest of the click that ended a pick goes nowhere.
-			swallowRelease_ = event->type() != QEvent::MouseButtonRelease;
+		if (watched == preview_ && swallowRelease_ && event->type() == QEvent::MouseButtonRelease) {
+			// The release of the click that ended a pick goes nowhere.
+			swallowRelease_ = false;
 			return true;
+		}
+		if (watched == preview_ && event->type() == QEvent::MouseButtonPress && !picking_) {
+			swallowRelease_ = false; // the release never came; this is a fresh click
 		}
 		if (watched != preview_ || !picking_) {
 			return QFrame::eventFilter(watched, event);
 		}
+		// Until the atlas has drawn the unkeyed source (a request change
+		// takes two ticks: render, then readback), the frame still holds
+		// the keyed channel.
+		const bool fresh = dock_->atlasFrame() >= pickFrame_ + 2;
 		if (event->type() == QEvent::MouseMove) {
 			// The swatch follows the colour under the cursor.
-			const auto color = preview_->colorAt(static_cast<QMouseEvent *>(event)->position().toPoint());
+			const auto color =
+				fresh ? preview_->colorAt(static_cast<QMouseEvent *>(event)->position().toPoint())
+				      : std::nullopt;
 			keyColor_->setIcon(swatchIcon(color.value_or(keyColorValue_)));
 		} else if (event->type() == QEvent::MouseButtonPress) {
 			auto *mouse = static_cast<QMouseEvent *>(event);
 			dock_->selectChannel(channel_);
 			if (mouse->button() == Qt::LeftButton) {
-				const auto color = preview_->colorAt(mouse->position().toPoint());
+				const auto color = fresh ? preview_->colorAt(mouse->position().toPoint()) : std::nullopt;
 				if (!color) {
-					return true; // outside the picture: keep picking
+					return true; // outside the picture, or not drawn yet: keep picking
 				}
 				mixer_->setKeyColor(channel_, colorToObs(*color));
 				mixer_->setKeyEnabled(channel_, true);
@@ -895,6 +919,7 @@ private:
 	QColor keyColorValue_;
 	bool picking_ = false;
 	bool swallowRelease_ = false;
+	uint64_t pickFrame_ = 0; // atlas frame when the pick started
 	std::string sourceUuid_;
 	std::string pickedSource_; // the source being sampled
 	std::string keyColorType_;
@@ -1229,6 +1254,11 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	rebuildSnapshots();
 }
 
+uint64_t MixerDock::atlasFrame() const
+{
+	return lastFrame_; // the readback frame() holds
+}
+
 MixerDock::~MixerDock()
 {
 	// Tiles release their showing references before the atlas goes.
@@ -1256,7 +1286,9 @@ void MixerDock::showEvent(QShowEvent *event)
 void MixerDock::hideEvent(QHideEvent *event)
 {
 	QWidget::hideEvent(event);
-	pickKeyColor(0, false);
+	if (anyPicking()) {
+		pickKeyColor(0, false);
+	}
 	// Hidden (closed or a background tab): no rendering, no readback.
 	hideTimer_->start();
 }
@@ -1371,6 +1403,7 @@ void MixerDock::rebuildLanes()
 
 void MixerDock::updateLanePreviews()
 {
+	bool changed = false;
 	for (MixerLane *lane : lanes_) {
 		OBSSource source;
 		if (lane->picking()) {
@@ -1385,7 +1418,13 @@ void MixerDock::updateLanePreviews()
 		OBSSourceAutoRelease current = obs_weak_source_get_source(lane->preview()->source());
 		if (current.Get() != source.Get()) {
 			lane->preview()->setSource(source);
+			changed = true;
 		}
+	}
+	if (changed) {
+		updatePreviewRequests();
+		updateShowing();
+		updateEscapes();
 	}
 }
 
@@ -1401,18 +1440,19 @@ void MixerDock::pickKeyColor(int channel, bool picking)
 	}
 	updateEscapes();
 	updateLanePreviews();
-	updatePreviewRequests();
-	updateShowing();
 }
 
 void MixerDock::updateEscapes()
 {
 	// Never both: two enabled shortcuts on one key make neither fire.
 	const bool learning = midi_->learning();
-	const bool picking =
-		std::any_of(lanes_.begin(), lanes_.end(), [](const MixerLane *lane) { return lane->picking(); });
 	learnEscape_->setEnabled(learning);
-	pickEscape_->setEnabled(picking && !learning);
+	pickEscape_->setEnabled(anyPicking() && !learning);
+}
+
+bool MixerDock::anyPicking() const
+{
+	return std::any_of(lanes_.begin(), lanes_.end(), [](const MixerLane *lane) { return lane->picking(); });
 }
 
 void MixerDock::rebuildLibrary()
@@ -1534,7 +1574,9 @@ void MixerDock::refreshControls()
 	for (MixerLane *lane : lanes_) {
 		lane->refresh(mixer_->controls(lane->channel()), shaderTip);
 	}
-	updateLanePreviews(); // a pick that lost its source ends
+	if (anyPicking()) {
+		updateLanePreviews(); // a pick that lost its source ends
+	}
 	refreshMidi();
 	// Badges follow assignments.
 	for (LibraryTile *tile : tiles_) {

@@ -186,8 +186,9 @@ struct ChannelRecall {
 };
 
 // What recalling `target` over the live `current` state changes. Channels
-// that already match are skipped. A snapshot saved before channels had a
-// key leaves the key alone. A channel whose saved source no longer
+// that already match are skipped. The key is only compared when both have
+// one: a snapshot saved before channels had a key leaves it alone, and a
+// channel whose key filter is gone does not count as changed forever. A channel whose saved source no longer
 // exists is skipped entirely, rather than half applied. Levels are only
 // compared when the target has them.
 std::vector<ChannelRecall> snapshotRecallPlan(const Snapshot &current, const Snapshot &target,

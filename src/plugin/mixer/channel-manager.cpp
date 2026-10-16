@@ -462,7 +462,8 @@ void ChannelManager::ensureChannel(int ch)
 	}
 	OBSDataAutoRelease noSettings = obs_data_create();
 	// Off until wanted; first, so it keys the source before hue shifts it.
-	OBSSourceAutoRelease key = ensureFilter(fx, kKeyFilter, kKeyFilterId, noSettings, false);
+	ensureFilter(fx, kKeyFilter, kKeyFilterId, noSettings, false);
+	OBSSourceAutoRelease key = keyFilter(ch); // one of another type keeps its place
 	OBSSourceAutoRelease color = ensureFilter(fx, kColorFilter, kColorFilterId, noSettings, true);
 	OBSSourceAutoRelease grid, distort;
 	if (shaderFilterAvailable()) {

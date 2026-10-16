@@ -237,7 +237,7 @@ std::vector<ChannelRecall> snapshotRecallPlan(const Snapshot &current, const Sna
 		r.changeSource = want.sourceUuid != now.sourceUuid;
 		r.changeFx = want.colorJson != now.colorJson || want.gridJson != now.gridJson ||
 			     want.distortJson != now.distortJson ||
-			     (!want.keyJson.empty() && want.keyJson != now.keyJson);
+			     (!want.keyJson.empty() && !now.keyJson.empty() && want.keyJson != now.keyJson);
 		r.changeBlend = want.blendMode != now.blendMode;
 		r.changeLevels = want.hasLevels && (want.opacity != now.opacity || want.visible != now.visible);
 		if (r.changeSource || r.changeFx || r.changeBlend || r.changeLevels) {

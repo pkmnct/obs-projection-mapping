@@ -47,6 +47,9 @@ public:
 
 	// The latest atlas frame; previews paint their slice of it.
 	const QImage &frame() const { return frame_; }
+	// Number of the atlas readback frame() holds; a request change shows
+	// from two readbacks later.
+	uint64_t atlasFrame() const;
 
 	int selectedChannel() const { return selected_; }
 	void selectChannel(int channel);
@@ -81,6 +84,7 @@ private:
 	void rebuildLanes();
 	void updateLanePreviews();
 	void updateEscapes();
+	bool anyPicking() const;
 	void rebuildLibrary();
 	void layoutLibrary(bool force);
 	void refreshControls();

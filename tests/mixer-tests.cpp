@@ -216,7 +216,11 @@ static void testRecallPlanSkipsUnchangedAndMissing()
 	Snapshot keyed = current;
 	keyed.channels[0].keyJson = R"({"enabled":true})";
 	CHECK(snapshotRecallPlan(keyed, current, [](const std::string &) { return true; }).empty());
-	auto keyPlan = snapshotRecallPlan(current, keyed, [](const std::string &) { return true; });
+	// Nor does a live channel without a key filter count as changed.
+	CHECK(snapshotRecallPlan(current, keyed, [](const std::string &) { return true; }).empty());
+	Snapshot otherKey = keyed;
+	otherKey.channels[0].keyJson = R"({"enabled":false})";
+	auto keyPlan = snapshotRecallPlan(otherKey, keyed, [](const std::string &) { return true; });
 	CHECK(keyPlan.size() == 1 && keyPlan[0].channel == 1 && keyPlan[0].changeFx);
 }
 
