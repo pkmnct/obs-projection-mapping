@@ -90,15 +90,13 @@ public:
 
 	void setSettings(const MixerSettings &settings);
 
-	// One-time migration from a scene that holds sources directly: backs
-	// up the collection file, seeds channels from "N - " prefixes, moves
-	// every raw source into the library and replaces the raw items in the
-	// mix scene with channel items. Returns false (with a reason) if it
-	// cannot run. `report` lists what was done.
-	bool setUpFromExisting(QString *report);
-
-	// Creates empty channels without touching the mix scene's sources.
-	bool createChannels(QString *report);
+	// Sets the VJ Mixer up in this collection: creates the mix scene if
+	// missing (an existing one must be empty), puts it on air (unless streaming or recording) and creates
+	// the empty channels and the library (refusing if scenes with their
+	// names exist). Nothing already in the collection
+	// is removed or changed. Returns false (with a reason) if it cannot
+	// run. `report` says what was done.
+	bool setUp(QString *report);
 
 	// Scene collection is being unloaded.
 	void resetForCollectionChange();

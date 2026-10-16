@@ -120,7 +120,7 @@ static void testDefaultsAndClamping()
 
 	CHECK(loaded.configured);
 	CHECK(loaded.masterLevel == 1.0);
-	CHECK(loaded.settings.mixScene == "Main Scene");
+	CHECK(loaded.settings.mixScene == "VJ Mix");
 	CHECK(loaded.settings.channelCount == kMaxChannels);
 	CHECK(loaded.channels.size() == (size_t)kMaxChannels);
 	CHECK(loaded.settings.previewFps == 1);

@@ -246,48 +246,4 @@ std::vector<ChannelRecall> snapshotRecallPlan(const Snapshot &current, const Sna
 	return plan;
 }
 
-int channelPrefix(const std::string &name)
-{
-	// "N - Name", N being one or two digits.
-	size_t i = 0;
-	int number = 0;
-	while (i < name.size() && i < 2 && std::isdigit((unsigned char)name[i])) {
-		number = number * 10 + (name[i] - '0');
-		++i;
-	}
-	if (i == 0 || name.compare(i, 3, " - ") != 0) {
-		return 0;
-	}
-	return number;
-}
-
-std::vector<std::string> seedFromPrefixes(const std::vector<SeedCandidate> &candidates, int channelCount)
-{
-	std::vector<std::string> result((size_t)std::max(0, channelCount));
-	std::vector<const SeedCandidate *> best(result.size(), nullptr);
-
-	// Higher ranks better: visible in the mix, then topmost, then in the
-	// mix at all. Ties keep the first listed.
-	auto rank = [](const SeedCandidate &c) {
-		return std::make_pair(c.visibleInMix ? 2 : c.inMix ? 1 : 0, c.inMix ? c.mixOrder : -1);
-	};
-
-	for (const SeedCandidate &c : candidates) {
-		const int n = channelPrefix(c.name);
-		if (n < 1 || n > channelCount || c.uuid.empty()) {
-			continue;
-		}
-		const SeedCandidate *&slot = best[(size_t)n - 1];
-		if (!slot || rank(c) > rank(*slot)) {
-			slot = &c;
-		}
-	}
-	for (size_t i = 0; i < best.size(); ++i) {
-		if (best[i]) {
-			result[i] = best[i]->uuid;
-		}
-	}
-	return result;
-}
-
 } // namespace pm

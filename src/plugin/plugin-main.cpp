@@ -1,4 +1,5 @@
 #include "plugin/control-dock.hpp"
+#include "plugin/dock-layouts.hpp"
 #include "plugin/layout-store.hpp"
 #include "plugin/mapping-controller.hpp"
 #include "plugin/renderer.hpp"
@@ -14,6 +15,7 @@
 #include <QAction>
 #include <QCoreApplication>
 #include <QMainWindow>
+#include <QMenu>
 #include <QMetaObject>
 #include <QPointer>
 #include <QString>
@@ -291,6 +293,10 @@ bool obs_module_load(void)
 	midiRouter->load();
 	auto *mixerDock = new pm::MixerDock(mixer, midiRouter, mainWindow);
 	obs_frontend_add_dock_by_id("vj-mixer", "VJ Mixer", mixerDock);
+	obs_frontend_add_dock_by_id("vj-library", "VJ Library", mixerDock->libraryPanel());
+	obs_frontend_add_dock_by_id("vj-master", "VJ Master", mixerDock->masterPanel());
+	QObject::connect(mixerDock, &pm::MixerDock::resetLayoutRequested, mainWindow,
+			 [mainWindow] { pm::resetVjLayout(mainWindow); });
 
 	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("Projection Mapping Editor"));
 	QObject::connect(action, &QAction::triggered, [mainWindow] {
@@ -298,6 +304,9 @@ bool obs_module_load(void)
 			pm::showEditorWindow(controller, mainWindow);
 		}
 	});
+
+	auto *layoutsAction = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("Dock Layouts"));
+	layoutsAction->setMenu(pm::createDockLayoutsMenu(mainWindow));
 
 	for (Hotkey &hotkey : hotkeys) {
 		hotkey.id = obs_hotkey_register_frontend(hotkey.name, hotkey.description, onHotkey, &hotkey);
