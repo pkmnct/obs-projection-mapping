@@ -2,6 +2,7 @@
 #include "plugin/renderer.hpp"
 
 #include <QCloseEvent>
+#include <QMetaObject>
 #include <QShowEvent>
 #include <QPlatformSurfaceEvent>
 #include <QScreen>
@@ -57,9 +58,21 @@ bool OutputWindow::eventFilter(QObject *watched, QEvent *event)
 		switch (static_cast<QPlatformSurfaceEvent *>(event)->surfaceEventType()) {
 		case QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed:
 			destroyDisplay();
+#ifdef __APPLE__
+			repin_ = pinned_;
+			pinned_ = false;
+#endif
 			break;
 		case QPlatformSurfaceEvent::SurfaceCreated:
 			createDisplay();
+#ifdef __APPLE__
+			// A recreated window loses its level and frame. Wait a turn of
+			// the event loop so the native view is in its window.
+			if (repin_) {
+				repin_ = false;
+				QMetaObject::invokeMethod(this, [this] { pinNative(); }, Qt::QueuedConnection);
+			}
+#endif
 			break;
 		}
 	}
@@ -90,19 +103,35 @@ void OutputWindow::placeOnScreen()
 	     qUtf8Printable(screen_->name()), r.left, r.top, r.right - r.left, r.bottom - r.top, actual.left,
 	     actual.top, actual.right - actual.left, actual.bottom - actual.top);
 #elif defined(__APPLE__)
-	if (!platform::pinOutputWindow(winId(), kind_ == OutputKind::Projection)) {
-		blog(LOG_WARNING, "[projection-mapping] native window for %s not ready; placing it when it is shown",
-		     qUtf8Printable(screen_->name()));
-		return;
-	}
-	const QRect g = screen_->geometry();
-	blog(LOG_INFO, "[projection-mapping] output window on %s: screen (%d,%d %dx%d), window (%d,%d %dx%d)",
-	     qUtf8Printable(screen_->name()), g.x(), g.y(), g.width(), g.height(), geometry().x(), geometry().y(),
-	     width(), height());
+	pinNative();
 #else
 	setGeometry(screen_->geometry());
 #endif
 }
+
+#ifdef __APPLE__
+void OutputWindow::pinNative()
+{
+	if (pinned_) {
+		return;
+	}
+	if (!platform::pinOutputWindow(winId(), kind_ == OutputKind::Projection)) {
+		// Called again when the window is shown, so this is only a failure
+		// if the window is already visible.
+		if (isVisible()) {
+			blog(LOG_WARNING, "[projection-mapping] could not place the output window on %s",
+			     qUtf8Printable(screen_->name()));
+		}
+		return;
+	}
+	pinned_ = true;
+
+	const QRect g = screen_->geometry();
+	blog(LOG_INFO, "[projection-mapping] output window on %s: screen (%d,%d %dx%d), window (%d,%d %dx%d)",
+	     qUtf8Printable(screen_->name()), g.x(), g.y(), g.width(), g.height(), geometry().x(), geometry().y(),
+	     width(), height());
+}
+#endif
 
 OutputWindow::~OutputWindow()
 {
@@ -183,12 +212,9 @@ void OutputWindow::showEvent(QShowEvent *event)
 {
 	QWidget::showEvent(event);
 #ifdef __APPLE__
-	// The native window may not have existed when the constructor placed
-	// it; applying again here makes the result independent of that order.
-	if (!platform::pinOutputWindow(winId(), kind_ == OutputKind::Projection)) {
-		blog(LOG_WARNING, "[projection-mapping] could not place the output window on %s",
-		     qUtf8Printable(screen_->name()));
-	}
+	// The first show creates the native window, so this is where it can
+	// first be pinned; a no-op if it already was.
+	pinNative();
 #endif
 }
 
