@@ -7,8 +7,33 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(PM_BUILD_PLUGIN "Build the OBS plugin (requires the libobs SDK and Qt6)" ON)
 option(PM_WARNINGS_AS_ERRORS "Treat compiler warnings as errors (used in CI)" OFF)
+option(PM_BUILD_MIDI "Build MIDI input (fetches libremidi; needs no OBS or Qt)" ON)
 
 include(CTest)
+
+# libremidi, pinned to v5.4.3. Fetched before our warning flags are set so
+# its sources build with its own. Each platform gets its default MIDI 1
+# backend (WinMM, CoreMIDI, ALSA); WinMM goes through Windows MIDI Services
+# where installed, so ports are shared with other apps. The UWP and MIDI 2
+# backends would download Windows SDK packages at configure time.
+if(PM_BUILD_MIDI)
+  include(FetchContent)
+  set(LIBREMIDI_NO_WINUWP ON CACHE BOOL "" FORCE)
+  set(LIBREMIDI_NO_WINMIDI ON CACHE BOOL "" FORCE)
+  set(LIBREMIDI_DOWNLOAD_CPPWINRT OFF CACHE BOOL "" FORCE)
+  set(LIBREMIDI_NO_NETWORK ON CACHE BOOL "" FORCE)
+  set(LIBREMIDI_NO_KEYBOARD ON CACHE BOOL "" FORCE)
+  set(LIBREMIDI_NO_KDMAPI ON CACHE BOOL "" FORCE)
+  set(LIBREMIDI_NO_BOOST ON CACHE BOOL "" FORCE)
+  set(LIBREMIDI_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(LIBREMIDI_TESTS OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(
+    libremidi
+    GIT_REPOSITORY https://github.com/celtera/libremidi.git
+    GIT_TAG 390707b5d18b590509e823386f03fa712ef6ac1b # v5.4.3
+  )
+  FetchContent_MakeAvailable(libremidi)
+endif()
 
 if(MSVC)
   # Third-party headers (<obs.h>, Qt, Windows SDK) are external and not
@@ -28,6 +53,15 @@ endif()
 # dependency.
 add_library(projection-core STATIC src/core/geometry.cpp src/core/layout.cpp src/core/mixer.cpp src/core/midi.cpp)
 target_include_directories(projection-core PUBLIC src)
+
+# MIDI input: ports, hot-plug and message parsing on top of libremidi. No
+# OBS or Qt, so it builds (with midi-probe) on any platform.
+if(PM_BUILD_MIDI)
+  add_library(midi-input STATIC src/plugin/midi/midi-input.cpp src/plugin/midi/midi-input.hpp)
+  target_link_libraries(midi-input PUBLIC projection-core libremidi::libremidi)
+  add_executable(midi-probe tools/midi-probe.cpp)
+  target_link_libraries(midi-probe PRIVATE midi-input)
+endif()
 
 if(BUILD_TESTING)
   add_executable(core-tests tests/core-tests.cpp)
