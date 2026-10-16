@@ -126,6 +126,9 @@ struct MixerSettings {
 	int previewFps = 30;
 	bool livePreviews = true;            // live library tiles
 	bool snapshotsIncludeLevels = false; // snapshots store opacity and mute
+	// How sources fill the output when they are new to the library, have
+	// no saved placement, or are reset. Never Free.
+	FitMode defaultFit = FitMode::Stretch;
 };
 
 struct MixerState {

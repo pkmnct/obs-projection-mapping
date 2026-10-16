@@ -74,6 +74,7 @@ void settingsToData(obs_data_t *d, const MixerSettings &s)
 	obs_data_set_int(d, "preview_fps", s.previewFps);
 	obs_data_set_bool(d, "live_previews", s.livePreviews);
 	obs_data_set_bool(d, "snapshots_include_levels", s.snapshotsIncludeLevels);
+	obs_data_set_string(d, "default_fit", fitModeName(s.defaultFit));
 }
 
 MixerSettings settingsFromData(obs_data_t *d)
@@ -92,6 +93,7 @@ MixerSettings settingsFromData(obs_data_t *d)
 	obs_data_set_default_int(d, "preview_fps", s.previewFps);
 	obs_data_set_default_bool(d, "live_previews", s.livePreviews);
 	obs_data_set_default_bool(d, "snapshots_include_levels", s.snapshotsIncludeLevels);
+	obs_data_set_default_string(d, "default_fit", fitModeName(s.defaultFit));
 	s.mixScene = getString(d, "mix_scene");
 	s.gridShader = getString(d, "grid_shader");
 	s.distortShader = getString(d, "distort_shader");
@@ -101,6 +103,8 @@ MixerSettings settingsFromData(obs_data_t *d)
 	s.previewFps = std::clamp((int)obs_data_get_int(d, "preview_fps"), 1, 60);
 	s.livePreviews = obs_data_get_bool(d, "live_previews");
 	s.snapshotsIncludeLevels = obs_data_get_bool(d, "snapshots_include_levels");
+	const FitMode fit = fitModeFromName(obs_data_get_string(d, "default_fit"));
+	s.defaultFit = fit == FitMode::Free ? MixerSettings{}.defaultFit : fit;
 	return s;
 }
 

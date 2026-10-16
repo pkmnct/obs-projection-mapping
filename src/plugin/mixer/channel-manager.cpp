@@ -823,7 +823,9 @@ void ChannelManager::capturePlacement(int ch)
 
 void ChannelManager::applyPlacement(obs_sceneitem_t *item, const std::string &uuid)
 {
-	const SourcePlacement placement = recallPlacement(state_, uuid).value_or(SourcePlacement{});
+	SourcePlacement fallback;
+	fallback.fit = state_.settings.defaultFit;
+	const SourcePlacement placement = recallPlacement(state_, uuid).value_or(fallback);
 	setItemTransform(item, placementToPixels(placement, canvas()));
 }
 
@@ -1318,6 +1320,20 @@ void ChannelManager::cycleFit(int ch)
 	}
 }
 
+void ChannelManager::resetPlacement(int ch)
+{
+	obs_sceneitem_t *item = loadedItem(ch);
+	if (!item) {
+		return;
+	}
+	const FitMode fit = state_.settings.defaultFit;
+	const PixelTransform t = fitTransform(fit, canvas(), PixelTransform{}); // no crop
+	setItemTransform(item, t);
+	rememberPlacement(state_, state_.channels[(size_t)ch - 1].sourceUuid, placementFromPixels(t, canvas(), fit));
+	edited();
+	emit controlsChanged();
+}
+
 void ChannelManager::stepSource(int ch, int direction)
 {
 	const std::vector<OBSSource> sources = librarySources();
@@ -1506,7 +1522,13 @@ void ChannelManager::addToLibrary(obs_source_t *source)
 	if (!state_.configured || !source || (isScene(source) && ownScene(obs_source_get_name(source)))) {
 		return;
 	}
-	pm::addToLibrary(state_, uuidOf(source));
+	const std::string uuid = uuidOf(source);
+	if (!inLibrary(uuid)) {
+		// New to the library: start at the full output, not wherever it
+		// sat before it was removed.
+		state_.placements.erase(uuid);
+	}
+	pm::addToLibrary(state_, uuid);
 	addToLibraryScene(source);
 	edited();
 	emit structureChanged();

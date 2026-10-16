@@ -128,6 +128,9 @@ public:
 	void setFit(int channel, FitMode fit);
 	// Fit -> Fill -> Stretch -> Fit (a free placement goes to Fit).
 	void cycleFit(int channel);
+	// Clears the loaded source's transform and crop and sizes it to the full
+	// output the default way (settings.defaultFit).
+	void resetPlacement(int channel);
 	// Loads the next (+1) or previous (-1) library source, wrapping.
 	void stepSource(int channel, int direction);
 

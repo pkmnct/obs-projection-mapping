@@ -39,6 +39,7 @@ static void testRoundTrip()
 	state.settings.previewFps = 15;
 	state.settings.livePreviews = false;
 	state.settings.snapshotsIncludeLevels = true;
+	state.settings.defaultFit = FitMode::Fill;
 	setChannelCount(state, 8);
 	setChannelCount(state, 6); // CH 7 and 8 kept but hidden
 	assign(state, 1, "uuid-a");
@@ -84,6 +85,7 @@ static void testRoundTrip()
 	CHECK(loaded.settings.transitionMs == 400 && loaded.settings.blackoutMs == 0);
 	CHECK(loaded.settings.previewFps == 15 && !loaded.settings.livePreviews);
 	CHECK(loaded.settings.snapshotsIncludeLevels);
+	CHECK(loaded.settings.defaultFit == FitMode::Fill);
 	CHECK(loaded.channels.size() == 8);
 	CHECK(loaded.channels[0].sourceUuid == "uuid-a" && loaded.channels[0].transitionMs == 1000);
 	CHECK(loaded.channels[1].sourceUuid.empty() && loaded.channels[1].transitionMs == -1);
@@ -122,6 +124,7 @@ static void testDefaultsAndClamping()
 	CHECK(loaded.settings.channelCount == kMaxChannels);
 	CHECK(loaded.channels.size() == (size_t)kMaxChannels);
 	CHECK(loaded.settings.previewFps == 1);
+	CHECK(loaded.settings.defaultFit == FitMode::Stretch);
 	CHECK(loaded.channels[0].sourceUuid == "x" && loaded.channels[0].transitionMs == -1);
 	CHECK((loaded.library == std::vector<std::string>{"x"}));
 	// Placements without a source are dropped; missing fields default.

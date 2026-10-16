@@ -184,7 +184,8 @@ config (see Building).
 
 - **Lanes**, one per channel, in the mix scene's order: a pre-fader live
   preview, the source picker (or drag a library tile onto the lane),
-  Fit / Fill / Stretch, media transport (play/pause, restart, previous,
+  **Reset** (clear the source's transform and crop and size it to the full
+  output) and Fit / Fill / Stretch, media transport (play/pause, restart, previous,
   next; speed for media sources), the opacity fader and hue dial (both
   follow MIDI live), mute, grid on/off with tile counts, distort, blend
   mode, the crossfade time, and **Channel FX...** / **Source FX...** for
@@ -209,8 +210,9 @@ config (see Building).
   over, rename or delete. Opacity and mute are left out unless enabled in
   the settings, so a recall never fights the physical faders.
 - **Settings**: mix scene, shader paths, channel count (lowering it keeps
-  the extra scenes and takes them off air), default crossfade, blackout
-  time, preview rate.
+  the extra scenes and takes them off air), how new and reset sources fill
+  the output (stretch, fill or fit; sources added to the library start this
+  way), default crossfade, blackout time, preview rate.
 
 Hotkeys (Settings > Hotkeys, unbound by default): **VJ Mixer: Blackout**
 and **VJ Mixer: Recall snapshot 1-8**.

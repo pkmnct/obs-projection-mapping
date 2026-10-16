@@ -280,8 +280,15 @@ public:
 		source_->setToolTip("Source loaded in this channel (or drag a library tile onto the lane)");
 		root->addWidget(source_);
 
-		// Fit / Fill / Stretch.
+		// Reset, and Fit / Fill / Stretch.
 		auto *fitRow = new QHBoxLayout;
+		reset_ = new QToolButton;
+		reset_->setText("Reset");
+		reset_->setAutoRaise(true);
+		reset_->setToolTip("Clear the source's transform and crop and size it to the full output (how is set "
+				   "in the mixer settings)");
+		fitRow->addWidget(reset_);
+		connect(reset_, &QToolButton::clicked, this, [this] { mixer_->resetPlacement(channel_); });
 		fitGroup_ = new QButtonGroup(this);
 		const std::pair<FitMode, const char *> fits[] = {
 			{FitMode::Fit, "Fit"}, {FitMode::Fill, "Fill"}, {FitMode::Stretch, "Stretch"}};
@@ -532,6 +539,7 @@ public:
 			b->setChecked(fitGroup_->id(b) == (int)c.fit);
 			b->setEnabled(!c.sourceUuid.empty() && !c.sourceMissing);
 		}
+		reset_->setEnabled(!c.sourceUuid.empty() && !c.sourceMissing);
 
 		transport_->setVisible(c.media);
 		playPause_->setText(c.mediaState == OBS_MEDIA_STATE_PLAYING ? "⏸" : "▶");
@@ -627,6 +635,7 @@ private:
 	QLabel *pickup_;
 	PreviewView *preview_;
 	QComboBox *source_;
+	QToolButton *reset_;
 	QButtonGroup *fitGroup_;
 	QWidget *transport_;
 	QToolButton *playPause_;
@@ -1427,6 +1436,14 @@ void MixerDock::openSettings()
 	auto *live = new QCheckBox("Live library previews");
 	live->setChecked(s.livePreviews);
 	form->addRow(live);
+	auto *defaultFit = new QComboBox;
+	defaultFit->addItem("Stretch to the output", (int)FitMode::Stretch);
+	defaultFit->addItem("Fill the output (crop the overflow)", (int)FitMode::Fill);
+	defaultFit->addItem("Fit inside the output (letterbox)", (int)FitMode::Fit);
+	defaultFit->setCurrentIndex(std::max(0, defaultFit->findData((int)s.defaultFit)));
+	defaultFit->setToolTip("How sources new to the library, and sources reset from a lane, fill the output");
+	form->addRow("New and reset sources", defaultFit);
+
 	auto *levels = new QCheckBox("Snapshots include opacity and mute");
 	levels->setChecked(s.snapshotsIncludeLevels);
 	levels->setToolTip("Off: recalling a snapshot never fights the physical faders");
@@ -1448,6 +1465,7 @@ void MixerDock::openSettings()
 	s.previewFps = fps->value();
 	s.livePreviews = live->isChecked();
 	s.snapshotsIncludeLevels = levels->isChecked();
+	s.defaultFit = (FitMode)defaultFit->currentData().toInt();
 	mixer_->setSettings(s);
 }
 
