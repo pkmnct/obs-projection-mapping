@@ -182,11 +182,13 @@ bool ownChannelScenes(int ch, obs_source_t *chSource, obs_source_t *fx)
 	if (!chSource && !fx) {
 		return true;
 	}
+	// Marked; a missing partner (deleted by hand) is made again.
+	auto marked = [ch](obs_source_t *source) { return !source || (isScene(source) && channelMark(source) == ch); };
+	if (marked(chSource) && marked(fx)) {
+		return true;
+	}
 	if (!isScene(chSource) || !isScene(fx)) {
 		return false;
-	}
-	if (channelMark(chSource) == ch && channelMark(fx) == ch) {
-		return true;
 	}
 	// Scenes from builds before the mark (a channel since hidden, never
 	// marked): the whole structure, not a default filter name alone.
@@ -433,8 +435,9 @@ void ChannelManager::attach()
 	// Builds before the default became "VJ Mix" saved "Main Scene" in every
 	// collection. Not set up, that is only kept while it could still be the
 	// mix scene; once it has sources setup would refuse it.
-	if (!state_.configured && state_.settings.mixScene == "Main Scene" &&
-	    !mixSceneProblem(state_.settings.mixScene).isEmpty()) {
+	const bool migrated = !state_.configured && state_.settings.mixScene == "Main Scene" &&
+			      !mixSceneProblem(state_.settings.mixScene).isEmpty();
+	if (migrated) {
 		state_.settings.mixScene = MixerSettings{}.mixScene;
 	}
 	if (state_.configured) {
@@ -452,6 +455,9 @@ void ChannelManager::attach()
 		}
 	}
 	attaching_ = false;
+	if (migrated) {
+		edited(); // saved once, not redone on every load
+	}
 	emit structureChanged();
 	emit controlsChanged();
 	emit masterChanged();
@@ -978,6 +984,8 @@ bool ChannelManager::setUp(QString *report)
 	if (studio) {
 		obs_frontend_set_current_preview_scene(mix);
 	}
+	OBSSourceAutoRelease program = obs_frontend_get_current_scene();
+	const bool onProgram = program == mix;
 
 	state_.configured = true;
 	setChannelCount(state_, state_.settings.channelCount);
@@ -987,8 +995,13 @@ bool ChannelManager::setUp(QString *report)
 	emit structureChanged();
 	emit controlsChanged();
 	*report = QString("Created %1 empty channels in \"%2\".").arg(shownCount()).arg(name);
-	report->append(studio ? "\nIt is in the studio mode preview; transition to put it on air."
-			      : "\nThe program was not changed; switch to the mix scene when you are ready.");
+	if (onProgram) {
+		report->append("\nIt was already the program scene; the channels are empty, so the output does "
+			       "not change until you load sources.");
+	} else {
+		report->append(studio ? "\nIt is in the studio mode preview; transition to put it on air."
+				      : "\nThe program was not changed; switch to the mix scene when you are ready.");
+	}
 	return true;
 }
 

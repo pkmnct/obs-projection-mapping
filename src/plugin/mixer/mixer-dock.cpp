@@ -1055,9 +1055,11 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	auto *setup = new QWidget;
 	auto *setupLayout = new QVBoxLayout(setup);
 	setupIntro_ = new QLabel;
-	auto *intro = setupIntro_;
-	intro->setWordWrap(true);
-	setupLayout->addWidget(intro);
+	setupIntro_->setWordWrap(true);
+	setupLayout->addWidget(setupIntro_);
+	arrangeDocks_ = new QCheckBox("Arrange the plugin's docks (mixer, library, master, Projection Mapping) afterwards");
+	arrangeDocks_->setToolTip("Moves only this plugin's docks; Tools > Dock Layouts can undo it");
+	setupLayout->addWidget(arrangeDocks_);
 	auto *setupButtons = new QHBoxLayout;
 	auto *setupButton = new QPushButton("Set up...");
 	auto *setupSettings = new QPushButton("Settings...");
@@ -1065,9 +1067,6 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	setupButtons->addWidget(setupSettings);
 	setupButtons->addStretch();
 	setupLayout->addLayout(setupButtons);
-	arrangeDocks_ = new QCheckBox("Arrange the plugin's docks (mixer, library, master, Projection Mapping) afterwards");
-	arrangeDocks_->setToolTip("Moves only this plugin's docks; Tools > Dock Layouts can undo it");
-	setupLayout->insertWidget(setupLayout->indexOf(intro) + 1, arrangeDocks_);
 	setupStatus_ = new QLabel;
 	setupStatus_->setWordWrap(true);
 	setupLayout->addWidget(setupStatus_);
@@ -1446,8 +1445,9 @@ void MixerDock::libraryGone()
 {
 	libraryPanel_ = nullptr;
 	libraryShown_ = false;
-	// Stop rendering the old tiles.
+	// Stop rendering the old tiles, and the atlas if no lanes show.
 	updatePreviewRequests();
+	setAtlasActive(lanesShown_);
 }
 
 void MixerDock::masterGone()

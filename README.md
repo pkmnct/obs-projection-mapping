@@ -154,6 +154,8 @@ VJ Library         holds every library source so none is destroyed
    (default `VJ Mix`) with empty channels and a `VJ Library` scene. It
    never switches the program, which may be going out to a projector; in
    studio mode the mix scene goes to the preview. Switch to it when ready.
+   If the mix scene already is the program scene, its new channels are
+   empty, so the output does not change.
    Nothing already in the collection is changed or removed. Setup stops if
    `VJ Library`, `CH n` or `CH n FX` already exist, or if the mix scene
    exists and has sources in it: rename them, choose another mix scene in
@@ -174,8 +176,8 @@ own: **VJ Mixer** (snapshots, lanes, MIDI), **VJ Library** (the source
 tiles) and **VJ Master** (master fader and blackout). **Reset layout** in
 the VJ Mixer dock, or **Tools > Dock Layouts > Reset VJ Layout**, puts them
 in a default arrangement and leaves OBS's own docks alone; **Restore
-Previous Layout** undoes it (after several resets in a row, it returns to
-the layout before the first). Setup does the same if you tick "Arrange the
+Previous Layout** undoes it, back to the layout from before the first reset
+since the last restore. Setup does the same if you tick "Arrange the
 plugin's docks"; otherwise it just opens VJ Library and VJ Master next to
 VJ Mixer. **Save Current Layout...** keeps a named arrangement to
 switch back to later.

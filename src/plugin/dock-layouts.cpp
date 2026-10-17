@@ -19,7 +19,6 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QSaveFile>
-#include <QTimer>
 
 #include <algorithm>
 #include <utility>
@@ -33,11 +32,10 @@ namespace {
 // Qt's QMainWindow::saveState() data, versioned by Qt.
 constexpr int kDockStateVersion = 1;
 
-// The state before the last reset, in memory only: it is for undoing a
-// reset in this session, not a saved layout. resetState is the layout a
-// reset left, so a second reset in a row keeps the state before the first.
+// The layout before the first reset since the last restore, in memory only:
+// it is for undoing resets in this session, not a saved layout. Further
+// resets keep it, so it is never a reset layout.
 QByteArray previousState;
-QByteArray resetState;
 
 struct Preset {
 	QString name;
@@ -156,6 +154,10 @@ void apply(QMainWindow *window, const Preset &preset)
 
 void remove(QMainWindow *window, const QString &name)
 {
+	if (QMessageBox::question(window, "Delete dock layout", QString("Delete the layout \"%1\"?").arg(name)) !=
+	    QMessageBox::Yes) {
+		return;
+	}
 	std::vector<Preset> presets;
 	if (!loadPresets(presets)) {
 		warnUnreadable(window);
@@ -186,9 +188,8 @@ void resetVjLayout(QMainWindow *window)
 		QMessageBox::warning(window, "Reset VJ layout", "None of the plugin's docks could be found.");
 		return;
 	}
-	const QByteArray current = window->saveState(kDockStateVersion);
-	if (previousState.isEmpty() || current != resetState) {
-		previousState = current;
+	if (previousState.isEmpty()) {
+		previousState = window->saveState(kDockStateVersion);
 	}
 
 	// Like a layout built by hand: the mixer is a tall column on the left,
@@ -222,8 +223,6 @@ void resetVjLayout(QMainWindow *window)
 	if (mixer && library) {
 		window->resizeDocks({mixer, library}, {height * 3 / 5, height * 2 / 5}, Qt::Vertical);
 	}
-	// Once the layout has settled.
-	QTimer::singleShot(0, window, [window] { resetState = window->saveState(kDockStateVersion); });
 }
 
 bool showSplitDocks(QMainWindow *window)
@@ -238,10 +237,14 @@ bool showSplitDocks(QMainWindow *window)
 		if (isOpen(dock)) {
 			continue;
 		}
+		dock->setFloating(mixer->isFloating());
 		if (mixer->isFloating()) {
-			dock->setFloating(true);
+			// Nothing to split beside.
+		} else if (!window->tabifiedDockWidgets(mixer).isEmpty()) {
+			// Splitting a tabbed dock adds a tab behind it; a new split of
+			// the same dock area stays in view.
+			window->addDockWidget(window->dockWidgetArea(mixer), dock, orientation);
 		} else {
-			dock->setFloating(false);
 			window->splitDockWidget(mixer, dock, orientation);
 		}
 		dock->show();
@@ -274,6 +277,8 @@ void restorePreviousDockLayout(QMainWindow *window)
 		QMessageBox::warning(window, "Dock layout", "There is no previous layout to restore.");
 	} else if (!window->restoreState(previousState, kDockStateVersion)) {
 		QMessageBox::warning(window, "Dock layout", "The previous layout could not be restored.");
+	} else {
+		previousState.clear(); // the next reset saves the layout it replaces
 	}
 }
 
