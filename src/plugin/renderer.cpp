@@ -1,4 +1,5 @@
 #include "plugin/renderer.hpp"
+#include "plugin/module-paths.hpp"
 
 #include <obs-module.h>
 #include <graphics/vec2.h>
@@ -182,15 +183,15 @@ void drawPreview(gs_texture_t *surface, const OutputRender &output, uint32_t cx,
 
 bool init()
 {
-	char *path = obs_module_file("effects/projection.effect");
-	if (!path) {
+	const QByteArray path = moduleDataPath("effects/projection.effect").toUtf8();
+	if (path.isEmpty()) {
 		blog(LOG_ERROR, "[projection-mapping] effects/projection.effect not found");
 		return false;
 	}
 
 	obs_enter_graphics();
 	char *errors = nullptr;
-	mappingEffect = gs_effect_create_from_file(path, &errors);
+	mappingEffect = gs_effect_create_from_file(path.constData(), &errors);
 
 	struct gs_vb_data *data = gs_vbdata_create();
 	data->num = kMaxVertices;
@@ -201,7 +202,6 @@ bool init()
 	data->tvarray[0].array = bzalloc(sizeof(struct vec2) * kMaxVertices);
 	vertexBuffer = gs_vertexbuffer_create(data, GS_DYNAMIC);
 	obs_leave_graphics();
-	bfree(path);
 
 	if (!vertexBuffer) {
 		blog(LOG_ERROR, "[projection-mapping] failed to create vertex buffer");
