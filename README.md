@@ -177,7 +177,7 @@ tiles) and **VJ Master** (master fader and blackout). **Reset layout** in
 the VJ Mixer dock, or **Tools > Dock Layouts > Reset VJ Layout**, puts them
 in a default arrangement and leaves OBS's own docks alone; **Restore
 Previous Layout** undoes it, back to the layout from before the first reset
-since the last restore. Setup does the same if you tick "Arrange the
+since the last restore or saved layout applied. Setup does the same if you tick "Arrange the
 plugin's docks"; otherwise it just opens VJ Library and VJ Master next to
 VJ Mixer. **Save Current Layout...** keeps a named arrangement to
 switch back to later.

@@ -149,6 +149,8 @@ void apply(QMainWindow *window, const Preset &preset)
 {
 	if (!window->restoreState(preset.state, kDockStateVersion)) {
 		QMessageBox::warning(window, "Dock layout", QString("Could not apply \"%1\".").arg(preset.name));
+	} else {
+		previousState.clear(); // the next reset saves this layout, not an older one
 	}
 }
 

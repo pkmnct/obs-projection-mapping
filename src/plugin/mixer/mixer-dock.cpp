@@ -1468,7 +1468,9 @@ QString MixerDock::libraryFilterText() const
 
 bool MixerDock::eventFilter(QObject *watched, QEvent *event)
 {
-	if (libraryPanel_ && watched == libraryPanel_->scroll->viewport() && event->type() == QEvent::Resize) {
+	// scroll is null while the constructor is still filling the panel.
+	if (libraryPanel_ && libraryPanel_->scroll && watched == libraryPanel_->scroll->viewport() &&
+	    event->type() == QEvent::Resize) {
 		layoutLibrary(false);
 	} else if (watched == libraryPanel_ || watched == masterPanel_) {
 		if (event->type() == QEvent::Show) {
