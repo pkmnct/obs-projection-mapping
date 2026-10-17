@@ -12,10 +12,14 @@ namespace pm {
 void resetVjLayout(QMainWindow *mainWindow);
 void restorePreviousDockLayout(QMainWindow *mainWindow);
 
-// Once, on the first start with the split docks: if
-// VJ Mixer is open, shows VJ Library and VJ Master next to it. Their
-// controls used to be inside VJ Mixer, and OBS keeps docks a saved layout
-// does not mention hidden. Call once OBS has restored its layout.
+// Opens VJ Library and VJ Master next to VJ Mixer, each unless already
+// open; nothing else moves. False if a dock is missing.
+bool showSplitDocks(QMainWindow *mainWindow);
+
+// Once, on the first start with the split docks: if VJ Mixer is open (even
+// in a background tab), runs showSplitDocks. Their controls used to be
+// inside VJ Mixer, and OBS keeps docks a saved layout does not mention
+// hidden. Call once OBS has restored its layout.
 void showSplitDocksOnce(QMainWindow *mainWindow);
 
 // Named snapshots of the OBS main window's dock arrangement (which docks

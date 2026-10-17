@@ -1,4 +1,5 @@
 #include "plugin/dock-layouts.hpp"
+#include "plugin/module-paths.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-module.h>
@@ -18,6 +19,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QSaveFile>
+#include <QTimer>
 
 #include <algorithm>
 #include <utility>
@@ -32,8 +34,10 @@ namespace {
 constexpr int kDockStateVersion = 1;
 
 // The state before the last reset, in memory only: it is for undoing a
-// reset in this session, not a saved layout.
+// reset in this session, not a saved layout. resetState is the layout a
+// reset left, so a second reset in a row keeps the state before the first.
 QByteArray previousState;
+QByteArray resetState;
 
 struct Preset {
 	QString name;
@@ -42,13 +46,19 @@ struct Preset {
 
 QString storePath()
 {
-	char *path = obs_module_config_path("dock-layouts.json");
-	if (!path) {
-		return {};
-	}
-	const QString result = QString::fromUtf8(path);
-	bfree(path);
-	return result;
+	return moduleConfigPath("dock-layouts.json");
+}
+
+QDockWidget *dockNamed(QMainWindow *window, const char *name)
+{
+	return window->findChild<QDockWidget *>(name);
+}
+
+// "Open" as the Docks menu shows it: true even in a background tab or a
+// minimized window, where the dock is not visible.
+bool isOpen(QDockWidget *dock)
+{
+	return dock && dock->toggleViewAction()->isChecked();
 }
 
 // False if the file exists but cannot be read; saving over it then would
@@ -161,11 +171,10 @@ void remove(QMainWindow *window, const QString &name)
 
 void resetVjLayout(QMainWindow *window)
 {
-	auto dockNamed = [&](const char *name) { return window->findChild<QDockWidget *>(name); };
-	QDockWidget *mixer = dockNamed("vj-mixer");
-	QDockWidget *library = dockNamed("vj-library");
-	QDockWidget *master = dockNamed("vj-master");
-	QDockWidget *mapping = dockNamed("projection-mapping");
+	QDockWidget *mixer = dockNamed(window, "vj-mixer");
+	QDockWidget *library = dockNamed(window, "vj-library");
+	QDockWidget *master = dockNamed(window, "vj-master");
+	QDockWidget *mapping = dockNamed(window, "projection-mapping");
 	// Whichever of the docks exist get arranged; a missing one is skipped.
 	std::vector<QDockWidget *> found;
 	for (QDockWidget *dock : {mixer, library, master, mapping}) {
@@ -177,7 +186,10 @@ void resetVjLayout(QMainWindow *window)
 		QMessageBox::warning(window, "Reset VJ layout", "None of the plugin's docks could be found.");
 		return;
 	}
-	previousState = window->saveState(kDockStateVersion);
+	const QByteArray current = window->saveState(kDockStateVersion);
+	if (previousState.isEmpty() || current != resetState) {
+		previousState = current;
+	}
 
 	// Like a layout built by hand: the mixer is a tall column on the left,
 	// with the library under it and the master strip beside it. Projection
@@ -210,6 +222,31 @@ void resetVjLayout(QMainWindow *window)
 	if (mixer && library) {
 		window->resizeDocks({mixer, library}, {height * 3 / 5, height * 2 / 5}, Qt::Vertical);
 	}
+	// Once the layout has settled.
+	QTimer::singleShot(0, window, [window] { resetState = window->saveState(kDockStateVersion); });
+}
+
+bool showSplitDocks(QMainWindow *window)
+{
+	QDockWidget *mixer = dockNamed(window, "vj-mixer");
+	QDockWidget *library = dockNamed(window, "vj-library");
+	QDockWidget *master = dockNamed(window, "vj-master");
+	if (!mixer || !library || !master) {
+		return false;
+	}
+	for (auto [dock, orientation] : {std::pair{library, Qt::Vertical}, std::pair{master, Qt::Horizontal}}) {
+		if (isOpen(dock)) {
+			continue;
+		}
+		if (mixer->isFloating()) {
+			dock->setFloating(true);
+		} else {
+			dock->setFloating(false);
+			window->splitDockWidget(mixer, dock, orientation);
+		}
+		dock->show();
+	}
+	return true;
 }
 
 void showSplitDocksOnce(QMainWindow *window)
@@ -220,28 +257,14 @@ void showSplitDocksOnce(QMainWindow *window)
 	if (!config || config_get_bool(config, kSection, kKey)) {
 		return;
 	}
-	config_set_bool(config, kSection, kKey, true);
-
-	// Only for someone already using the mixer; a new user arranges the
-	// docks from setup.
-	auto dockNamed = [&](const char *name) { return window->findChild<QDockWidget *>(name); };
-	QDockWidget *mixer = dockNamed("vj-mixer");
-	if (!mixer || !mixer->isVisible()) {
+	// Only for someone already using the mixer; a new user gets them from
+	// setup. Used up only once the docks are there to decide on.
+	QDockWidget *mixer = dockNamed(window, "vj-mixer");
+	if (!mixer) {
 		return;
 	}
-	QDockWidget *library = dockNamed("vj-library");
-	QDockWidget *master = dockNamed("vj-master");
-	for (auto [dock, orientation] : {std::pair{library, Qt::Vertical}, std::pair{master, Qt::Horizontal}}) {
-		if (!dock || dock->isVisible()) {
-			continue;
-		}
-		if (mixer->isFloating()) {
-			dock->setFloating(true);
-		} else {
-			dock->setFloating(false);
-			window->splitDockWidget(mixer, dock, orientation);
-		}
-		dock->show();
+	if (!isOpen(mixer) || showSplitDocks(window)) {
+		config_set_bool(config, kSection, kKey, true);
 	}
 }
 

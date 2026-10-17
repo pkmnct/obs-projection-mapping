@@ -174,8 +174,10 @@ own: **VJ Mixer** (snapshots, lanes, MIDI), **VJ Library** (the source
 tiles) and **VJ Master** (master fader and blackout). **Reset layout** in
 the VJ Mixer dock, or **Tools > Dock Layouts > Reset VJ Layout**, puts them
 in a default arrangement and leaves OBS's own docks alone; **Restore
-Previous Layout** undoes it. Setup can do the same if you tick "Arrange the
-plugin's docks". **Save Current Layout...** keeps a named arrangement to
+Previous Layout** undoes it (after several resets in a row, it returns to
+the layout before the first). Setup does the same if you tick "Arrange the
+plugin's docks"; otherwise it just opens VJ Library and VJ Master next to
+VJ Mixer. **Save Current Layout...** keeps a named arrangement to
 switch back to later.
 
 Upgrading from a build where the library and master were inside VJ Mixer:

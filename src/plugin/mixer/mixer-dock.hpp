@@ -83,6 +83,8 @@ public:
 signals:
 	// The layout button, or setup with "Arrange docks" ticked.
 	void resetLayoutRequested();
+	// Setup without "Arrange docks": open the library and master docks.
+	void panelsRequested();
 
 protected:
 	void showEvent(QShowEvent *event) override;

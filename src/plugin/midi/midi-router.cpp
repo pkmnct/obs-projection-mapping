@@ -1,6 +1,7 @@
 #include "plugin/midi/midi-router.hpp"
 #include "plugin/midi/midi-store.hpp"
 #include "plugin/mixer/channel-manager.hpp"
+#include "plugin/module-paths.hpp"
 
 #include <obs-module.h>
 #include <util/platform.h>
@@ -24,26 +25,17 @@ constexpr auto kActivityWindow = std::chrono::milliseconds(500);
 
 QString configFile()
 {
-	char *path = obs_module_config_path("midi.json");
-	QString result = QString::fromUtf8(path);
-	bfree(path);
-	return result;
+	return moduleConfigPath("midi.json");
 }
 
 QString userProfileDir()
 {
-	char *path = obs_module_config_path("midi-profiles");
-	QString result = QString::fromUtf8(path);
-	bfree(path);
-	return result;
+	return moduleConfigPath("midi-profiles");
 }
 
 QString builtInProfileDir()
 {
-	char *path = obs_module_file("midi-profiles");
-	QString result = path ? QString::fromUtf8(path) : QString();
-	bfree(path);
-	return result;
+	return moduleDataPath("midi-profiles");
 }
 
 std::optional<Profile> readProfile(const QString &path)

@@ -159,6 +159,52 @@ std::vector<obs_sceneitem_t *> sceneItems(obs_scene_t *scene)
 	return items;
 }
 
+// Private setting on CH n and CH n FX: the channel number, marking the
+// scene as the mixer's own. Saved with the collection.
+constexpr const char *kChannelMark = "projection-mapping.vj-channel";
+
+long long channelMark(obs_source_t *source)
+{
+	OBSDataAutoRelease data = obs_source_get_private_settings(source);
+	return obs_data_get_int(data, kChannelMark);
+}
+
+void markChannel(obs_source_t *source, int channel)
+{
+	OBSDataAutoRelease data = obs_source_get_private_settings(source);
+	obs_data_set_int(data, kChannelMark, channel);
+}
+
+// Whether CH n and CH n FX (either may be null) are the mixer's own.
+bool ownChannelScenes(int ch, obs_source_t *chSource, obs_source_t *fx)
+{
+	// Missing ones are made, not taken over.
+	if (!chSource && !fx) {
+		return true;
+	}
+	if (!isScene(chSource) || !isScene(fx)) {
+		return false;
+	}
+	if (channelMark(chSource) == ch && channelMark(fx) == ch) {
+		return true;
+	}
+	// Scenes from builds before the mark (a channel since hidden, never
+	// marked): the whole structure, not a default filter name alone.
+	auto hasFilter = [](obs_source_t *source, const char *name, const char *id) {
+		OBSSourceAutoRelease filter = obs_source_get_filter_by_name(source, name);
+		return filter && strcmp(obs_source_get_unversioned_id(filter), id) == 0;
+	};
+	const std::vector<obs_sceneitem_t *> items = sceneItems(obs_scene_from_source(chSource));
+	return items.size() == 1 && obs_sceneitem_get_source(items[0]) == fx &&
+	       hasFilter(chSource, kOpacityFilter, "color_filter") && hasFilter(fx, kColorFilter, "color_filter");
+}
+
+QString takeOverMessage(const QStringList &taken, const char *remedy)
+{
+	return QString("These already exist in this collection, and the mixer would take them over: %1.\n%2")
+		.arg(taken.join(", "), remedy);
+}
+
 OBSSourceAutoRelease ensureScene(const std::string &name, bool *conflict = nullptr)
 {
 	OBSSourceAutoRelease existing = obs_get_source_by_name(name.c_str());
@@ -307,9 +353,7 @@ bool ChannelManager::setSettings(const MixerSettings &settings, QString *error)
 		const int count = std::clamp(settings.channelCount, 1, kMaxChannels);
 		const QStringList taken = takenChannelScenes(shownCount() + 1, count, true);
 		if (!taken.isEmpty()) {
-			problem = QString("These already exist in this collection, and the mixer would take them "
-					  "over: %1.\nRename or remove them to raise the channel count.")
-					  .arg(taken.join(", "));
+			problem = takeOverMessage(taken, "Rename or remove them to raise the channel count.");
 		}
 	}
 	if (!problem.isEmpty()) {
@@ -335,24 +379,18 @@ bool ChannelManager::setSettings(const MixerSettings &settings, QString *error)
 
 QStringList ChannelManager::takenChannelScenes(int first, int last, bool allowOwn) const
 {
-	// The mixer's own scenes: CH n has the Opacity filter and the CH n FX
-	// scene in it, CH n FX has the Color Correction filter.
-	auto own = [](obs_source_t *source, int ch, bool fx) {
-		if (!isScene(source)) {
-			return false;
-		}
-		OBSSourceAutoRelease filter = obs_source_get_filter_by_name(source, fx ? kColorFilter : kOpacityFilter);
-		return filter && (fx || obs_scene_find_source(obs_scene_from_source(source),
-							      channelFxSceneName(ch).c_str()));
-	};
 	QStringList taken;
 	for (int ch = first; ch <= last; ++ch) {
-		for (const bool fx : {false, true}) {
-			const std::string name = fx ? channelFxSceneName(ch) : channelSceneName(ch);
-			OBSSourceAutoRelease existing = obs_get_source_by_name(name.c_str());
-			if (existing && !(allowOwn && own(existing, ch, fx))) {
-				taken << QString::fromStdString(name);
-			}
+		OBSSourceAutoRelease chSource = obs_get_source_by_name(channelSceneName(ch).c_str());
+		OBSSourceAutoRelease fx = obs_get_source_by_name(channelFxSceneName(ch).c_str());
+		if (allowOwn && ownChannelScenes(ch, chSource, fx)) {
+			continue;
+		}
+		if (chSource) {
+			taken << QString::fromStdString(channelSceneName(ch));
+		}
+		if (fx) {
+			taken << QString::fromStdString(channelFxSceneName(ch));
 		}
 	}
 	return taken;
@@ -492,6 +530,7 @@ void ChannelManager::ensureChannel(int ch)
 	if (!fx) {
 		return;
 	}
+	markChannel(fx, ch);
 	OBSDataAutoRelease noSettings = obs_data_create();
 	// Off until wanted; first, so it keys the source before hue shifts it.
 	ensureFilter(fx, kKeyFilter, kKeyFilterId, noSettings, false);
@@ -530,6 +569,7 @@ void ChannelManager::ensureChannel(int ch)
 	}
 	OBSDataAutoRelease opaque = obs_data_create();
 	obs_data_set_double(opaque, "opacity", 1.0);
+	markChannel(chSource, ch);
 	OBSSourceAutoRelease opacity = ensureFilter(chSource, kOpacityFilter, kColorFilterId, opaque, true);
 	placeFilter(chSource, opacity, 0, true);
 
@@ -917,9 +957,7 @@ bool ChannelManager::setUp(QString *report)
 	}
 	taken << takenChannelScenes(1, std::clamp(state_.settings.channelCount, 1, kMaxChannels), false);
 	if (!taken.isEmpty()) {
-		*report = QString("These already exist in this collection, and the mixer would take them over: %1.\n"
-				  "Rename or remove them, or set up in a new scene collection.")
-				  .arg(taken.join(", "));
+		*report = takeOverMessage(taken, "Rename or remove them, or set up in a new scene collection.");
 		return false;
 	}
 	if (const QString problem = mixSceneProblem(state_.settings.mixScene); !problem.isEmpty()) {

@@ -19,9 +19,11 @@
 #include <QMetaObject>
 #include <QPointer>
 #include <QString>
+#include <QWidget>
 
 #include <functional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 OBS_DECLARE_MODULE()
@@ -295,11 +297,28 @@ bool obs_module_load(void)
 	midiRouter = new pm::MidiRouter(mixer, mainWindow);
 	midiRouter->load();
 	auto *mixerDock = new pm::MixerDock(mixer, midiRouter, mainWindow);
-	obs_frontend_add_dock_by_id("vj-mixer", "VJ Mixer", mixerDock);
-	obs_frontend_add_dock_by_id("vj-library", "VJ Library", mixerDock->libraryPanel());
-	obs_frontend_add_dock_by_id("vj-master", "VJ Master", mixerDock->masterPanel());
-	QObject::connect(mixerDock, &pm::MixerDock::resetLayoutRequested, mainWindow,
-			 [mainWindow] { pm::resetVjLayout(mainWindow); });
+	// A dock OBS refuses (its id taken) is not OBS's to delete; the panels
+	// would otherwise live on, holding their sources as showing.
+	QWidget *libraryPanel = mixerDock->libraryPanel();
+	QWidget *masterPanel = mixerDock->masterPanel();
+	if (!obs_frontend_add_dock_by_id("vj-mixer", "VJ Mixer", mixerDock)) {
+		blog(LOG_ERROR, "[projection-mapping] could not add the VJ Mixer dock");
+		delete libraryPanel;
+		delete masterPanel;
+		delete mixerDock;
+	} else {
+		for (auto [id, title, panel] : {std::tuple{"vj-library", "VJ Library", libraryPanel},
+						std::tuple{"vj-master", "VJ Master", masterPanel}}) {
+			if (!obs_frontend_add_dock_by_id(id, title, panel)) {
+				blog(LOG_ERROR, "[projection-mapping] could not add the %s dock", title);
+				delete panel;
+			}
+		}
+		QObject::connect(mixerDock, &pm::MixerDock::resetLayoutRequested, mainWindow,
+				 [mainWindow] { pm::resetVjLayout(mainWindow); });
+		QObject::connect(mixerDock, &pm::MixerDock::panelsRequested, mainWindow,
+				 [mainWindow] { pm::showSplitDocks(mainWindow); });
+	}
 
 	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("Projection Mapping Editor"));
 	QObject::connect(action, &QAction::triggered, [mainWindow] {

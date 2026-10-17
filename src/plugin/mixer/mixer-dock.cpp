@@ -153,11 +153,11 @@ public:
 	// now holds another source draws from `readyFrame` on.
 	void setAtlasRect(const QRect &rect, uint64_t readyFrame = 0)
 	{
-		if (rect != rect_ || weak_.Get() != rectSource_) {
+		if (rect != rect_ || weak_.Get() != rectSource_.Get()) {
 			readyFrame_ = readyFrame;
 		}
 		rect_ = rect;
-		rectSource_ = weak_.Get();
+		rectSource_ = weak_;
 	}
 	void setCaption(const QString &caption)
 	{
@@ -240,7 +240,7 @@ private:
 
 	OBSWeakSource weak_;
 	QRect rect_;
-	obs_weak_source_t *rectSource_ = nullptr; // compared only, never used
+	OBSWeakSource rectSource_; // held, so a new source never shares its address
 	uint64_t readyFrame_ = 0;
 	QString caption_;
 	QString badge_;
@@ -1451,10 +1451,14 @@ void MixerDock::runSetup()
 	QString report;
 	if (mixer_->setUp(&report)) {
 		setupStatus_->clear();
-		QMessageBox::information(this, "VJ Mixer", report);
 		if (arrangeDocks_->isChecked()) {
 			emit resetLayoutRequested();
+		} else {
+			emit panelsRequested();
 		}
+		report.append("\n\nThe source library and master fader are the VJ Library and VJ Master docks "
+			      "(Docks menu).");
+		QMessageBox::information(this, "VJ Mixer", report);
 	} else {
 		// Stays on the setup page while the problem is fixed.
 		setupStatus_->setText(report);
@@ -1685,10 +1689,11 @@ void MixerDock::updatePreviewRequests()
 	}
 	const QString filter = libraryFilterText();
 	for (LibraryTile *tile : tiles_) {
-		tile->setAtlasRect({});
 		if (libraryShown_ && (filter.isEmpty() || tile->name().contains(filter, Qt::CaseInsensitive))) {
 			requests.push_back({tile->source(), kTileBox, live});
 			views.push_back(tile);
+		} else {
+			tile->setAtlasRect({});
 		}
 	}
 	const std::vector<QRect> rects = atlas_->setRequests(std::move(requests));
