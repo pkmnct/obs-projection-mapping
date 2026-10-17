@@ -119,7 +119,7 @@ from a library and the faders and knobs keep working, with no MIDI remap.
 ### Model
 
 ```
-Mix scene (default "Main Scene"; master effects stay on it)
+Mix scene (default "VJ Mix"; master effects stay on it)
  +- CH 1 .. CH n   nested scene items, CH 1 at the bottom; filter: Opacity
      +- CH n FX    filters: Chroma Key, Color Correction, Grid, Distort;
                    holds the source
@@ -150,35 +150,41 @@ VJ Library         holds every library source so none is destroyed
 
 ### Setting up
 
-Do this in a portable development OBS first, never on the installed
-config (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+1. **Docks > VJ Mixer**, then **Set up...**. It adds the mix scene
+   (default `VJ Mix`) with empty channels and a `VJ Library` scene. It
+   never switches the program, which may be going out to a projector; in
+   studio mode the mix scene goes to the preview. Switch to it when ready.
+   If the mix scene already is the program scene, its new channels are
+   empty, so the output does not change.
+   Nothing already in the collection is changed or removed. Setup stops if
+   `VJ Library`, `CH n` or `CH n FX` already exist, or if the mix scene
+   exists and has sources in it: rename them, choose another mix scene in
+   Settings, or set up in a new scene collection. The mix scene cannot be
+   named like one of the mixer's own scenes.
 
-1. **Docks > VJ Mixer**, then **Set up from existing scene**. It backs up
-   the scene collection file next to itself (as
-   `<collection>.json.before-vj-mixer-<time>.bak`; rename it to `.json` to
-   restore it), picks a starting source for
-   each channel from `N - ` name prefixes (a source visible in the mix
-   scene wins over hidden ones with the same prefix), moves every source in
-   the mix scene into `VJ Library`, and replaces them with the channel
-   scenes, stacked as before. Each seeded source's fader opacity and hue are
-   carried over to its channel, and reset on every prefixed source. Run it
-   with outputs off: the program may flicker for a frame.
-   **Create empty channels** adds channels without moving anything.
+   The default mix scene changed from `Main Scene` to `VJ Mix`. Collections
+   already set up keep the name they saved; one not set up yet keeps
+   `Main Scene` only while that scene is empty or missing.
 2. Connect a controller (see MIDI controllers below). Coming from
    obs-midi-mg, open **MIDI... > Mappings > Import from obs-midi-mg...**,
    then disable those bindings in obs-midi-mg so nothing acts twice.
 
-   To keep using obs-midi-mg instead, retarget its bindings with OBS closed:
+### Docks and layout
 
-   ```
-   python tools/migrate-midi-to-channels.py <rundir>\config\obs-studio\plugin_config\obs-midi-mg\obs-midi-mg-config.json
-   ```
+The mixer is three docks, so each can be placed, tabbed or floated on its
+own: **VJ Mixer** (snapshots, lanes, MIDI), **VJ Library** (the source
+tiles) and **VJ Master** (master fader and blackout). **Reset layout** in
+the VJ Mixer dock, or **Tools > Dock Layouts > Reset VJ Layout**, puts them
+in a default arrangement and leaves OBS's own docks alone; **Restore
+Previous Layout** undoes it, back to the layout from before the first reset
+since the last restore or saved layout applied. Setup does the same if you tick "Arrange the
+plugin's docks"; otherwise it just opens VJ Library and VJ Master next to
+VJ Mixer. **Save Current Layout...** keeps a named arrangement to
+switch back to later.
 
-   Faders move to `CH N` / `Opacity`, knobs to `CH N FX` /
-   `Color Correction`. Bindings that become duplicates are disabled,
-   bindings on the mix scene are untouched, and the config is backed up
-   first. Add `--dry-run` to only see the diff. The script refuses any path
-   under `%APPDATA%`.
+Upgrading from a build where the library and master were inside VJ Mixer:
+on the first start, if VJ Mixer is open, VJ Library and VJ Master open next
+to it. Otherwise find them under **Docks**.
 
 ### The dock
 
@@ -198,8 +204,7 @@ config (see [CONTRIBUTING.md](CONTRIBUTING.md)).
   show under it. Snapshots save the key with the other channel effects.
 - **Crossfade on swap**: with a crossfade time set, loading a source fades
   it in over the old one using scene item show/hide transitions.
-- **Library**: live tiles of the sources and scenes you have added (setup
-  adds the mix scene's sources). **+** creates a new source of any type or
+- **Library** (its own dock): live tiles of the sources and scenes you have added. **+** creates a new source of any type or
   adds an existing source or scene; the trash can removes the selected one
   (a source used in no other scene is deleted, after asking; one loaded in a
   channel must be unloaded first); the gear and filter buttons open its
@@ -215,7 +220,8 @@ config (see [CONTRIBUTING.md](CONTRIBUTING.md)).
   click to recall them all at once (with crossfades), right-click to save
   over, rename or delete. Opacity and mute are left out unless enabled in
   the settings, so a recall never fights the physical faders.
-- **Settings**: mix scene, shader paths, channel count (lowering it keeps
+- **Settings**: mix scene, shader paths, channel count (raising it stops
+  if the new `CH n` or `CH n FX` scenes already exist; lowering it keeps
   the extra scenes and takes them off air), how new and reset sources fill
   the output (stretch, fill or fit; sources added to the library start this
   way), default crossfade, blackout time, preview rate.

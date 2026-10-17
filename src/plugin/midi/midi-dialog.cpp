@@ -2,6 +2,7 @@
 #include "plugin/midi/midi-router.hpp"
 #include "plugin/midi/midi-store.hpp"
 #include "plugin/mixer/channel-manager.hpp"
+#include "plugin/module-paths.hpp"
 
 #include <obs-module.h>
 
@@ -474,9 +475,7 @@ private:
 	void importObsMidiMgFile()
 	{
 		// obs-midi-mg keeps its config next to ours under plugin_config.
-		char *own = obs_module_config_path("");
-		QDir dir(QString::fromUtf8(own));
-		bfree(own);
+		QDir dir(moduleConfigPath(""));
 		dir.cdUp();
 		const QString guess = dir.filePath("obs-midi-mg/obs-midi-mg-config.json");
 		const QString file = QFileDialog::getOpenFileName(this, "Import obs-midi-mg bindings",

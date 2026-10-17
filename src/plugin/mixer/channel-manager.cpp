@@ -1,11 +1,8 @@
 #include "plugin/mixer/channel-manager.hpp"
 
 #include <obs-frontend-api.h>
-#include <util/config-file.h>
 
 #include <QDateTime>
-#include <QDir>
-#include <QFile>
 #include <QFileInfo>
 #include <QStringList>
 #include <QTimer>
@@ -162,6 +159,54 @@ std::vector<obs_sceneitem_t *> sceneItems(obs_scene_t *scene)
 	return items;
 }
 
+// Private setting on CH n and CH n FX: the channel number, marking the
+// scene as the mixer's own. Saved with the collection.
+constexpr const char *kChannelMark = "projection-mapping.vj-channel";
+
+long long channelMark(obs_source_t *source)
+{
+	OBSDataAutoRelease data = obs_source_get_private_settings(source);
+	return obs_data_get_int(data, kChannelMark);
+}
+
+void markChannel(obs_source_t *source, int channel)
+{
+	OBSDataAutoRelease data = obs_source_get_private_settings(source);
+	obs_data_set_int(data, kChannelMark, channel);
+}
+
+// Whether CH n and CH n FX (either may be null) are the mixer's own.
+bool ownChannelScenes(int ch, obs_source_t *chSource, obs_source_t *fx)
+{
+	// Missing ones are made, not taken over.
+	if (!chSource && !fx) {
+		return true;
+	}
+	// Marked; a missing partner (deleted by hand) is made again.
+	auto marked = [ch](obs_source_t *source) { return !source || (isScene(source) && channelMark(source) == ch); };
+	if (marked(chSource) && marked(fx)) {
+		return true;
+	}
+	if (!isScene(chSource) || !isScene(fx)) {
+		return false;
+	}
+	// Scenes from builds before the mark (a channel since hidden, never
+	// marked): the whole structure, not a default filter name alone.
+	auto hasFilter = [](obs_source_t *source, const char *name, const char *id) {
+		OBSSourceAutoRelease filter = obs_source_get_filter_by_name(source, name);
+		return filter && strcmp(obs_source_get_unversioned_id(filter), id) == 0;
+	};
+	const std::vector<obs_sceneitem_t *> items = sceneItems(obs_scene_from_source(chSource));
+	return items.size() == 1 && obs_sceneitem_get_source(items[0]) == fx &&
+	       hasFilter(chSource, kOpacityFilter, "color_filter") && hasFilter(fx, kColorFilter, "color_filter");
+}
+
+QString takeOverMessage(const QStringList &taken, const char *remedy)
+{
+	return QString("These already exist in this collection, and the mixer would take them over: %1.\n%2")
+		.arg(taken.join(", "), remedy);
+}
+
 OBSSourceAutoRelease ensureScene(const std::string &name, bool *conflict = nullptr)
 {
 	OBSSourceAutoRelease existing = obs_get_source_by_name(name.c_str());
@@ -226,56 +271,6 @@ double settingDouble(obs_source_t *source, const char *key, double fallback)
 		return fallback;
 	}
 	return obs_data_get_double(settings, key);
-}
-
-// Folds the fader-driven opacity and hue of a migrated source into the
-// given values and resets them on the source: from now on the channel
-// owns them. Handles v1 (0..100) and v2 (0..1) opacity filters.
-void takeSourceLevels(obs_source_t *source, double &opacity, double &hue, QStringList &report)
-{
-	struct Context {
-		double *opacity;
-		double *hue;
-		QStringList *report;
-		const char *sourceName;
-	} ctx{&opacity, &hue, &report, obs_source_get_name(source)};
-
-	obs_source_enum_filters(
-		source,
-		[](obs_source_t *, obs_source_t *filter, void *param) {
-			auto *c = static_cast<Context *>(param);
-			const char *name = obs_source_get_name(filter);
-			const bool color = strcmp(name, kColorFilter) == 0;
-			if (!color && strcmp(name, kOpacityFilter) != 0) {
-				return;
-			}
-			OBSDataAutoRelease settings = obs_source_get_settings(filter);
-			OBSDataAutoRelease changes = obs_data_create();
-			QStringList moved;
-			if (obs_data_has_user_value(settings, "opacity")) {
-				const bool v2 = strstr(obs_source_get_id(filter), "_v2") != nullptr;
-				const double value = v2 ? obs_data_get_double(settings, "opacity")
-							: obs_data_get_int(settings, "opacity") / 100.0;
-				*c->opacity *= std::clamp(value, 0.0, 1.0);
-				if (v2) {
-					obs_data_set_double(changes, "opacity", 1.0);
-				} else {
-					obs_data_set_int(changes, "opacity", 100);
-				}
-				moved << QString("opacity %1").arg(value, 0, 'f', 2);
-			}
-			if (color && obs_data_has_user_value(settings, "hue_shift")) {
-				*c->hue = obs_data_get_double(settings, "hue_shift");
-				obs_data_set_double(changes, "hue_shift", 0.0);
-				moved << QString("hue %1").arg(*c->hue, 0, 'f', 1);
-			}
-			if (!moved.isEmpty()) {
-				obs_source_update(filter, changes);
-				*c->report << QString("  %1 / %2: reset %3")
-						      .arg(c->sourceName, name, moved.join(", "));
-			}
-		},
-		&ctx);
 }
 
 } // namespace
@@ -343,12 +338,32 @@ void ChannelManager::setState(MixerState state)
 			}
 		},
 		Qt::QueuedConnection);
+	emit stateReplaced();
 	emit structureChanged();
 	emit snapshotsChanged();
 }
 
-void ChannelManager::setSettings(const MixerSettings &settings)
+bool ChannelManager::setSettings(const MixerSettings &settings, QString *error)
 {
+	QString problem;
+	if (settings.mixScene != state_.settings.mixScene) {
+		problem = mixSceneProblem(settings.mixScene);
+	}
+	// Channels coming into view get scenes; refuse to take over ones of the
+	// same names that the mixer did not make (as setup does).
+	if (problem.isEmpty() && state_.configured) {
+		const int count = std::clamp(settings.channelCount, 1, kMaxChannels);
+		const QStringList taken = takenChannelScenes(shownCount() + 1, count, true);
+		if (!taken.isEmpty()) {
+			problem = takeOverMessage(taken, "Rename or remove them to raise the channel count.");
+		}
+	}
+	if (!problem.isEmpty()) {
+		if (error) {
+			*error = problem;
+		}
+		return false;
+	}
 	const bool countChanged = settings.channelCount != state_.settings.channelCount;
 	state_.settings = settings;
 	setChannelCount(state_, settings.channelCount);
@@ -361,12 +376,70 @@ void ChannelManager::setSettings(const MixerSettings &settings)
 	}
 	edited();
 	emit structureChanged();
+	return true;
+}
+
+QStringList ChannelManager::takenChannelScenes(int first, int last, bool allowOwn) const
+{
+	QStringList taken;
+	for (int ch = first; ch <= last; ++ch) {
+		OBSSourceAutoRelease chSource = obs_get_source_by_name(channelSceneName(ch).c_str());
+		OBSSourceAutoRelease fx = obs_get_source_by_name(channelFxSceneName(ch).c_str());
+		if (allowOwn && ownChannelScenes(ch, chSource, fx)) {
+			continue;
+		}
+		if (chSource) {
+			taken << QString::fromStdString(channelSceneName(ch));
+		}
+		if (fx) {
+			taken << QString::fromStdString(channelFxSceneName(ch));
+		}
+	}
+	return taken;
+}
+
+QString ChannelManager::mixSceneProblem(const std::string &name) const
+{
+	const QString quoted = "\"" + QString::fromStdString(name) + "\"";
+	if (name.empty()) {
+		return "Choose a name for the mix scene.";
+	}
+	bool reserved = name == kLibrarySceneName;
+	for (int ch = 1; ch <= kMaxChannels && !reserved; ++ch) {
+		reserved = name == channelSceneName(ch) || name == channelFxSceneName(ch);
+	}
+	if (reserved) {
+		return QString("%1 is the name of one of the mixer's own scenes. Choose another mix scene.").arg(quoted);
+	}
+	OBSSourceAutoRelease existing = obs_get_source_by_name(name.c_str());
+	if (!existing) {
+		return {};
+	}
+	if (!isScene(existing)) {
+		return QString("A source named %1 exists and is not a scene. Choose another mix scene.").arg(quoted);
+	}
+	// The current mix scene of a set-up collection has the channels in it.
+	const bool current = state_.configured && name == state_.settings.mixScene;
+	if (!current && !sceneItems(obs_scene_from_source(existing)).empty()) {
+		return QString("The scene %1 already has sources in it. Choose another mix scene, or empty that "
+			       "scene.")
+			.arg(quoted);
+	}
+	return {};
 }
 
 void ChannelManager::attach()
 {
 	attaching_ = true;
 	lastCanvas_ = canvasSize();
+	// Builds before the default became "VJ Mix" saved "Main Scene" in every
+	// collection. Not set up, that is only kept while it could still be the
+	// mix scene; once it has sources setup would refuse it.
+	const bool migrated = !state_.configured && state_.settings.mixScene == "Main Scene" &&
+			      !mixSceneProblem(state_.settings.mixScene).isEmpty();
+	if (migrated) {
+		state_.settings.mixScene = MixerSettings{}.mixScene;
+	}
 	if (state_.configured) {
 		ensureStructure();
 		watch();
@@ -382,6 +455,9 @@ void ChannelManager::attach()
 		}
 	}
 	attaching_ = false;
+	if (migrated) {
+		edited(); // saved once, not redone on every load
+	}
 	emit structureChanged();
 	emit controlsChanged();
 	emit masterChanged();
@@ -460,6 +536,7 @@ void ChannelManager::ensureChannel(int ch)
 	if (!fx) {
 		return;
 	}
+	markChannel(fx, ch);
 	OBSDataAutoRelease noSettings = obs_data_create();
 	// Off until wanted; first, so it keys the source before hue shifts it.
 	ensureFilter(fx, kKeyFilter, kKeyFilterId, noSettings, false);
@@ -498,6 +575,7 @@ void ChannelManager::ensureChannel(int ch)
 	}
 	OBSDataAutoRelease opaque = obs_data_create();
 	obs_data_set_double(opaque, "opacity", 1.0);
+	markChannel(chSource, ch);
 	OBSSourceAutoRelease opacity = ensureFilter(chSource, kOpacityFilter, kColorFilterId, opaque, true);
 	placeFilter(chSource, opacity, 0, true);
 
@@ -868,196 +946,62 @@ void ChannelManager::applyPlacement(obs_sceneitem_t *item, const std::string &uu
 
 // --- Setup -------------------------------------------------------------------
 
-bool ChannelManager::setUpFromExisting(QString *report)
+bool ChannelManager::setUp(QString *report)
 {
-	QStringList lines;
-	OBSSourceAutoRelease mix = mixSource();
-	if (!mix) {
-		*report = QString("The mix scene \"%1\" does not exist. Set it in the mixer settings.")
-				  .arg(QString::fromStdString(state_.settings.mixScene));
-		return false;
-	}
 	if (state_.configured) {
 		*report = "This collection is already set up.";
 		return false;
 	}
 
-	// 1. Back up the collection file before changing anything.
-	char *profilePath = obs_frontend_get_current_profile_path();
-	const char *file = config_get_string(obs_frontend_get_user_config(), "Basic", "SceneCollectionFile");
-	QString collection;
-	if (profilePath && file) {
-		// <config>/basic/profiles/<profile> -> <config>/basic/scenes/<file>
-		QDir scenes(QString::fromUtf8(profilePath));
-		scenes.cdUp();
-		scenes.cdUp();
-		QString name = QString::fromUtf8(file);
-		if (!name.endsWith(".json")) {
-			name += ".json";
-		}
-		collection = scenes.filePath("scenes/" + name);
+	// Nothing existing is removed or changed: the mixer adds its own mix
+	// scene, channels and library next to whatever the collection has. The
+	// channel and library scenes would be taken over (given filters and
+	// items) if they existed, so refuse instead.
+	QStringList taken;
+	if (OBSSourceAutoRelease library = obs_get_source_by_name(kLibrarySceneName)) {
+		taken << kLibrarySceneName;
 	}
-	bfree(profilePath);
-	if (collection.isEmpty() || !QFile::exists(collection)) {
-		*report = "Could not find the scene collection file to back up; nothing was changed.";
+	taken << takenChannelScenes(1, std::clamp(state_.settings.channelCount, 1, kMaxChannels), false);
+	if (!taken.isEmpty()) {
+		*report = takeOverMessage(taken, "Rename or remove them, or set up in a new scene collection.");
 		return false;
 	}
-	const QString stamp = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
-	// Not ".json": OBS lists every .json file in the scenes folder as a
-	// scene collection. Rename the backup to .json to restore it.
-	const QString backup = collection + ".before-vj-mixer-" + stamp + ".bak";
-	if (!QFile::copy(collection, backup)) {
-		*report = "Could not write the backup " + backup + "; nothing was changed.";
+	if (const QString problem = mixSceneProblem(state_.settings.mixScene); !problem.isEmpty()) {
+		*report = problem + " (Settings)";
 		return false;
 	}
-	lines << "Backed up the collection (as last saved) to " + QDir::toNativeSeparators(backup);
-	blog(LOG_INFO, "[vj-mixer] collection backed up to %s", backup.toUtf8().constData());
 
-	// 2. Seed channels from "N - " prefixes.
-	obs_scene_t *mixScene = obs_scene_from_source(mix);
-	const std::vector<obs_sceneitem_t *> mixItems = sceneItems(mixScene);
-	std::vector<SeedCandidate> candidates;
-	std::map<std::string, obs_sceneitem_t *> mixItemOf; // topmost item per source
-	for (size_t i = 0; i < mixItems.size(); ++i) {
-		mixItemOf[uuidOf(obs_sceneitem_get_source(mixItems[i]))] = mixItems[i];
+	const QString name = QString::fromStdString(state_.settings.mixScene);
+	OBSSourceAutoRelease mix = ensureScene(state_.settings.mixScene);
+	if (!mix) {
+		*report = QString("Could not create the mix scene \"%1\".").arg(name);
+		return false;
 	}
-	obs_enum_sources(
-		[](void *param, obs_source_t *source) {
-			auto *list = static_cast<std::vector<SeedCandidate> *>(param);
-			if (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) {
-				SeedCandidate c;
-				c.uuid = uuidOf(source);
-				c.name = obs_source_get_name(source);
-				list->push_back(c);
-			}
-			return true;
-		},
-		&candidates);
-	for (SeedCandidate &c : candidates) {
-		auto it = mixItemOf.find(c.uuid);
-		if (it != mixItemOf.end()) {
-			c.inMix = true;
-			c.visibleInMix = obs_sceneitem_visible(it->second);
-			c.mixOrder = (int)(std::find(mixItems.begin(), mixItems.end(), it->second) - mixItems.begin());
-		}
+	// Never put the empty mix scene on the program: it may be going out
+	// to a projector or output window, which OBS cannot tell us about. In
+	// studio mode it goes to the preview, which is off air.
+	const bool studio = obs_frontend_preview_program_mode_active();
+	if (studio) {
+		obs_frontend_set_current_preview_scene(mix);
 	}
-	setChannelCount(state_, state_.settings.channelCount);
-	const std::vector<std::string> seeds = seedFromPrefixes(candidates, shownCount());
+	OBSSourceAutoRelease program = obs_frontend_get_current_scene();
+	const bool onProgram = program == mix;
 
-	// 3. Remember where every raw source sat in the mix, and move it into
-	// the library.
-	const CanvasSize size = canvas();
-	std::vector<obs_sceneitem_t *> rawItems;
-	for (obs_sceneitem_t *item : mixItems) {
-		obs_source_t *source = obs_sceneitem_get_source(item);
-		if (obs_source_get_type(source) != OBS_SOURCE_TYPE_INPUT) {
-			continue; // nested scenes and groups are overlays: left alone
-		}
-		rawItems.push_back(item);
-		const std::string uuid = uuidOf(source);
-		pm::addToLibrary(state_, uuid);
-		rememberPlacement(state_, uuid, placementFromPixels(itemTransform(item), size, FitMode::Free));
-	}
-	for (const std::string &uuid : seeds) {
-		pm::addToLibrary(state_, uuid);
-	}
-
-	// 4. Create the channels and load the seeds.
 	state_.configured = true;
-	for (size_t i = 0; i < seeds.size(); ++i) {
-		state_.channels[i].sourceUuid = seeds[i];
-	}
+	setChannelCount(state_, state_.settings.channelCount);
 	ensureStructure();
-
-	// Faders and knobs used to drive each prefixed source's own filters;
-	// the channel owns those values now. Carry the seeded source's current
-	// values over, so the program looks the same, and reset them on every
-	// prefixed source so none stays stuck faded out.
-	lines << "Channel fader and hue values carried over from the sources:";
-	for (int ch = 1; ch <= shownCount(); ++ch) {
-		const std::string &uuid = state_.channels[(size_t)ch - 1].sourceUuid;
-		OBSSourceAutoRelease source = uuid.empty() ? nullptr : obs_get_source_by_uuid(uuid.c_str());
-		if (!source) {
-			lines << QString("  CH %1: empty").arg(ch);
-			continue;
-		}
-		double opacity = 1.0, hue = 0.0;
-		takeSourceLevels(source, opacity, hue, lines);
-		OBSSourceAutoRelease color = filter(ch, kColorFilter);
-		OBSSourceAutoRelease fader = filter(ch, kOpacityFilter);
-		updateFilter(color, "hue_shift", hue);
-		updateFilter(fader, "opacity", opacity);
-		lines << QString("  CH %1: %2 (opacity %3, hue %4)")
-				 .arg(ch)
-				 .arg(obs_source_get_name(source))
-				 .arg(opacity, 0, 'f', 2)
-				 .arg(hue, 0, 'f', 1);
-
-		// The CH item takes over the raw item's visibility and blending.
-		auto it = mixItemOf.find(uuid);
-		if (obs_sceneitem_t *chItem = mixItem(ch); chItem && it != mixItemOf.end()) {
-			obs_sceneitem_set_visible(chItem, obs_sceneitem_visible(it->second));
-			obs_sceneitem_set_blending_mode(chItem, obs_sceneitem_get_blending_mode(it->second));
-		}
-	}
-	for (const SeedCandidate &c : candidates) {
-		if (channelPrefix(c.name) > 0 && std::find(seeds.begin(), seeds.end(), c.uuid) == seeds.end()) {
-			OBSSourceAutoRelease source = obs_get_source_by_uuid(c.uuid.c_str());
-			double opacity = 1.0, hue = 0.0;
-			if (source) {
-				takeSourceLevels(source, opacity, hue, lines);
-			}
-		}
-	}
-
-	// 5. Replace the raw items with the channel items, stacked as the
-	// seeded sources were (so the program is unchanged), empty channels
-	// at the bottom.
-	for (obs_sceneitem_t *item : rawItems) {
-		obs_sceneitem_remove(item);
-	}
-	std::vector<std::pair<int, int>> order; // (original position, channel)
-	for (int ch = 1; ch <= shownCount(); ++ch) {
-		auto it = mixItemOf.find(state_.channels[(size_t)ch - 1].sourceUuid);
-		const int position =
-			it != mixItemOf.end()
-				? (int)(std::find(mixItems.begin(), mixItems.end(), it->second) - mixItems.begin())
-				: -kMaxChannels + ch;
-		order.emplace_back(position, ch);
-	}
-	std::sort(order.begin(), order.end());
-	for (size_t i = 0; i < order.size(); ++i) {
-		if (obs_sceneitem_t *item = mixItem(order[i].second)) {
-			obs_sceneitem_set_order_position(item, (int)i);
-		}
-	}
-	lines << QString("Moved %1 source(s) from \"%2\" into \"%3\".")
-			 .arg(rawItems.size())
-			 .arg(QString::fromStdString(state_.settings.mixScene))
-			 .arg(kLibrarySceneName);
-
 	watch();
 	edited();
 	emit structureChanged();
 	emit controlsChanged();
-	*report = lines.join('\n');
-	return true;
-}
-
-bool ChannelManager::createChannels(QString *report)
-{
-	if (!mixSource()) {
-		*report = QString("The mix scene \"%1\" does not exist. Set it in the mixer settings.")
-				  .arg(QString::fromStdString(state_.settings.mixScene));
-		return false;
+	*report = QString("Created %1 empty channels in \"%2\".").arg(shownCount()).arg(name);
+	if (onProgram) {
+		report->append("\nIt was already the program scene; the channels are empty, so the output does "
+			       "not change until you load sources.");
+	} else {
+		report->append(studio ? "\nIt is in the studio mode preview; transition to put it on air."
+				      : "\nThe program was not changed; switch to the mix scene when you are ready.");
 	}
-	state_.configured = true;
-	setChannelCount(state_, state_.settings.channelCount);
-	ensureStructure();
-	watch();
-	edited();
-	emit structureChanged();
-	*report = QString("Created %1 empty channels.").arg(shownCount());
 	return true;
 }
 

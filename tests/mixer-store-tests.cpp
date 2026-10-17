@@ -121,7 +121,7 @@ static void testDefaultsAndClamping()
 
 	CHECK(loaded.configured);
 	CHECK(loaded.masterLevel == 1.0);
-	CHECK(loaded.settings.mixScene == "Main Scene");
+	CHECK(loaded.settings.mixScene == "VJ Mix");
 	CHECK(loaded.settings.channelCount == kMaxChannels);
 	CHECK(loaded.channels.size() == (size_t)kMaxChannels);
 	CHECK(loaded.settings.previewFps == 1);
@@ -145,11 +145,21 @@ static void testNullAndEmpty()
 	CHECK(fromEmpty.settings.channelCount == kHardwareStrips);
 }
 
+static void testOldDefaultMixScene()
+{
+	// The old default is kept as saved; the mixer replaces it only when the
+	// scene could not be the mix scene (it needs the collection's scenes).
+	MixerState state;
+	state.settings.mixScene = "Main Scene";
+	CHECK(roundTrip(state).settings.mixScene == "Main Scene");
+}
+
 int main()
 {
 	testRoundTrip();
 	testDefaultsAndClamping();
 	testNullAndEmpty();
+	testOldDefaultMixScene();
 
 	if (failures) {
 		std::printf("%d check(s) failed\n", failures);

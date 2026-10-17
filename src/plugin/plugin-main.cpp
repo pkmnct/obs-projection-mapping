@@ -1,4 +1,5 @@
 #include "plugin/control-dock.hpp"
+#include "plugin/dock-layouts.hpp"
 #include "plugin/layout-store.hpp"
 #include "plugin/mapping-controller.hpp"
 #include "plugin/renderer.hpp"
@@ -14,12 +15,15 @@
 #include <QAction>
 #include <QCoreApplication>
 #include <QMainWindow>
+#include <QMenu>
 #include <QMetaObject>
 #include <QPointer>
 #include <QString>
+#include <QWidget>
 
 #include <functional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 OBS_DECLARE_MODULE()
@@ -225,6 +229,9 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		return;
 	}
 	switch (event) {
+	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
+		pm::showSplitDocksOnce(static_cast<QMainWindow *>(obs_frontend_get_main_window()));
+		break;
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
 		controller->resetForCollectionChange();
 		if (mixer) {
@@ -290,7 +297,28 @@ bool obs_module_load(void)
 	midiRouter = new pm::MidiRouter(mixer, mainWindow);
 	midiRouter->load();
 	auto *mixerDock = new pm::MixerDock(mixer, midiRouter, mainWindow);
-	obs_frontend_add_dock_by_id("vj-mixer", "VJ Mixer", mixerDock);
+	// A dock OBS refuses (its id taken) is not OBS's to delete; the panels
+	// would otherwise live on, holding their sources as showing.
+	QWidget *libraryPanel = mixerDock->libraryPanel();
+	QWidget *masterPanel = mixerDock->masterPanel();
+	if (!obs_frontend_add_dock_by_id("vj-mixer", "VJ Mixer", mixerDock)) {
+		blog(LOG_ERROR, "[projection-mapping] could not add the VJ Mixer dock");
+		delete libraryPanel;
+		delete masterPanel;
+		delete mixerDock;
+	} else {
+		for (auto [id, title, panel] : {std::tuple{"vj-library", "VJ Library", libraryPanel},
+						std::tuple{"vj-master", "VJ Master", masterPanel}}) {
+			if (!obs_frontend_add_dock_by_id(id, title, panel)) {
+				blog(LOG_ERROR, "[projection-mapping] could not add the %s dock", title);
+				delete panel;
+			}
+		}
+		QObject::connect(mixerDock, &pm::MixerDock::resetLayoutRequested, mainWindow,
+				 [mainWindow] { pm::resetVjLayout(mainWindow); });
+		QObject::connect(mixerDock, &pm::MixerDock::panelsRequested, mainWindow,
+				 [mainWindow] { pm::showSplitDocks(mainWindow); });
+	}
 
 	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("Projection Mapping Editor"));
 	QObject::connect(action, &QAction::triggered, [mainWindow] {
@@ -298,6 +326,9 @@ bool obs_module_load(void)
 			pm::showEditorWindow(controller, mainWindow);
 		}
 	});
+
+	auto *layoutsAction = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("Dock Layouts"));
+	layoutsAction->setMenu(pm::createDockLayoutsMenu(mainWindow));
 
 	for (Hotkey &hotkey : hotkeys) {
 		hotkey.id = obs_hotkey_register_frontend(hotkey.name, hotkey.description, onHotkey, &hotkey);

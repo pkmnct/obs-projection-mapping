@@ -12,19 +12,12 @@
 #include <vector>
 
 class QCheckBox;
-class QGridLayout;
 class QHBoxLayout;
 class QLabel;
-class QLineEdit;
 class QMenu;
-class QToolButton;
-class QPushButton;
-class QScrollArea;
 class QShortcut;
-class QSlider;
 class QStackedWidget;
 class QTimer;
-class QVBoxLayout;
 
 namespace pm {
 
@@ -33,17 +26,26 @@ class MidiRouter;
 class PreviewAtlas;
 class MixerLane;
 class LibraryTile;
+class LibraryPanel;
+class MasterPanel;
 
-// The VJ Mixer dock: a snapshot bar, one lane per channel (pre-fader live
-// preview, source picker, fader and hue synced both ways with MIDI, grid,
-// distort, chroma key, blend, mute, fit and media transport), a master strip, and a
-// library of live source tiles to drag onto lanes.
+// The VJ Mixer dock: a snapshot bar and one lane per channel (pre-fader
+// live preview, source picker, fader and hue synced both ways with MIDI,
+// grid, distort, chroma key, blend, mute, fit and media transport). It also
+// fills the two panels that live in docks of their own (LibraryPanel,
+// MasterPanel): the master strip, and a library of live source tiles to drag
+// onto lanes.
 class MixerDock : public QWidget {
 	Q_OBJECT
 
 public:
 	MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent = nullptr);
 	~MixerDock() override;
+
+	// The library and the master strip, each added to OBS as its own dock.
+	// The panels share this dock's previews, MIDI hooks and state.
+	QWidget *libraryPanel() const;
+	QWidget *masterPanel() const;
 
 	// The latest atlas frame; previews paint their slice of it.
 	const QImage &frame() const { return frame_; }
@@ -74,12 +76,29 @@ public:
 	void addMidiActions(QMenu *menu, const std::vector<MidiHookTarget> &targets);
 	MidiRouter *midi() const { return midi_; }
 
+signals:
+	// The layout button, or setup with "Arrange docks" ticked.
+	void resetLayoutRequested();
+	// Setup without "Arrange docks": open the library and master docks.
+	void panelsRequested();
+
 protected:
 	void showEvent(QShowEvent *event) override;
 	void hideEvent(QHideEvent *event) override;
 	bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+	friend class LibraryPanel;
+	friend class MasterPanel;
+
+	void noteShown(bool lanes, bool library);
+	void setAtlasActive(bool active);
+	// A panel going away (OBS deletes docks in its own order).
+	void libraryGone();
+	void masterGone();
+	// The library's tiles; none without the library panel.
+	const std::vector<LibraryTile *> &tiles() const;
+	QString libraryFilterText() const;
 	void onStructureChanged();
 	void rebuildLanes();
 	void updateLanePreviews();
@@ -94,7 +113,7 @@ private:
 	void updatePreviewRequests();
 	void updateShowing();
 	void openSettings();
-	void runSetup(bool fromExisting);
+	void runSetup();
 	void populateAddMenu();
 	void removeFromLibrary(const std::string &uuid);
 	void renameSource(const std::string &uuid);
@@ -110,12 +129,18 @@ private:
 	uint64_t lastFrame_ = 0;
 	QTimer *repaintTimer_;
 	QTimer *hideTimer_;
-	bool dockVisible_ = false;
-	bool libraryHeightSet_ = false;
+	bool atlasActive_ = false; // lanes or library shown
+	bool lanesShown_ = false;
+	bool libraryShown_ = false;
 	int selected_ = 1;
 
 	QStackedWidget *pages_;
+	QPointer<LibraryPanel> libraryPanel_; // the panels belong to OBS's docks and can go first
+	QPointer<MasterPanel> masterPanel_;
 	QLabel *setupStatus_;
+	QLabel *setupIntro_;
+	std::string introScene_; // the mix scene setupIntro_ names
+	QCheckBox *arrangeDocks_;
 	QHBoxLayout *snapshotBar_;
 	QHBoxLayout *lanesLayout_;
 	std::vector<MixerLane *> lanes_;
@@ -123,10 +148,6 @@ private:
 	QShortcut *pickEscape_ = nullptr;  // focus in the dock: cancels a key colour pick
 	std::vector<int> laneOrder_;
 
-	QVBoxLayout *masterRows_;
-	std::vector<std::string> masterNames_;
-	QSlider *masterFader_;
-	QPushButton *blackout_;
 	QLabel *statusLabel_;
 
 	struct MidiHook {
@@ -143,20 +164,7 @@ private:
 	QLabel *bankLabel_;
 	QLabel *midiStatus_;
 
-	QScrollArea *libraryScroll_;
-	QWidget *libraryHost_;
-	int libraryColumns_ = 0;
-	QGridLayout *libraryGrid_;
-	QLineEdit *libraryFilter_;
-	QCheckBox *liveLibrary_;
-	std::vector<LibraryTile *> tiles_;
 	std::string selectedSource_;
-	QLabel *libraryEmpty_;
-	QMenu *addMenu_;
-	QToolButton *removeButton_;
-	QToolButton *propertiesButton_;
-	QToolButton *filtersButton_;
-	std::vector<std::string> libraryKeys_; // uuid + name, to skip needless rebuilds
 };
 
 } // namespace pm

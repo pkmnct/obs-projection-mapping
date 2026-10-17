@@ -41,7 +41,6 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
-#include <QSplitter>
 #include <QStackedWidget>
 #include <QTimer>
 #include <QToolButton>
@@ -117,7 +116,8 @@ public:
 		const QImage &frame = dock_->frame();
 		const QRect target = targetRect();
 		OBSSourceAutoRelease source = obs_weak_source_get_source(weak_);
-		if (!source || target.isEmpty() || !frame.rect().contains(rect_) || !target.contains(pos)) {
+		if (!source || target.isEmpty() || !frame.rect().contains(rect_) || !target.contains(pos) ||
+		    dock_->atlasFrame() < readyFrame_) {
 			return std::nullopt;
 		}
 		const QPoint at(rect_.left() + (pos.x() - target.left()) * rect_.width() / target.width(),
@@ -149,7 +149,16 @@ public:
 		}
 		return n ? std::optional(QColor(r / n, g / n, b / n)) : std::nullopt;
 	}
-	void setAtlasRect(const QRect &rect) { rect_ = rect; }
+	// Frames already read back hold the old layout, so a box that moved or
+	// now holds another source draws from `readyFrame` on.
+	void setAtlasRect(const QRect &rect, uint64_t readyFrame = 0)
+	{
+		if (rect != rect_ || weak_.Get() != rectSource_.Get()) {
+			readyFrame_ = readyFrame;
+		}
+		rect_ = rect;
+		rectSource_ = weak_;
+	}
 	void setCaption(const QString &caption)
 	{
 		caption_ = caption;
@@ -185,8 +194,9 @@ protected:
 	{
 		QPainter p(this);
 		p.fillRect(rect(), Qt::black);
-		const QImage &frame = dock_->frame();
-		if (weak_ && !rect_.isEmpty() && frame.rect().contains(rect_)) {
+		const QImage empty;
+		const QImage &frame = dock_ ? dock_->frame() : empty;
+		if (weak_ && !rect_.isEmpty() && frame.rect().contains(rect_) && dock_->atlasFrame() >= readyFrame_) {
 			p.setRenderHint(QPainter::SmoothPixmapTransform);
 			p.drawImage(targetRect(), frame, rect_);
 		} else if (!empty_.isEmpty()) {
@@ -213,7 +223,9 @@ protected:
 
 	virtual void paintExtra(QPainter &) {}
 
-	MixerDock *dock_;
+	// The library dock can outlive the mixer dock (OBS deletes docks in its
+	// own order), so tiles must not assume the dock is there.
+	QPointer<MixerDock> dock_;
 
 private:
 	// Where the box is drawn: its aspect kept when drawn smaller.
@@ -228,6 +240,8 @@ private:
 
 	OBSWeakSource weak_;
 	QRect rect_;
+	OBSWeakSource rectSource_; // held, so a new source never shares its address
+	uint64_t readyFrame_ = 0;
 	QString caption_;
 	QString badge_;
 	QString empty_;
@@ -256,7 +270,9 @@ public:
 protected:
 	void mousePressEvent(QMouseEvent *event) override
 	{
-		dock_->selectLibrarySource(uuid_);
+		if (dock_) {
+			dock_->selectLibrarySource(uuid_);
+		}
 		if (event->button() == Qt::LeftButton) {
 			pressPos_ = event->position().toPoint();
 		}
@@ -264,13 +280,16 @@ protected:
 
 	void contextMenuEvent(QContextMenuEvent *event) override
 	{
+		if (!dock_) {
+			return;
+		}
 		dock_->selectLibrarySource(uuid_);
 		dock_->showLibraryMenu(uuid_, event->globalPos());
 	}
 
 	void paintExtra(QPainter &p) override
 	{
-		if (dock_->selectedSource() == uuid_) {
+		if (dock_ && dock_->selectedSource() == uuid_) {
 			p.setPen(QPen(QColor(33, 150, 243), 3));
 			p.setBrush(Qt::NoBrush);
 			p.drawRect(rect().adjusted(1, 1, -2, -2));
@@ -292,12 +311,89 @@ protected:
 		drag->exec(Qt::CopyAction);
 	}
 
-	void mouseDoubleClickEvent(QMouseEvent *) override { dock_->loadIntoSelected(uuid_); }
+	void mouseDoubleClickEvent(QMouseEvent *) override
+	{
+		if (dock_) {
+			dock_->loadIntoSelected(uuid_);
+		}
+	}
 
 private:
 	std::string uuid_;
 	QString name_;
 	QPoint pressPos_;
+};
+
+// --- Library and master panels ---------------------------------------------
+
+// The contents of the library and master docks. OBS owns each panel once it
+// is a dock and may delete it before or after the MixerDock, so the dock
+// reaches a panel only through one QPointer, and the panel's widgets and
+// state go with it. A panel shows a hint until the collection is set up.
+class VjPanel : public QStackedWidget {
+public:
+	explicit VjPanel(MixerDock *dock) : dock_(dock), content_(new QWidget)
+	{
+		auto *hint = new QLabel("Set up the VJ Mixer first (Docks > VJ Mixer).");
+		hint->setWordWrap(true);
+		hint->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+		hint->setEnabled(false);
+		addWidget(hint);
+		addWidget(content_);
+		installEventFilter(dock);
+	}
+
+	// The page shown once the collection is set up; the dock fills it.
+	QWidget *content() const { return content_; }
+
+protected:
+	QPointer<MixerDock> dock_;
+
+private:
+	QWidget *content_;
+};
+
+class LibraryPanel : public VjPanel {
+public:
+	using VjPanel::VjPanel;
+	// Before the children go: the tiles are still alive, and the dock drops
+	// its pointer so nothing reaches them from here on.
+	~LibraryPanel() override
+	{
+		if (dock_) {
+			dock_->libraryGone();
+		}
+	}
+
+	QLineEdit *filter = nullptr;
+	QCheckBox *live = nullptr;
+	QMenu *addMenu = nullptr;
+	QToolButton *removeButton = nullptr;
+	QToolButton *propertiesButton = nullptr;
+	QToolButton *filtersButton = nullptr;
+	QLabel *empty = nullptr;
+	QScrollArea *scroll = nullptr;
+	QWidget *host = nullptr;
+	QGridLayout *grid = nullptr;
+	int columns = 0;
+	std::vector<LibraryTile *> tiles;
+	std::vector<std::string> keys; // uuid + name, to skip needless rebuilds
+};
+
+class MasterPanel : public VjPanel {
+public:
+	using VjPanel::VjPanel;
+	~MasterPanel() override
+	{
+		if (dock_) {
+			dock_->masterGone();
+		}
+	}
+
+	QSlider *fader = nullptr;
+	QPushButton *blackout = nullptr;
+	QVBoxLayout *rows = nullptr;
+	std::vector<std::string> names;
 };
 
 // --- Lane --------------------------------------------------------------------
@@ -958,21 +1054,16 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	// Setup page, shown until the collection has channels.
 	auto *setup = new QWidget;
 	auto *setupLayout = new QVBoxLayout(setup);
-	auto *intro = new QLabel(
-		"The VJ Mixer binds hardware and the dock to stable channels (CH 1, CH 2, ...) and loads "
-		"sources into them from a library, so swapping a source never needs a MIDI remap.\n\n"
-		"Set up from existing scene: backs up the scene collection file, then picks a starting source for "
-		"each channel from \"N - \" name prefixes, moves the mix scene's sources into the \"VJ Library\" "
-		"scene and replaces them with channel scenes. The program looks the same afterwards.\n\n"
-		"Create empty channels: adds channel scenes without moving anything.");
-	intro->setWordWrap(true);
-	setupLayout->addWidget(intro);
+	setupIntro_ = new QLabel;
+	setupIntro_->setWordWrap(true);
+	setupLayout->addWidget(setupIntro_);
+	arrangeDocks_ = new QCheckBox("Arrange the plugin's docks (mixer, library, master, Projection Mapping) afterwards");
+	arrangeDocks_->setToolTip("Moves only this plugin's docks; Tools > Dock Layouts can undo it");
+	setupLayout->addWidget(arrangeDocks_);
 	auto *setupButtons = new QHBoxLayout;
-	auto *fromExisting = new QPushButton("Set up from existing scene");
-	auto *empty = new QPushButton("Create empty channels");
+	auto *setupButton = new QPushButton("Set up...");
 	auto *setupSettings = new QPushButton("Settings...");
-	setupButtons->addWidget(fromExisting);
-	setupButtons->addWidget(empty);
+	setupButtons->addWidget(setupButton);
 	setupButtons->addWidget(setupSettings);
 	setupButtons->addStretch();
 	setupLayout->addLayout(setupButtons);
@@ -981,8 +1072,7 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	setupLayout->addWidget(setupStatus_);
 	setupLayout->addStretch();
 	pages_->addWidget(setup);
-	connect(fromExisting, &QPushButton::clicked, this, [this] { runSetup(true); });
-	connect(empty, &QPushButton::clicked, this, [this] { runSetup(false); });
+	connect(setupButton, &QPushButton::clicked, this, &MixerDock::runSetup);
 	connect(setupSettings, &QPushButton::clicked, this, &MixerDock::openSettings);
 
 	// Mixer page.
@@ -1075,6 +1165,12 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	top->addWidget(midiButton);
 	connect(midiButton, &QPushButton::clicked, this, &MixerDock::openMidiDialog);
 
+	auto *layoutButton = new QPushButton("Reset layout");
+	layoutButton->setToolTip("Put the VJ docks and Projection Mapping back in the default arrangement (undo: "
+				 "Tools > Dock Layouts)");
+	top->addWidget(layoutButton);
+	connect(layoutButton, &QPushButton::clicked, this, &MixerDock::resetLayoutRequested);
+
 	statusLabel_ = new QLabel;
 	statusLabel_->setEnabled(false);
 	top->addWidget(statusLabel_);
@@ -1092,13 +1188,10 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	});
 	connect(settings, &QPushButton::clicked, this, &MixerDock::openSettings);
 
-	auto *splitter = new QSplitter(Qt::Vertical);
-	mixLayout->addWidget(splitter, 1);
-
-	// Lanes (scrolling) and the master strip.
-	auto *upper = new QWidget;
-	auto *upperLayout = new QHBoxLayout(upper);
-	upperLayout->setContentsMargins(0, 0, 0, 0);
+	// The library and the master strip are docks of their own: each panel
+	// is filled here, because they share this dock's atlas, MIDI hooks and
+	// state, and added to OBS by the plugin.
+	// Lanes, scrolling.
 	auto *lanesScroll = new QScrollArea;
 	lanesScroll->setWidgetResizable(true);
 	lanesScroll->setFrameShape(QFrame::NoFrame);
@@ -1107,56 +1200,52 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	lanesLayout_->setContentsMargins(0, 0, 0, 0);
 	lanesLayout_->addStretch();
 	lanesScroll->setWidget(lanesHost);
-	upperLayout->addWidget(lanesScroll, 1);
+	mixLayout->addWidget(lanesScroll, 1);
 
-	auto *master = new QFrame;
-	master->setFrameShape(QFrame::StyledPanel);
-	master->setFixedWidth(220);
+	// Master.
+	auto *mp = new MasterPanel(this);
+	masterPanel_ = mp;
+	QWidget *master = mp->content();
+	master->setMinimumWidth(160);
 	auto *masterLayout = new QVBoxLayout(master);
-	auto *masterTitle = new QLabel("Master");
-	QFont bold = masterTitle->font();
-	bold.setBold(true);
-	masterTitle->setFont(bold);
-	masterLayout->addWidget(masterTitle);
 	auto *faderRow = new QHBoxLayout;
-	masterFader_ = new QSlider(Qt::Vertical);
-	masterFader_->setRange(0, 1000);
-	masterFader_->setMinimumHeight(140);
-	masterFader_->setToolTip("Master level (the Master filter, last on the mix scene)");
-	faderRow->addWidget(masterFader_);
-	blackout_ = new QPushButton("Blackout");
-	blackout_->setCheckable(true);
-	blackout_->setMinimumHeight(60);
-	blackout_->setToolTip("Fade the program to black; again to fade back. Bind \"VJ Mixer: Blackout\" in "
+	mp->fader = new QSlider(Qt::Vertical);
+	mp->fader->setRange(0, 1000);
+	mp->fader->setMinimumHeight(140);
+	mp->fader->setToolTip("Master level (the Master filter, last on the mix scene)");
+	faderRow->addWidget(mp->fader);
+	mp->blackout = new QPushButton("Blackout");
+	mp->blackout->setCheckable(true);
+	mp->blackout->setMinimumHeight(60);
+	mp->blackout->setToolTip("Fade the program to black; again to fade back. Bind \"VJ Mixer: Blackout\" in "
 			      "Settings > Hotkeys");
-	faderRow->addWidget(blackout_, 1, Qt::AlignTop);
+	faderRow->addWidget(mp->blackout, 1, Qt::AlignTop);
 	masterLayout->addLayout(faderRow);
-	masterRows_ = new QVBoxLayout;
-	masterLayout->addLayout(masterRows_);
+	mp->rows = new QVBoxLayout;
+	masterLayout->addLayout(mp->rows);
 	masterLayout->addStretch();
-	upperLayout->addWidget(master);
-	splitter->addWidget(upper);
-	connect(masterFader_, &QSlider::valueChanged, this, [this](int v) { mixer_->setMasterLevel(v / 1000.0); });
-	connect(blackout_, &QPushButton::clicked, this, [this] { mixer_->toggleBlackout(); });
-	attachMidi(masterFader_, {{"", {midi::Param::MasterLevel}}});
-	attachMidi(blackout_, {{"", {midi::Param::Blackout}}});
+	connect(mp->fader, &QSlider::valueChanged, this, [this](int v) { mixer_->setMasterLevel(v / 1000.0); });
+	connect(mp->blackout, &QPushButton::clicked, this, [this] { mixer_->toggleBlackout(); });
+	attachMidi(mp->fader, {{"", {midi::Param::MasterLevel}}});
+	attachMidi(mp->blackout, {{"", {midi::Param::Blackout}}});
 
 	// Library.
-	auto *library = new QWidget;
+	auto *lib = new LibraryPanel(this);
+	libraryPanel_ = lib;
+	QWidget *library = lib->content();
 	auto *libraryLayout = new QVBoxLayout(library);
 	libraryLayout->setContentsMargins(0, 0, 0, 0);
 	// Wraps onto more rows when the dock is narrow.
 	auto *libraryTop = new FlowLayout;
-	libraryTop->addWidget(new QLabel("Library"));
-	libraryFilter_ = new QLineEdit;
-	libraryFilter_->setPlaceholderText("Filter sources");
-	libraryFilter_->setClearButtonEnabled(true);
-	libraryFilter_->setMinimumWidth(120);
-	libraryTop->addWidget(libraryFilter_);
-	liveLibrary_ = new QCheckBox("Live library previews");
-	liveLibrary_->setToolTip("Off: tiles refresh about once a second and off-air captures may show black, "
+	lib->filter = new QLineEdit;
+	lib->filter->setPlaceholderText("Filter sources");
+	lib->filter->setClearButtonEnabled(true);
+	lib->filter->setMinimumWidth(120);
+	libraryTop->addWidget(lib->filter);
+	lib->live = new QCheckBox("Live library previews");
+	lib->live->setToolTip("Off: tiles refresh about once a second and off-air captures may show black, "
 				 "saving GPU");
-	libraryTop->addWidget(liveLibrary_);
+	libraryTop->addWidget(lib->live);
 
 	// Like OBS's Sources dock: add, remove, properties, filters. The theme
 	// supplies the icons through the "class" property; the text shows if
@@ -1171,56 +1260,53 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 		return button;
 	};
 	auto *add = toolButton("btn-tool icon-plus", "+", "Add a new source or an existing one to the library");
-	addMenu_ = new QMenu(add);
-	add->setMenu(addMenu_);
+	lib->addMenu = new QMenu(add);
+	add->setMenu(lib->addMenu);
 	add->setPopupMode(QToolButton::InstantPopup);
 	// The menu arrow would be drawn over the icon, which fills the button.
 	add->setStyleSheet("QToolButton::menu-indicator { image: none; }");
-	connect(addMenu_, &QMenu::aboutToShow, this, &MixerDock::populateAddMenu);
-	removeButton_ = toolButton("btn-tool icon-trash", "Remove", "Remove the selected source from the library");
-	propertiesButton_ = toolButton("btn-tool icon-gear", "Properties", "Properties of the selected source");
-	filtersButton_ = toolButton("btn-tool icon-filter", "Filters", "Filters of the selected source");
-	connect(removeButton_, &QToolButton::clicked, this, [this] { removeFromLibrary(selectedSource_); });
-	connect(propertiesButton_, &QToolButton::clicked, this,
+	connect(lib->addMenu, &QMenu::aboutToShow, this, &MixerDock::populateAddMenu);
+	lib->removeButton = toolButton("btn-tool icon-trash", "Remove", "Remove the selected source from the library");
+	lib->propertiesButton = toolButton("btn-tool icon-gear", "Properties", "Properties of the selected source");
+	lib->filtersButton = toolButton("btn-tool icon-filter", "Filters", "Filters of the selected source");
+	connect(lib->removeButton, &QToolButton::clicked, this, [this] { removeFromLibrary(selectedSource_); });
+	connect(lib->propertiesButton, &QToolButton::clicked, this,
 		[this] { mixer_->openSourceProperties(selectedSource_); });
-	connect(filtersButton_, &QToolButton::clicked, this,
+	connect(lib->filtersButton, &QToolButton::clicked, this,
 		[this] { mixer_->openSourceFiltersByUuid(selectedSource_); });
 	libraryLayout->addLayout(libraryTop);
 
-	libraryEmpty_ = new QLabel("The library is empty. Use + to add a new source, or an existing source or "
+	lib->empty = new QLabel("The library is empty. Use + to add a new source, or an existing source or "
 				   "scene, then drag it onto a lane.");
-	libraryEmpty_->setWordWrap(true);
-	libraryEmpty_->setEnabled(false);
-	libraryLayout->addWidget(libraryEmpty_);
-	libraryScroll_ = new QScrollArea;
-	libraryScroll_->setWidgetResizable(true);
+	lib->empty->setWordWrap(true);
+	lib->empty->setEnabled(false);
+	libraryLayout->addWidget(lib->empty);
+	lib->scroll = new QScrollArea;
+	lib->scroll->setWidgetResizable(true);
 	// The scroll bars never come and go: a vertical bar appearing would
 	// narrow the grid, change its column count and height, and hide the bar
 	// again, a relayout loop that hangs the UI while docks are resized.
-	libraryScroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
-	libraryScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	libraryHost_ = new QWidget;
-	libraryGrid_ = new QGridLayout(libraryHost_);
-	libraryGrid_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-	libraryScroll_->setWidget(libraryHost_);
+	lib->scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+	lib->scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	lib->host = new QWidget;
+	lib->grid = new QGridLayout(lib->host);
+	lib->grid->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+	lib->scroll->setWidget(lib->host);
 	// Always room for one whole tile across (so it never scrolls sideways)
 	// and down, which is also how tall the library opens.
 	// The slack is the grid's own margins and spacing around a tile.
 	constexpr int kGridSlackX = 24, kGridSlackY = 12;
-	libraryScroll_->setMinimumSize(kTileBox.width() + 2 * libraryScroll_->frameWidth() + kGridSlackX +
-					       libraryScroll_->verticalScrollBar()->sizeHint().width(),
-				       kTileBox.height() + 2 * libraryScroll_->frameWidth() + kGridSlackY);
-	libraryScroll_->viewport()->installEventFilter(this);
-	libraryLayout->addWidget(libraryScroll_, 1);
-	splitter->addWidget(library);
-	splitter->setStretchFactor(0, 2);
-	splitter->setStretchFactor(1, 1);
-	connect(libraryFilter_, &QLineEdit::textChanged, this, [this] {
+	lib->scroll->setMinimumSize(kTileBox.width() + 2 * lib->scroll->frameWidth() + kGridSlackX +
+					       lib->scroll->verticalScrollBar()->sizeHint().width(),
+				       kTileBox.height() + 2 * lib->scroll->frameWidth() + kGridSlackY);
+	lib->scroll->viewport()->installEventFilter(this);
+	libraryLayout->addWidget(lib->scroll, 1);
+	connect(lib->filter, &QLineEdit::textChanged, this, [this] {
 		layoutLibrary(true);
 		updatePreviewRequests();
 		updateShowing();
 	});
-	connect(liveLibrary_, &QCheckBox::toggled, this, [this](bool live) {
+	connect(lib->live, &QCheckBox::toggled, this, [this](bool live) {
 		MixerSettings s = mixer_->state().settings;
 		if (s.livePreviews != live) {
 			s.livePreviews = live;
@@ -1233,13 +1319,23 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	pages_->addWidget(mix);
 
 	// Rearranging docks hides and shows them in quick succession; only stop
-	// previews (and release off-air captures) once the dock stays hidden.
+	// previews (and release off-air captures) once a dock stays hidden. A
+	// show never cancels the timer: switching tabs hides one VJ dock and
+	// shows another, and the hidden one must still stop.
 	hideTimer_->setSingleShot(true);
 	hideTimer_->setInterval(1000);
 	connect(hideTimer_, &QTimer::timeout, this, [this] {
-		dockVisible_ = false;
-		atlas_->setActive(false);
-		repaintTimer_->stop();
+		// Previews run for the docks that are still visible, and the atlas
+		// while lanes or library are (the master strip has no previews).
+		const bool lanes = isVisible();
+		const bool library = libraryPanel_ && libraryPanel_->isVisible();
+		const bool changed = lanes != lanesShown_ || library != libraryShown_;
+		lanesShown_ = lanes;
+		libraryShown_ = library;
+		if (changed) {
+			updatePreviewRequests();
+		}
+		setAtlasActive(lanes || library);
 		updateShowing();
 	});
 
@@ -1252,13 +1348,14 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 		for (MixerLane *lane : lanes_) {
 			lane->preview()->update();
 		}
-		for (LibraryTile *tile : tiles_) {
+		for (LibraryTile *tile : tiles()) {
 			if (tile->isVisible()) {
 				tile->update();
 			}
 		}
 	});
 
+	connect(mixer_, &ChannelManager::stateReplaced, setupStatus_, &QLabel::clear);
 	connect(mixer_, &ChannelManager::structureChanged, this, &MixerDock::onStructureChanged);
 	connect(mixer_, &ChannelManager::controlsChanged, this, &MixerDock::refreshControls);
 	connect(mixer_, &ChannelManager::masterChanged, this, &MixerDock::refreshMaster);
@@ -1283,38 +1380,17 @@ uint64_t MixerDock::atlasFrame() const
 
 MixerDock::~MixerDock()
 {
-	// Tiles release their showing references before the atlas goes.
+	// The panels may already be gone (OBS deletes docks in its own order);
+	// tiles release their showing references when destroyed.
 	for (MixerLane *lane : lanes_) {
 		lane->preview()->setShowing(false);
-	}
-	for (LibraryTile *tile : tiles_) {
-		tile->setShowing(false);
 	}
 }
 
 void MixerDock::showEvent(QShowEvent *event)
 {
 	QWidget::showEvent(event);
-	// The library opens just taller than one row of previews; the splitter
-	// would otherwise hand it a share of the height by stretch factor.
-	if (!libraryHeightSet_) {
-		// The splitter is on the mixer page, which is hidden until the
-		// collection is set up; try again on a later show.
-		auto *splitter = findChild<QSplitter *>();
-		if (splitter && splitter->isVisible()) {
-			libraryHeightSet_ = true;
-			const int library = splitter->widget(1)->minimumSizeHint().height();
-			splitter->setSizes({std::max(1, splitter->height() - library), library});
-		}
-	}
-	hideTimer_->stop();
-	if (dockVisible_) {
-		return;
-	}
-	dockVisible_ = true;
-	atlas_->setActive(true);
-	repaintTimer_->start(1000 / std::max(1, mixer_->state().settings.previewFps));
-	updateShowing();
+	noteShown(true, false);
 }
 
 void MixerDock::hideEvent(QHideEvent *event)
@@ -1327,10 +1403,81 @@ void MixerDock::hideEvent(QHideEvent *event)
 	hideTimer_->start();
 }
 
+QWidget *MixerDock::libraryPanel() const
+{
+	return libraryPanel_;
+}
+
+QWidget *MixerDock::masterPanel() const
+{
+	return masterPanel_;
+}
+
+void MixerDock::noteShown(bool lanes, bool library)
+{
+	const bool changed = (lanes && !lanesShown_) || (library && !libraryShown_);
+	lanesShown_ = lanesShown_ || lanes;
+	libraryShown_ = libraryShown_ || library;
+	if (lanesShown_ || libraryShown_) {
+		setAtlasActive(true);
+	}
+	if (changed) {
+		updatePreviewRequests();
+	}
+	updateShowing();
+}
+
+void MixerDock::setAtlasActive(bool active)
+{
+	if (active == atlasActive_) {
+		return;
+	}
+	atlasActive_ = active;
+	atlas_->setActive(active);
+	if (active) {
+		repaintTimer_->start(1000 / std::max(1, mixer_->state().settings.previewFps));
+	} else {
+		repaintTimer_->stop();
+	}
+}
+
+void MixerDock::libraryGone()
+{
+	libraryPanel_ = nullptr;
+	libraryShown_ = false;
+	// Stop rendering the old tiles, and the atlas if no lanes show.
+	updatePreviewRequests();
+	setAtlasActive(lanesShown_);
+}
+
+void MixerDock::masterGone()
+{
+	masterPanel_ = nullptr;
+}
+
+const std::vector<LibraryTile *> &MixerDock::tiles() const
+{
+	static const std::vector<LibraryTile *> none;
+	return libraryPanel_ ? libraryPanel_->tiles : none;
+}
+
+QString MixerDock::libraryFilterText() const
+{
+	return libraryPanel_ ? libraryPanel_->filter->text().trimmed() : QString();
+}
+
 bool MixerDock::eventFilter(QObject *watched, QEvent *event)
 {
-	if (watched == libraryScroll_->viewport() && event->type() == QEvent::Resize) {
+	// scroll is null while the constructor is still filling the panel.
+	if (libraryPanel_ && libraryPanel_->scroll && watched == libraryPanel_->scroll->viewport() &&
+	    event->type() == QEvent::Resize) {
 		layoutLibrary(false);
+	} else if (watched == libraryPanel_ || watched == masterPanel_) {
+		if (event->type() == QEvent::Show) {
+			noteShown(false, watched == libraryPanel_);
+		} else if (event->type() == QEvent::Hide) {
+			hideTimer_->start();
+		}
 	}
 	return QWidget::eventFilter(watched, event);
 }
@@ -1348,23 +1495,21 @@ void MixerDock::loadIntoSelected(const std::string &uuid)
 	mixer_->assign(selected_, uuid);
 }
 
-void MixerDock::runSetup(bool fromExisting)
+void MixerDock::runSetup()
 {
-	if (fromExisting) {
-		const auto answer = QMessageBox::question(
-			this, "Set up VJ Mixer",
-			QString("This replaces the sources in \"%1\" with channel scenes, after backing up the scene "
-				"collection file. Continue?")
-				.arg(QString::fromStdString(mixer_->state().settings.mixScene)));
-		if (answer != QMessageBox::Yes) {
-			return;
-		}
-	}
 	QString report;
-	const bool ok = fromExisting ? mixer_->setUpFromExisting(&report) : mixer_->createChannels(&report);
-	if (ok) {
+	if (mixer_->setUp(&report)) {
+		setupStatus_->clear();
+		if (arrangeDocks_->isChecked()) {
+			emit resetLayoutRequested();
+		} else {
+			emit panelsRequested();
+		}
+		report.append("\n\nThe source library and master fader are the VJ Library and VJ Master docks "
+			      "(Docks menu).");
 		QMessageBox::information(this, "VJ Mixer", report);
 	} else {
+		// Stays on the setup page while the problem is fixed.
 		setupStatus_->setText(report);
 	}
 }
@@ -1373,11 +1518,26 @@ void MixerDock::onStructureChanged()
 {
 	const MixerState &state = mixer_->state();
 	pages_->setCurrentIndex(state.configured ? 1 : 0);
-	{
-		QSignalBlocker block(liveLibrary_);
-		liveLibrary_->setChecked(state.settings.livePreviews);
+	if (!state.configured && introScene_ != state.settings.mixScene) {
+		introScene_ = state.settings.mixScene;
+		setupIntro_->setText(
+		QString("The VJ Mixer binds hardware and the dock to stable channels (CH 1, CH 2, ...) and loads "
+			"sources into them from a library, so swapping a source never needs a MIDI remap.\n\n"
+			"Set up adds a mix scene (\"%1\") with empty channels and a \"VJ Library\" scene next to "
+			"your existing scenes. The program is not switched (in studio mode the mix scene is previewed). "
+			"Nothing you have is changed or removed; if scenes with those names already exist, setup "
+			"stops.")
+			.arg(QString::fromStdString(state.settings.mixScene)));
 	}
-	if (dockVisible_) {
+	if (LibraryPanel *lib = libraryPanel_) {
+		lib->setCurrentIndex(state.configured ? 1 : 0);
+		QSignalBlocker block(lib->live);
+		lib->live->setChecked(state.settings.livePreviews);
+	}
+	if (masterPanel_) {
+		masterPanel_->setCurrentIndex(state.configured ? 1 : 0);
+	}
+	if (atlasActive_) {
 		repaintTimer_->setInterval(1000 / std::max(1, state.settings.previewFps));
 	}
 	atlas_->setFps(state.settings.previewFps);
@@ -1491,30 +1651,34 @@ bool MixerDock::anyPicking() const
 
 void MixerDock::rebuildLibrary()
 {
+	LibraryPanel *lib = libraryPanel_;
+	if (!lib) {
+		return;
+	}
 	const std::vector<OBSSource> sources = mixer_->configured() ? mixer_->librarySources() : std::vector<OBSSource>{};
 	std::vector<std::string> keys;
 	for (const OBSSource &source : sources) {
 		keys.push_back(std::string(obs_source_get_uuid(source)) + "\n" + obs_source_get_name(source));
 	}
-	if (keys != libraryKeys_) {
-		for (LibraryTile *tile : tiles_) {
+	if (keys != lib->keys) {
+		for (LibraryTile *tile : lib->tiles) {
 			tile->setShowing(false);
 			delete tile;
 		}
-		tiles_.clear();
-		libraryKeys_ = keys;
+		lib->tiles.clear();
+		lib->keys = keys;
 		for (const OBSSource &source : sources) {
-			tiles_.push_back(new LibraryTile(this, source, libraryHost_));
+			lib->tiles.push_back(new LibraryTile(this, source, lib->host));
 		}
 		layoutLibrary(true);
 	}
-	if (std::none_of(tiles_.begin(), tiles_.end(), [this](LibraryTile *t) { return t->uuid() == selectedSource_; })) {
+	if (std::none_of(lib->tiles.begin(), lib->tiles.end(), [this](LibraryTile *t) { return t->uuid() == selectedSource_; })) {
 		selectedSource_.clear();
 	}
-	libraryEmpty_->setVisible(mixer_->configured() && tiles_.empty());
+	lib->empty->setVisible(mixer_->configured() && lib->tiles.empty());
 	updateLibraryButtons();
 	// Badges: which channels each source is loaded in.
-	for (LibraryTile *tile : tiles_) {
+	for (LibraryTile *tile : lib->tiles) {
 		QStringList channels;
 		for (int ch : mixer_->channelsWithSource(tile->uuid())) {
 			channels << QString::number(ch);
@@ -1525,27 +1689,31 @@ void MixerDock::rebuildLibrary()
 
 void MixerDock::layoutLibrary(bool force)
 {
-	// Columns from the viewport, which (with fixed scroll bars) does not
-	// depend on the grid's own size; regrid only when the count changes.
-	const QMargins margins = libraryGrid_->contentsMargins();
-	const int spacing = std::max(0, libraryGrid_->spacing());
-	const int available = libraryScroll_->viewport()->width() - margins.left() - margins.right();
-	const int columns = std::max(1, (available + spacing) / (kTileBox.width() + spacing));
-	if (!force && columns == libraryColumns_) {
+	LibraryPanel *lib = libraryPanel_;
+	if (!lib) {
 		return;
 	}
-	libraryColumns_ = columns;
-
-	while (libraryGrid_->count() > 0) {
-		delete libraryGrid_->takeAt(0);
+	// Columns from the viewport, which (with fixed scroll bars) does not
+	// depend on the grid's own size; regrid only when the count changes.
+	const QMargins margins = lib->grid->contentsMargins();
+	const int spacing = std::max(0, lib->grid->spacing());
+	const int available = lib->scroll->viewport()->width() - margins.left() - margins.right();
+	const int columns = std::max(1, (available + spacing) / (kTileBox.width() + spacing));
+	if (!force && columns == lib->columns) {
+		return;
 	}
-	const QString filter = libraryFilter_->text().trimmed();
+	lib->columns = columns;
+
+	while (lib->grid->count() > 0) {
+		delete lib->grid->takeAt(0);
+	}
+	const QString filter = libraryFilterText();
 	int index = 0;
-	for (LibraryTile *tile : tiles_) {
+	for (LibraryTile *tile : lib->tiles) {
 		const bool match = filter.isEmpty() || tile->name().contains(filter, Qt::CaseInsensitive);
 		tile->setVisible(match);
 		if (match) {
-			libraryGrid_->addWidget(tile, index / columns, index % columns);
+			lib->grid->addWidget(tile, index / columns, index % columns);
 			++index;
 		}
 	}
@@ -1561,33 +1729,41 @@ void MixerDock::updatePreviewRequests()
 	std::vector<PreviewAtlas::Request> requests;
 	std::vector<PreviewView *> views;
 	for (MixerLane *lane : lanes_) {
+		if (!lanesShown_) {
+			lane->preview()->setAtlasRect({});
+			continue;
+		}
 		requests.push_back({lane->preview()->source(), QSize(kLanePreviewWidth, laneHeight), true});
 		views.push_back(lane->preview());
 	}
-	const QString filter = libraryFilter_->text().trimmed();
-	for (LibraryTile *tile : tiles_) {
-		tile->setAtlasRect({});
-		if (filter.isEmpty() || tile->name().contains(filter, Qt::CaseInsensitive)) {
+	const QString filter = libraryFilterText();
+	for (LibraryTile *tile : tiles()) {
+		if (libraryShown_ && (filter.isEmpty() || tile->name().contains(filter, Qt::CaseInsensitive))) {
 			requests.push_back({tile->source(), kTileBox, live});
 			views.push_back(tile);
+		} else {
+			tile->setAtlasRect({});
 		}
 	}
 	const std::vector<QRect> rects = atlas_->setRequests(std::move(requests));
+	// The new layout is rendered on the next tick and read back on the one
+	// after (as for a key colour pick).
+	const uint64_t ready = atlas_->frame() + 2;
 	for (size_t i = 0; i < views.size() && i < rects.size(); ++i) {
-		views[i]->setAtlasRect(rects[i]);
+		views[i]->setAtlasRect(rects[i], ready);
 	}
 }
 
 void MixerDock::updateShowing()
 {
 	const bool live = mixer_->state().settings.livePreviews;
-	const QString filter = libraryFilter_->text().trimmed();
+	const QString filter = libraryFilterText();
 	for (MixerLane *lane : lanes_) {
-		lane->preview()->setShowing(dockVisible_);
+		lane->preview()->setShowing(lanesShown_);
 	}
-	for (LibraryTile *tile : tiles_) {
+	for (LibraryTile *tile : tiles()) {
 		const bool match = filter.isEmpty() || tile->name().contains(filter, Qt::CaseInsensitive);
-		tile->setShowing(dockVisible_ && live && match);
+		tile->setShowing(libraryShown_ && live && match);
 	}
 }
 
@@ -1613,7 +1789,7 @@ void MixerDock::refreshControls()
 	}
 	refreshMidi();
 	// Badges follow assignments.
-	for (LibraryTile *tile : tiles_) {
+	for (LibraryTile *tile : tiles()) {
 		QStringList channels;
 		for (int ch : mixer_->channelsWithSource(tile->uuid())) {
 			channels << QString::number(ch);
@@ -1624,18 +1800,22 @@ void MixerDock::refreshControls()
 
 void MixerDock::rebuildMaster()
 {
+	MasterPanel *mp = masterPanel_;
+	if (!mp) {
+		return;
+	}
 	std::vector<std::string> names;
 	const std::vector<MasterFilter> filters = mixer_->configured() ? mixer_->masterFilters()
 								       : std::vector<MasterFilter>{};
 	for (const MasterFilter &f : filters) {
 		names.push_back(f.name + "\n" + f.key);
 	}
-	if (names == masterNames_) {
+	if (names == mp->names) {
 		refreshMaster();
 		return;
 	}
-	masterNames_ = names;
-	while (QLayoutItem *item = masterRows_->takeAt(0)) {
+	mp->names = names;
+	while (QLayoutItem *item = mp->rows->takeAt(0)) {
 		delete item->widget();
 		delete item;
 	}
@@ -1664,7 +1844,7 @@ void MixerDock::rebuildMaster()
 				[this, name, step](int v) { mixer_->setMasterFilterValue(name, v * step); });
 			attachMidi(slider, {{"", {midi::Param::MasterFilterValue, 0, name}}});
 		}
-		masterRows_->addWidget(row);
+		mp->rows->addWidget(row);
 	}
 	refreshMidi();
 	refreshMaster();
@@ -1672,13 +1852,17 @@ void MixerDock::rebuildMaster()
 
 void MixerDock::refreshMaster()
 {
-	if (!masterFader_->isSliderDown()) {
-		QSignalBlocker block(masterFader_);
-		masterFader_->setValue((int)std::lround(mixer_->masterLevel() * 1000));
+	MasterPanel *mp = masterPanel_;
+	if (!mp) {
+		return;
+	}
+	if (!mp->fader->isSliderDown()) {
+		QSignalBlocker block(mp->fader);
+		mp->fader->setValue((int)std::lround(mixer_->masterLevel() * 1000));
 	}
 	{
-		QSignalBlocker block(blackout_);
-		blackout_->setChecked(mixer_->blackedOut());
+		QSignalBlocker block(mp->blackout);
+		mp->blackout->setChecked(mixer_->blackedOut());
 	}
 	if (!mixer_->configured()) {
 		return;
@@ -1688,12 +1872,12 @@ void MixerDock::refreshMaster()
 	for (const MasterFilter &f : filters) {
 		names.push_back(f.name + "\n" + f.key);
 	}
-	if (names != masterNames_) {
+	if (names != mp->names) {
 		rebuildMaster();
 		return;
 	}
-	for (int i = 0; i < masterRows_->count() && i < (int)filters.size(); ++i) {
-		QWidget *row = masterRows_->itemAt(i)->widget();
+	for (int i = 0; i < mp->rows->count() && i < (int)filters.size(); ++i) {
+		QWidget *row = mp->rows->itemAt(i)->widget();
 		if (auto *enabled = row->findChild<QCheckBox *>("enabled")) {
 			QSignalBlocker block(enabled);
 			enabled->setChecked(filters[(size_t)i].enabled);
@@ -1833,20 +2017,24 @@ void MixerDock::openSettings()
 	form->addRow(buttons);
 	connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
 	connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-	if (dialog.exec() != QDialog::Accepted) {
-		return;
+	// A refused change reopens the dialog with every edit still in it.
+	while (dialog.exec() == QDialog::Accepted) {
+		s.mixScene = mixScene->currentText().trimmed().toStdString();
+		s.gridShader = grid->text().trimmed().toStdString();
+		s.distortShader = distort->text().trimmed().toStdString();
+		s.channelCount = count->value();
+		s.transitionMs = transition->value();
+		s.blackoutMs = blackout->value();
+		s.previewFps = fps->value();
+		s.livePreviews = live->isChecked();
+		s.snapshotsIncludeLevels = levels->isChecked();
+		s.defaultFit = (FitMode)defaultFit->currentData().toInt();
+		QString error;
+		if (mixer_->setSettings(s, &error)) {
+			return;
+		}
+		QMessageBox::warning(&dialog, "VJ Mixer settings", error + "\n\nNothing was changed yet.");
 	}
-	s.mixScene = mixScene->currentText().trimmed().toStdString();
-	s.gridShader = grid->text().trimmed().toStdString();
-	s.distortShader = distort->text().trimmed().toStdString();
-	s.channelCount = count->value();
-	s.transitionMs = transition->value();
-	s.blackoutMs = blackout->value();
-	s.previewFps = fps->value();
-	s.livePreviews = live->isChecked();
-	s.snapshotsIncludeLevels = levels->isChecked();
-	s.defaultFit = (FitMode)defaultFit->currentData().toInt();
-	mixer_->setSettings(s);
 }
 
 
@@ -1858,7 +2046,7 @@ void MixerDock::selectLibrarySource(const std::string &uuid)
 		return;
 	}
 	selectedSource_ = uuid;
-	for (LibraryTile *tile : tiles_) {
+	for (LibraryTile *tile : tiles()) {
 		tile->update();
 	}
 	updateLibraryButtons();
@@ -1866,15 +2054,23 @@ void MixerDock::selectLibrarySource(const std::string &uuid)
 
 void MixerDock::updateLibraryButtons()
 {
+	LibraryPanel *lib = libraryPanel_;
+	if (!lib) {
+		return;
+	}
 	const bool selected = !selectedSource_.empty();
-	removeButton_->setEnabled(selected);
-	propertiesButton_->setEnabled(selected);
-	filtersButton_->setEnabled(selected);
+	lib->removeButton->setEnabled(selected);
+	lib->propertiesButton->setEnabled(selected);
+	lib->filtersButton->setEnabled(selected);
 }
 
 void MixerDock::populateAddMenu()
 {
-	addMenu_->clear();
+	LibraryPanel *lib = libraryPanel_;
+	if (!lib) {
+		return;
+	}
+	lib->addMenu->clear();
 
 	// New inputs, by type, as in OBS's Add Source menu.
 	struct Type {
@@ -1896,7 +2092,7 @@ void MixerDock::populateAddMenu()
 	}
 	std::sort(types.begin(), types.end(),
 		  [](const Type &a, const Type &b) { return QString::localeAwareCompare(a.name, b.name) < 0; });
-	QMenu *create = addMenu_->addMenu("New source");
+	QMenu *create = lib->addMenu->addMenu("New source");
 	for (const Type &type : types) {
 		const std::string typeId = type.id;
 		const QString typeName = type.name;
@@ -1918,8 +2114,8 @@ void MixerDock::populateAddMenu()
 	}
 
 	// Existing sources and scenes not in the library yet.
-	QMenu *sourcesMenu = addMenu_->addMenu("Existing source");
-	QMenu *scenesMenu = addMenu_->addMenu("Existing scene");
+	QMenu *sourcesMenu = lib->addMenu->addMenu("Existing source");
+	QMenu *scenesMenu = lib->addMenu->addMenu("Existing scene");
 	for (const OBSSource &source : mixer_->addableSources()) {
 		QMenu *menu = obs_scene_from_source(source) ? scenesMenu : sourcesMenu;
 		const std::string uuid = obs_source_get_uuid(source);
