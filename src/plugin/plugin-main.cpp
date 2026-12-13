@@ -10,6 +10,7 @@
 #include "plugin/tempo/beat-modulate-filter.hpp"
 #include "plugin/tempo/tempo-dock.hpp"
 #include "plugin/tempo/tempo-service.hpp"
+#include "plugin/clip/clip-source.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-hotkey.h>
@@ -293,6 +294,7 @@ bool obs_module_load(void)
 
 	pm::tempo::Service::startup();
 	pm::tempo::registerBeatModulateFilter();
+	pm::clip::registerSource();
 
 	auto *mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	controller = new pm::MappingController(mainWindow);
@@ -365,4 +367,5 @@ void obs_module_unload(void)
 	// (render::shutdown is idempotent and a no-op without graphics).
 	pm::tempo::Service::shutdown();
 	pm::render::shutdown();
+	pm::clip::shutdownSources();
 }

@@ -9,6 +9,8 @@
 - `src/plugin/tempo/` - the tempo service and its inputs (Pro DJ Link)
 - `src/plugin/midi/` - MIDI input (libremidi), routing to the mixer, the
   MIDI dialog, profiles and import from obs-midi-mg
+- `src/plugin/clip/` - the Clip source: FFmpeg decoding (OBS's own
+  libraries), the frame cache and clip analysis
 - `data/effects/projection.effect` - slice mapping shader
 - `data/midi-profiles/` - built-in controller profiles
 - `tests/` - core tests, and save/load tests (layout, mixer, MIDI) against
