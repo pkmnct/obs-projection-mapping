@@ -390,17 +390,24 @@ void Service::setLaunchQuantize(double value)
 	launchQuantize_ = value;
 }
 
-int Service::msUntilLaunch() const
+Service::LaunchPoint Service::nextLaunch() const
 {
 	const uint64_t ns = now();
 	std::lock_guard lock(mutex_);
-	if (launchQuantize_ == 0.0) {
-		return 0;
-	}
 	const Timeline &timeline = engine_.timeline();
+	const double beat = timeline.beatAt(ns);
+	if (launchQuantize_ == 0.0) {
+		return {beat, ns, 0};
+	}
 	const double interval = launchQuantize_ > 0.0 ? launchQuantize_ : -launchQuantize_ * timeline.quantum();
-	const uint64_t at = timeline.timeOfBeat(nextBoundary(timeline.beatAt(ns), interval));
-	return at > ns ? (int)((at - ns) / 1'000'000ull) : 0;
+	const double at = nextBoundary(beat, interval);
+	const uint64_t atNs = std::max(ns, timeline.timeOfBeat(at));
+	return {at, atNs, (int)((atNs - ns) / 1'000'000ull)};
+}
+
+int Service::msUntilLaunch() const
+{
+	return nextLaunch().ms;
 }
 
 int Service::addTickListener(TickListener listener)

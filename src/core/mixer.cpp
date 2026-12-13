@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <initializer_list>
 
 namespace pm {
 
@@ -245,6 +246,86 @@ std::vector<ChannelRecall> snapshotRecallPlan(const Snapshot &current, const Sna
 		}
 	}
 	return plan;
+}
+
+// --- Library groups ------------------------------------------------------------
+
+const char *libraryGroupKey(LibraryGroup group)
+{
+	switch (group) {
+	case LibraryGroup::Clips:
+		return "clips";
+	case LibraryGroup::Generative:
+		return "generative";
+	case LibraryGroup::Captures:
+		return "captures";
+	case LibraryGroup::Scenes:
+		return "scenes";
+	case LibraryGroup::Other:
+		break;
+	}
+	return "other";
+}
+
+const char *libraryGroupLabel(LibraryGroup group)
+{
+	switch (group) {
+	case LibraryGroup::Clips:
+		return "Clips";
+	case LibraryGroup::Generative:
+		return "Generative & visualizers";
+	case LibraryGroup::Captures:
+		return "Cameras & captures";
+	case LibraryGroup::Scenes:
+		return "Scenes";
+	case LibraryGroup::Other:
+		break;
+	}
+	return "Other";
+}
+
+namespace {
+
+bool containsAny(std::string_view text, std::initializer_list<std::string_view> needles)
+{
+	std::string lower(text);
+	std::transform(lower.begin(), lower.end(), lower.begin(),
+		       [](unsigned char c) { return (char)std::tolower(c); });
+	return std::any_of(needles.begin(), needles.end(),
+			   [&](std::string_view n) { return lower.find(n) != std::string::npos; });
+}
+
+} // namespace
+
+LibraryGroup classifyLibrarySource(std::string_view typeId, SourceIcon icon, bool isScene)
+{
+	if (isScene) {
+		return LibraryGroup::Scenes;
+	}
+	switch (icon) {
+	case SourceIcon::Camera:
+	case SourceIcon::DesktopCapture:
+	case SourceIcon::WindowCapture:
+	case SourceIcon::GameCapture:
+		return LibraryGroup::Captures;
+	case SourceIcon::Media:
+		return LibraryGroup::Clips;
+	case SourceIcon::Browser:
+		return LibraryGroup::Generative;
+	default:
+		break;
+	}
+	// Types without a telling icon, by name: plugins rarely set one.
+	if (containsAny(typeId, {"clip", "ffmpeg_source", "vlc_source", "media_source"})) {
+		return LibraryGroup::Clips;
+	}
+	if (containsAny(typeId, {"milkdrop", "projectm", "shader", "visualiz", "spectral", "waveform", "generat"})) {
+		return LibraryGroup::Generative;
+	}
+	if (containsAny(typeId, {"capture", "dshow", "camera", "webcam", "v4l2", "ndi", "spout", "syphon"})) {
+		return LibraryGroup::Captures;
+	}
+	return LibraryGroup::Other;
 }
 
 } // namespace pm

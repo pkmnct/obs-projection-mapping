@@ -27,6 +27,9 @@ class PreviewAtlas;
 class MixerLane;
 class LibraryTile;
 class LibraryPanel;
+class LibrarySection;
+class ClipTile;
+class ClipLibrary;
 class MasterPanel;
 
 // The VJ Mixer dock: a snapshot bar and one lane per channel (pre-fader
@@ -55,7 +58,10 @@ public:
 
 	int selectedChannel() const { return selected_; }
 	void selectChannel(int channel);
+	// Loads on the Tempo dock's launch quantize.
 	void loadIntoSelected(const std::string &uuid);
+	// Loads a clip file, making its Clip source if the library has none.
+	void loadClip(int channel, const QString &path);
 	// Lets the lane's preview pick its key colour (or stops it).
 	void pickKeyColor(int channel, bool picking);
 
@@ -63,6 +69,12 @@ public:
 	const std::string &selectedSource() const { return selectedSource_; }
 	void selectLibrarySource(const std::string &uuid);
 	void showLibraryMenu(const std::string &uuid, const QPoint &globalPos);
+	// The selected clip file; empty when a source tile (or nothing) is.
+	const QString &selectedClip() const { return selectedClip_; }
+	void selectClip(const QString &path);
+	void showClipMenu(const QString &path, const QPoint &globalPos);
+	void toggleSection(LibrarySection *section);
+	void showSectionMenu(LibrarySection *section, const QPoint &globalPos);
 
 	// MIDI learn on a control: right-click offers "Learn MIDI" for each
 	// target, and a dot plus the tooltip show what drives it. With
@@ -106,6 +118,14 @@ private:
 	bool anyPicking() const;
 	void rebuildLibrary();
 	void layoutLibrary(bool force);
+	void refreshLibraryBadges();
+	void refreshClipTiles();
+	ClipTile *clipTile(const QString &path) const;
+	void repaintSelection();
+	void addClipFolder();
+	// Clips without a tempo in a folder (all clips with `root` empty).
+	void analyseWithoutTempo(const QString &root, const QString &subfolder);
+	void updateAnalysisStatus();
 	void refreshControls();
 	void rebuildMaster();
 	void refreshMaster();
@@ -165,6 +185,8 @@ private:
 	QLabel *midiStatus_;
 
 	std::string selectedSource_;
+	QString selectedClip_;
+	ClipLibrary *clips_;
 };
 
 } // namespace pm

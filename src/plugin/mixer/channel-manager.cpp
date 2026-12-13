@@ -8,6 +8,8 @@
 #include <QStringList>
 #include <QTimer>
 
+#include <util/platform.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -22,6 +24,8 @@ static_assert((int)BoundsType::None == OBS_BOUNDS_NONE && (int)BoundsType::Stret
 static_assert(kAlignTopLeft == (OBS_ALIGN_LEFT | OBS_ALIGN_TOP), "core alignment must mirror libobs");
 
 namespace {
+
+constexpr const char *kClipSourceId = "pm_clip_source";
 
 // Filter names. obs-midi-mg binds to them by name, so they are fixed.
 constexpr const char *kColorFilter = "Color Correction";
@@ -478,6 +482,7 @@ void ChannelManager::detach()
 void ChannelManager::resetForCollectionChange()
 {
 	++generation_;
+	cancelPendingLoads();
 	saveTimer_->stop();
 	detach();
 	state_ = MixerState{};
@@ -488,6 +493,7 @@ void ChannelManager::resetForCollectionChange()
 void ChannelManager::shutdown()
 {
 	++generation_;
+	cancelPendingLoads();
 	saveTimer_->stop();
 	canvasTimer_->stop();
 	detach();
@@ -1115,6 +1121,8 @@ void ChannelManager::assign(int ch, const std::string &uuid)
 	if (!state_.configured || ch < 1 || ch > shownCount()) {
 		return;
 	}
+	// Loaded now: a load waiting for its boundary is overtaken.
+	cancelPendingLoad(ch);
 	finishPendingSwap(ch);
 	if (state_.channels[(size_t)ch - 1].sourceUuid == uuid && (uuid.empty() || loadedItem(ch))) {
 		return;
@@ -1224,7 +1232,143 @@ void ChannelManager::finishPendingSwap(int ch)
 
 void ChannelManager::clearChannel(int ch)
 {
+	cancelPendingLoad(ch);
 	assign(ch, {});
+}
+
+// --- Quantized loads ---------------------------------------------------------
+
+namespace {
+
+// A pre-rolled clip shows within this long or is loaded as it is.
+constexpr uint64_t kPrerollTimeoutNs = 3'000'000'000ull;
+constexpr int kReadyPollMs = 10;
+
+bool isClipSource(obs_source_t *source)
+{
+	const char *id = source ? obs_source_get_unversioned_id(source) : nullptr;
+	return id && std::strcmp(id, kClipSourceId) == 0;
+}
+
+bool clipReady(obs_source_t *source)
+{
+	calldata_t data;
+	calldata_init(&data);
+	bool ready = true; // a clip without the proc: nothing to wait for
+	if (proc_handler_call(obs_source_get_proc_handler(source), "is_ready", &data)) {
+		ready = calldata_bool(&data, "ready");
+	}
+	calldata_free(&data);
+	return ready;
+}
+
+} // namespace
+
+void ChannelManager::load(int ch, const std::string &uuid)
+{
+	if (!state_.configured || ch < 1 || ch > shownCount()) {
+		return;
+	}
+	cancelPendingLoad(ch);
+	if (state_.channels[(size_t)ch - 1].sourceUuid == uuid && (uuid.empty() || loadedItem(ch))) {
+		return;
+	}
+	OBSSourceAutoRelease source = uuid.empty() ? nullptr : obs_get_source_by_uuid(uuid.c_str());
+	tempo::Service *tempo = tempo::Service::instance();
+	const tempo::Service::LaunchPoint launch = tempo ? tempo->nextLaunch() : tempo::Service::LaunchPoint{};
+
+	PendingLoad pending;
+	pending.uuid = uuid;
+	pending.dueNs = launch.ns ? launch.ns : os_gettime_ns();
+	if (source && isClipSource(source) && !obs_source_active(source)) {
+		// Showing opens the clip's frames now, so it is playing from the
+		// boundary on; on air elsewhere, it is left alone.
+		obs_source_inc_showing(source);
+		pending.preroll = source.Get();
+		if (tempo) {
+			calldata_t data;
+			calldata_init(&data);
+			calldata_set_float(&data, "beat", launch.beat);
+			proc_handler_call(obs_source_get_proc_handler(source), "launch_at", &data);
+			calldata_free(&data);
+		}
+	} else if (launch.ms <= 0) {
+		assign(ch, uuid);
+		return;
+	}
+
+	pending.timer = new QTimer(this);
+	pending.timer->setSingleShot(true);
+	pending.timer->setTimerType(Qt::PreciseTimer);
+	const unsigned generation = generation_;
+	connect(pending.timer, &QTimer::timeout, this, [this, ch, generation] {
+		if (generation == generation_) {
+			checkPendingLoad(ch);
+		}
+	});
+	pending.timer->start(std::max(0, launch.ms));
+	pendingLoads_[ch] = std::move(pending);
+	emit pendingLoadsChanged();
+}
+
+void ChannelManager::checkPendingLoad(int ch)
+{
+	auto it = pendingLoads_.find(ch);
+	if (it == pendingLoads_.end()) {
+		return;
+	}
+	PendingLoad &pending = it->second;
+	const uint64_t now = os_gettime_ns();
+	if (now + 2'000'000ull < pending.dueNs) {
+		// The timer woke early (it counts milliseconds).
+		pending.timer->start((int)((pending.dueNs - now) / 1'000'000ull));
+		return;
+	}
+	if (pending.preroll && !clipReady(pending.preroll) && now < pending.dueNs + kPrerollTimeoutNs) {
+		pending.timer->start(kReadyPollMs);
+		return;
+	}
+	const std::string uuid = pending.uuid;
+	OBSSource preroll = pending.preroll;
+	pending.timer->deleteLater();
+	pendingLoads_.erase(it);
+	assign(ch, uuid);
+	// Released after the swap, so a clip shown by the channel never hides
+	// in between.
+	if (preroll) {
+		obs_source_dec_showing(preroll);
+	}
+	emit pendingLoadsChanged();
+}
+
+void ChannelManager::cancelPendingLoad(int ch)
+{
+	auto it = pendingLoads_.find(ch);
+	if (it == pendingLoads_.end()) {
+		return;
+	}
+	if (it->second.preroll) {
+		obs_source_dec_showing(it->second.preroll);
+	}
+	delete it->second.timer;
+	pendingLoads_.erase(it);
+	emit pendingLoadsChanged();
+}
+
+void ChannelManager::cancelPendingLoads()
+{
+	while (!pendingLoads_.empty()) {
+		cancelPendingLoad(pendingLoads_.begin()->first);
+	}
+}
+
+std::map<int, std::string> ChannelManager::pendingLoads() const
+{
+	std::map<int, std::string> loads;
+	for (const auto &[ch, pending] : pendingLoads_) {
+		loads[ch] = pending.uuid;
+	}
+	return loads;
 }
 
 void ChannelManager::setOpacity(int ch, double opacity)
@@ -1600,6 +1744,49 @@ OBSSource ChannelManager::createSource(const char *type, const std::string &name
 	// The library scene holds the only reference once ours is released.
 	addToLibrary(source);
 	obs_frontend_open_source_properties(source);
+	return source.Get();
+}
+
+QString ChannelManager::clipFile(obs_source_t *source)
+{
+	if (!isClipSource(source)) {
+		return {};
+	}
+	OBSDataAutoRelease settings = obs_source_get_settings(source);
+	const char *file = obs_data_get_string(settings, "file");
+	return file && *file ? QFileInfo(QString::fromUtf8(file)).absoluteFilePath() : QString();
+}
+
+OBSSource ChannelManager::clipSourceFor(const QString &path) const
+{
+	const QString wanted = QFileInfo(path).absoluteFilePath();
+#ifdef _WIN32
+	const Qt::CaseSensitivity cs = Qt::CaseInsensitive;
+#else
+	const Qt::CaseSensitivity cs = Qt::CaseSensitive;
+#endif
+	for (const OBSSource &source : librarySources()) {
+		const QString file = clipFile(source);
+		if (!file.isEmpty() && file.compare(wanted, cs) == 0) {
+			return source;
+		}
+	}
+	return nullptr;
+}
+
+OBSSource ChannelManager::createClipSource(const QString &path)
+{
+	if (!state_.configured) {
+		return nullptr;
+	}
+	OBSDataAutoRelease settings = obs_data_create();
+	obs_data_set_string(settings, "file", QFileInfo(path).absoluteFilePath().toUtf8().constData());
+	const std::string name = uniqueSourceName(QFileInfo(path).completeBaseName().toStdString());
+	OBSSourceAutoRelease source = obs_source_create(kClipSourceId, name.c_str(), settings, nullptr);
+	if (!source) {
+		return nullptr;
+	}
+	addToLibrary(source);
 	return source.Get();
 }
 

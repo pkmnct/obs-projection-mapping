@@ -229,6 +229,7 @@ add_library(
   src/plugin/clip/clip-cache.hpp
   src/plugin/clip/clip-decoder.cpp
   src/plugin/clip/clip-decoder.hpp
+  src/plugin/clip/clip-sidecar.hpp
 )
 # FFmpeg first: libobs's own include path can hold an older dependency
 # package's FFmpeg headers.
@@ -262,6 +263,8 @@ target_sources(
     src/plugin/surface-editor.hpp
     src/plugin/mixer/channel-manager.cpp
     src/plugin/mixer/channel-manager.hpp
+    src/plugin/mixer/clip-library.cpp
+    src/plugin/mixer/clip-library.hpp
     src/plugin/mixer/mixer-dock.cpp
     src/plugin/mixer/mixer-dock.hpp
     src/plugin/mixer/preview-atlas.cpp

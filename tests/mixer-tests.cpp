@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <string>
 
 using namespace pm;
 
@@ -192,6 +193,24 @@ static void testNamesAndHints()
 	CHECK(hardwareHint(7) == "mouse only");
 }
 
+static void testLibraryGroups()
+{
+	CHECK(classifyLibrarySource("scene", SourceIcon::Unknown, true) == LibraryGroup::Scenes);
+	CHECK(classifyLibrarySource("pm_clip_source", SourceIcon::Media, false) == LibraryGroup::Clips);
+	CHECK(classifyLibrarySource("ffmpeg_source", SourceIcon::Media, false) == LibraryGroup::Clips);
+	CHECK(classifyLibrarySource("dshow_input", SourceIcon::Camera, false) == LibraryGroup::Captures);
+	CHECK(classifyLibrarySource("monitor_capture", SourceIcon::DesktopCapture, false) == LibraryGroup::Captures);
+	CHECK(classifyLibrarySource("ndi_source", SourceIcon::Unknown, false) == LibraryGroup::Captures);
+	CHECK(classifyLibrarySource("spout_capture", SourceIcon::Unknown, false) == LibraryGroup::Captures);
+	CHECK(classifyLibrarySource("browser_source", SourceIcon::Browser, false) == LibraryGroup::Generative);
+	CHECK(classifyLibrarySource("pm_milkdrop_source", SourceIcon::Unknown, false) == LibraryGroup::Generative);
+	CHECK(classifyLibrarySource("shadertastic_source", SourceIcon::Custom, false) == LibraryGroup::Generative);
+	CHECK(classifyLibrarySource("text_gdiplus", SourceIcon::Text, false) == LibraryGroup::Other);
+	CHECK(classifyLibrarySource("color_source", SourceIcon::Color, false) == LibraryGroup::Other);
+	CHECK(classifyLibrarySource("image_source", SourceIcon::Image, false) == LibraryGroup::Other);
+	CHECK(std::string(libraryGroupKey(LibraryGroup::Generative)) == "generative");
+}
+
 int main()
 {
 	testAssignAndClear();
@@ -202,6 +221,7 @@ int main()
 	testSaveSnapshotOverwritesByName();
 	testRecallPlanSkipsUnchangedAndMissing();
 	testNamesAndHints();
+	testLibraryGroups();
 
 	if (failures) {
 		std::printf("%d check(s) failed\n", failures);
