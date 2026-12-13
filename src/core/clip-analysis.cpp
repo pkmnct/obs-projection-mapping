@@ -18,6 +18,11 @@ constexpr double kPriorBpm = 120.0;
 constexpr double kPeakTolerance = 0.85;
 // Near-equal loop seams, in typical frame steps: the longest loop wins.
 constexpr double kSeamTolerance = 0.2;
+// Steps that brighten the picture count this much more for the downbeat.
+constexpr double kOnsetWeight = 1.5;
+// A seam worse than this (in typical frame steps) is no loop: the whole
+// clip is used.
+constexpr double kMaxSeamCost = 2.0;
 
 // Linear interpolation into `signal`; 0 outside it.
 double sampleAt(const std::vector<double> &signal, double x)
@@ -180,6 +185,18 @@ std::vector<double> changeSignal(const std::vector<Features> &frames)
 	return change;
 }
 
+std::vector<double> onsetSignal(const std::vector<Features> &frames)
+{
+	std::vector<double> onset = changeSignal(frames);
+	constexpr size_t kMean = 3 * kHistogramBins + 1;
+	for (size_t i = 0; i < onset.size(); ++i) {
+		if (frames[i + 1][kMean] > frames[i][kMean]) {
+			onset[i] *= kOnsetWeight;
+		}
+	}
+	return onset;
+}
+
 TempoEstimate detectTempo(const std::vector<double> &change, double rate, double minBpm, double maxBpm)
 {
 	TempoEstimate result;
@@ -291,6 +308,10 @@ LoopEstimate detectLoop(const std::vector<Features> &frames, int minFrames, int 
 		costs[(size_t)end] = cost;
 		best = std::min(best, cost);
 	}
+	if (best > kMaxSeamCost) {
+		result.cost = costs[(size_t)n];
+		return result;
+	}
 	for (int end = n; end >= from; --end) {
 		if (costs[(size_t)end] <= best + kSeamTolerance) {
 			result.end = end;
@@ -394,7 +415,7 @@ Analysis analyze(const std::vector<Features> &frames, double rate)
 	if (tempo.bpm > 0.0) {
 		a.bpm = snapTempoToLoop(tempo.bpm, a.loopEnd - a.loopStart);
 		a.multiplier = foldMultiplier(a.bpm);
-		a.downbeat = a.loopStart + detectDownbeat(change, rate, a.bpm);
+		a.downbeat = a.loopStart + detectDownbeat(onsetSignal(looped), rate, a.bpm);
 		if (a.downbeat >= a.loopEnd) {
 			a.downbeat = a.loopStart;
 		}

@@ -40,6 +40,10 @@ double featureDistance(const Features &a, const Features &b);
 // 1. One shorter than the input.
 std::vector<double> changeSignal(const std::vector<Features> &frames);
 
+// The change signal with steps that brighten the picture weighed up: a
+// flash's onset, not its end, is the beat.
+std::vector<double> onsetSignal(const std::vector<Features> &frames);
+
 struct TempoEstimate {
 	double bpm = 0.0;        // 0 = none found
 	double confidence = 0.0; // normalised autocorrelation at the period, 0..1
@@ -55,7 +59,8 @@ struct LoopEstimate {
 };
 
 // The best loop end for a loop starting at frame 0, at least `minFrames`
-// long. Among near-equal seams the longest loop wins.
+// long. Among near-equal seams the longest loop wins; with no good seam,
+// the whole clip.
 LoopEstimate detectLoop(const std::vector<Features> &frames, int minFrames, int window = 8);
 
 // Seconds from the start of the change signal to the downbeat: the first
@@ -66,9 +71,10 @@ double detectDownbeat(const std::vector<double> &change, double rate, double bpm
 // [80, 160) BPM: a clip pulsing at 43 BPM plays as 86 with 2.
 double foldMultiplier(double bpm);
 
-// Tempo nudged so the loop holds a whole number of beats, for beat lock.
-// Unchanged if that would move it by more than `maxChange` (fraction).
-double snapTempoToLoop(double bpm, double loopSeconds, double maxChange = 0.04);
+// Tempo nudged so the loop holds a whole number of beats: measurement
+// noise off a clean tempo. Unchanged if that would move it by more than
+// `maxChange` (fraction); beat lock rounds the loop to whole beats anyway.
+double snapTempoToLoop(double bpm, double loopSeconds, double maxChange = 0.01);
 
 struct Analysis {
 	double bpm = 0.0;        // the visual tempo, 0 = none found

@@ -297,6 +297,17 @@ static void testDownbeat()
 	CHECK(near(detectDownbeat(change, 30.0, 120.0), 35.0 / 30.0, 0.02));
 	// No accents: the first beat.
 	CHECK(near(detectDownbeat(changeSignal(pulses(300, 15.0, 5.0)), 30.0, 120.0, 1), 5.0 / 30.0, 0.02));
+
+	// Two-frame flashes: the change into a flash and out of it are as big,
+	// but the beat is where it brightens.
+	std::vector<Features> flashes(300);
+	constexpr size_t kMean = 3 * kHistogramBins + 1;
+	for (int i = 0; i < 300; ++i) {
+		const bool lit = (i - 7) % 15 >= 0 && (i - 7) % 15 < 3 && i >= 7;
+		flashes[(size_t)i][0] = lit ? 1.0f : 0.0f;
+		flashes[(size_t)i][kMean] = lit ? 0.8f : 0.1f;
+	}
+	CHECK(near(detectDownbeat(onsetSignal(flashes), 30.0, 120.0, 1), 7.0 / 30.0, 0.02));
 }
 
 static std::vector<Features> cycle(int count, int period)
@@ -321,9 +332,16 @@ static void testLoop()
 	CHECK(l.end == 80);
 	CHECK(l.cost < 0.01);
 
+	// A ramp never comes back round: no seam is good, so the whole clip.
+	std::vector<Features> ramp(60);
+	for (size_t i = 0; i < ramp.size(); ++i) {
+		ramp[i][0] = 0.1f * (float)i;
+	}
+	CHECK(detectLoop(ramp, 10).end == 60);
+
 	CHECK(near(snapTempoToLoop(119.0, 8.0), 120.0));
-	CHECK(near(snapTempoToLoop(100.0, 8.0), 97.5));
-	CHECK(near(snapTempoToLoop(100.0, 8.0, 0.01), 100.0));
+	CHECK(near(snapTempoToLoop(100.0, 8.0, 0.04), 97.5));
+	CHECK(near(snapTempoToLoop(100.0, 8.0), 100.0));
 	CHECK(near(foldMultiplier(43.1), 2.0));
 	CHECK(near(foldMultiplier(129.0), 1.0));
 	CHECK(near(foldMultiplier(200.0), 0.5));
