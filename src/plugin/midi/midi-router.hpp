@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -102,6 +103,7 @@ private:
 	struct Queued {
 		std::string port;
 		midi::Message message;
+		uint64_t ns = 0; // when it arrived, so taps keep their timing through the queue
 	};
 
 	void syncPorts();
@@ -112,6 +114,7 @@ private:
 	std::optional<double> currentValue(const midi::Target &target) const;
 	void setValue(const midi::Target &target, double value);
 	void trigger(const midi::Target &target);
+	uint64_t messageNs_ = 0; // arrival of the message being applied
 	std::pair<double, double> range(const midi::Resolved &resolved) const;
 	void edited();
 

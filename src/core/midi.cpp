@@ -106,7 +106,7 @@ struct ParamEntry {
 	ParamInfo info;
 };
 
-const std::array<ParamEntry, 30> kParams = {{
+const std::array<ParamEntry, 34> kParams = {{
 	{Param::Opacity, {"opacity", "opacity", ParamKind::Continuous, 0, 1, false, true}},
 	{Param::Hue, {"hue", "hue", ParamKind::Continuous, -180, 180, false, true}},
 	{Param::Mute, {"mute", "mute", ParamKind::Switch, 0, 1, false, true}},
@@ -141,6 +141,11 @@ const std::array<ParamEntry, 30> kParams = {{
 	 {"previous_snapshot", "Previous snapshot", ParamKind::Trigger, 0, 1, false, false}},
 	{Param::BankUp, {"bank_up", "Bank up", ParamKind::Trigger, 0, 1, false, false}},
 	{Param::BankDown, {"bank_down", "Bank down", ParamKind::Trigger, 0, 1, false, false}},
+	{Param::TempoTap, {"tempo_tap", "Tempo: tap", ParamKind::Trigger, 0, 1, false, false}},
+	{Param::TempoResync, {"tempo_resync", "Tempo: resync (now is beat 1)", ParamKind::Trigger, 0, 1, false, false}},
+	{Param::TempoNudgeBack, {"tempo_nudge_back", "Tempo: nudge back", ParamKind::Trigger, 0, 1, false, false}},
+	{Param::TempoNudgeForward,
+	 {"tempo_nudge_forward", "Tempo: nudge forward", ParamKind::Trigger, 0, 1, false, false}},
 }};
 
 bool containsNoCase(const std::string &haystack, const std::string &needle)

@@ -2,6 +2,7 @@
 #include "plugin/midi/midi-store.hpp"
 #include "plugin/mixer/channel-manager.hpp"
 #include "plugin/module-paths.hpp"
+#include "plugin/tempo/tempo-service.hpp"
 
 #include <obs-module.h>
 #include <util/platform.h>
@@ -251,7 +252,7 @@ void MidiRouter::queueMessage(const std::string &port, const Message &message)
 	}
 	{
 		std::lock_guard lock(queueMutex_);
-		queue_.push_back({port, message});
+		queue_.push_back({port, message, os_gettime_ns()});
 	}
 	if (!drainQueued_.exchange(true)) {
 		QMetaObject::invokeMethod(this, &MidiRouter::drain, Qt::QueuedConnection);
@@ -306,6 +307,7 @@ void MidiRouter::drain()
 			continue;
 		}
 		QString what;
+		messageNs_ = q.ns;
 		for (const Resolved &r : resolved[i]) {
 			apply(r, q.message, &what);
 		}
@@ -579,6 +581,22 @@ void MidiRouter::trigger(const Target &t)
 		break;
 	case Param::BankDown:
 		setBank(config_.bank - 1);
+		break;
+	case Param::TempoTap:
+		if (auto *tempo = tempo::Service::instance()) {
+			tempo->tap(messageNs_ ? messageNs_ : tempo::Service::now());
+		}
+		break;
+	case Param::TempoResync:
+		if (auto *tempo = tempo::Service::instance()) {
+			tempo->resync();
+		}
+		break;
+	case Param::TempoNudgeBack:
+	case Param::TempoNudgeForward:
+		if (auto *tempo = tempo::Service::instance()) {
+			tempo->nudge(t.param == Param::TempoNudgeBack ? -0.05 : 0.05);
+		}
 		break;
 	default:
 		break;

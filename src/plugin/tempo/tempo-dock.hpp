@@ -36,6 +36,7 @@ private:
 	QComboBox *mode_;
 	QDoubleSpinBox *internalBpm_;
 	QSpinBox *quantum_;
+	QComboBox *launch_;
 	QVBoxLayout *inputRows_;
 	QTimer *timer_;
 	struct InputRow {

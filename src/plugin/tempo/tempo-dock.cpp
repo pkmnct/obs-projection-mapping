@@ -155,6 +155,16 @@ TempoDock::TempoDock(QWidget *parent) : QWidget(parent)
 	tempoRow->addWidget(internalBpm_, 1);
 	tempoRow->addWidget(quantum_);
 	form->addRow("Internal", tempoRow);
+
+	launch_ = new QComboBox;
+	launch_->addItem("Immediately", 0.0);
+	launch_->addItem("Next beat", 1.0);
+	launch_->addItem("Next 2 beats", 2.0);
+	launch_->addItem("Next bar", -1.0);
+	launch_->addItem("Next 2 bars", -2.0);
+	launch_->addItem("Next 4 bars", -4.0);
+	launch_->setToolTip("Snapshot recalls wait for this boundary, so changes land on the beat");
+	form->addRow("Launch", launch_);
 	root->addLayout(form);
 
 	auto *inputsBox = new QGroupBox("Inputs");
@@ -205,6 +215,12 @@ TempoDock::TempoDock(QWidget *parent) : QWidget(parent)
 			s->saveSettings();
 		}
 	});
+	connect(launch_, &QComboBox::currentIndexChanged, this, [this] {
+		if (Service *s = Service::instance()) {
+			s->setLaunchQuantize(launch_->currentData().toDouble());
+			s->saveSettings();
+		}
+	});
 	connect(settings, &QPushButton::clicked, this, &TempoDock::openSettings);
 
 	if (Service *s = Service::instance()) {
@@ -214,6 +230,8 @@ TempoDock::TempoDock(QWidget *parent) : QWidget(parent)
 		mode_->setCurrentIndex(std::max(0, index));
 		QSignalBlocker blockQuantum(quantum_);
 		quantum_->setValue(s->quantum());
+		QSignalBlocker blockLaunch(launch_);
+		launch_->setCurrentIndex(std::max(0, launch_->findData(s->launchQuantize())));
 	}
 	rebuildInputRows();
 

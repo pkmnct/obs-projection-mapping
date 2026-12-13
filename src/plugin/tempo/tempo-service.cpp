@@ -158,12 +158,14 @@ void Service::loadSettings()
 	obs_data_set_default_double(settings_, "internal_bpm", kDefaultBpm);
 	obs_data_set_default_int(settings_, "quantum", kDefaultQuantum);
 	obs_data_set_default_string(settings_, "mode", "auto");
+	obs_data_set_default_double(settings_, "launch_quantize", 0.0);
 
 	const uint64_t ns = now();
 	std::lock_guard lock(mutex_);
 	engine_.setQuantum((int)obs_data_get_int(settings_, "quantum"));
 	engine_.setInternalBpm(obs_data_get_double(settings_, "internal_bpm"), ns);
 	engine_.setMode(sourceFromKey(obs_data_get_string(settings_, "mode")));
+	launchQuantize_ = obs_data_get_double(settings_, "launch_quantize");
 }
 
 void Service::saveSettings()
@@ -177,6 +179,7 @@ void Service::saveSettings()
 		obs_data_set_int(settings_, "quantum", engine_.timeline().quantum());
 		const std::optional<Source> mode = engine_.mode();
 		obs_data_set_string(settings_, "mode", mode ? sourceKey(*mode) : "auto");
+		obs_data_set_double(settings_, "launch_quantize", launchQuantize_);
 	}
 
 	obs_data_t *hotkeys = obs_data_create();
@@ -303,7 +306,11 @@ void Service::observe(Source source, const Observation &observation)
 
 void Service::tap()
 {
-	const uint64_t ns = now();
+	tap(now());
+}
+
+void Service::tap(uint64_t ns)
+{
 	std::lock_guard lock(mutex_);
 	engine_.tap(ns);
 }
@@ -369,6 +376,31 @@ bool Service::live(Source source) const
 	const uint64_t ns = now();
 	std::lock_guard lock(mutex_);
 	return engine_.live(source, ns);
+}
+
+double Service::launchQuantize() const
+{
+	std::lock_guard lock(mutex_);
+	return launchQuantize_;
+}
+
+void Service::setLaunchQuantize(double value)
+{
+	std::lock_guard lock(mutex_);
+	launchQuantize_ = value;
+}
+
+int Service::msUntilLaunch() const
+{
+	const uint64_t ns = now();
+	std::lock_guard lock(mutex_);
+	if (launchQuantize_ == 0.0) {
+		return 0;
+	}
+	const Timeline &timeline = engine_.timeline();
+	const double interval = launchQuantize_ > 0.0 ? launchQuantize_ : -launchQuantize_ * timeline.quantum();
+	const uint64_t at = timeline.timeOfBeat(nextBoundary(timeline.beatAt(ns), interval));
+	return at > ns ? (int)((at - ns) / 1'000'000ull) : 0;
 }
 
 int Service::addTickListener(TickListener listener)

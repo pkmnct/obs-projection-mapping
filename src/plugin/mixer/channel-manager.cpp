@@ -1,4 +1,5 @@
 #include "plugin/mixer/channel-manager.hpp"
+#include "plugin/tempo/tempo-service.hpp"
 
 #include <obs-frontend-api.h>
 
@@ -1929,6 +1930,37 @@ void ChannelManager::stepSnapshot(int direction)
 }
 
 void ChannelManager::recallSnapshot(int index)
+{
+	if (!state_.configured || index < 0 || index >= (int)state_.snapshots.size()) {
+		return;
+	}
+	const tempo::Service *tempo = tempo::Service::instance();
+	const int wait = tempo ? tempo->msUntilLaunch() : 0;
+	if (wait <= 0) {
+		if (launchTimer_) {
+			launchTimer_->stop();
+		}
+		recallSnapshotNow(index);
+		return;
+	}
+	if (!launchTimer_) {
+		launchTimer_ = new QTimer(this);
+		launchTimer_->setSingleShot(true);
+		launchTimer_->setTimerType(Qt::PreciseTimer);
+		connect(launchTimer_, &QTimer::timeout, this, [this] {
+			if (pendingSnapshot_ >= 0 && pendingSnapshot_ < (int)state_.snapshots.size()) {
+				recallSnapshotNow(pendingSnapshot_);
+			}
+			pendingSnapshot_ = -1;
+		});
+	}
+	// Stepping counts from the waiting snapshot.
+	lastSnapshot_ = index;
+	pendingSnapshot_ = index;
+	launchTimer_->start(wait);
+}
+
+void ChannelManager::recallSnapshotNow(int index)
 {
 	if (!state_.configured || index < 0 || index >= (int)state_.snapshots.size()) {
 		return;

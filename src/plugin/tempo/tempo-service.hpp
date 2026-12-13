@@ -92,6 +92,8 @@ public:
 	void observe(Source source, const Observation &observation);
 
 	void tap();
+	// A tap heard at `ns` (e.g. when a MIDI message arrived).
+	void tap(uint64_t ns);
 	void setInternalBpm(double bpm);
 	void nudge(double beats);
 	void resync();
@@ -103,6 +105,14 @@ public:
 	int quantum() const;
 	SourceStatus status(Source source) const;
 	bool live(Source source) const;
+
+	// Launch quantize: snapshot recalls (and other launches) wait for the
+	// next boundary. Positive = beats, negative = bars, 0 = immediately.
+	double launchQuantize() const;
+	void setLaunchQuantize(double value);
+	// Milliseconds from now until the next launch boundary; 0 when
+	// launches are immediate.
+	int msUntilLaunch() const;
 
 	// UI thread.
 	const std::vector<std::unique_ptr<TempoInput>> &inputs() const { return inputs_; }
@@ -136,6 +146,7 @@ private:
 
 	mutable std::mutex mutex_;
 	Engine engine_;
+	double launchQuantize_ = 0.0;
 
 	obs_data_t *settings_ = nullptr;
 	std::vector<std::unique_ptr<TempoInput>> inputs_;

@@ -210,6 +210,8 @@ public:
 
 	void saveSnapshot(const std::string &name);
 	void overwriteSnapshot(int index);
+	// With launch quantize set in the Tempo dock, the recall waits for the
+	// next beat or bar; a newer recall replaces a waiting one.
 	void recallSnapshot(int index);
 	// Recalls the snapshot after (+1) or before (-1) the last one recalled.
 	void stepSnapshot(int direction);
@@ -298,6 +300,9 @@ private:
 	bool attaching_ = false;
 	std::atomic<unsigned> generation_ = 0; // bumped on collection change, cancels queued work
 	int lastSnapshot_ = -1;
+	void recallSnapshotNow(int index);
+	QTimer *launchTimer_ = nullptr;
+	int pendingSnapshot_ = -1;
 };
 
 } // namespace pm
