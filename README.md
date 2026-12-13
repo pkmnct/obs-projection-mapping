@@ -336,6 +336,36 @@ and on Windows with Windows MIDI Services (Windows 11), one port can serve
 both; with plain WinMM a port usually opens only once, so a clock port
 can't also be a controller.
 
+### Pro DJ Link
+
+The tempo clock can follow Pioneer CDJ and XDJ players on a Pro DJ Link
+network. Turn it on in the tempo settings (it is off by default, because
+listening opens UDP ports and the Windows firewall asks about them). Each
+beat a player sends sets the tempo (the track's BPM times the pitch) and
+the position in the bar. Players send beats only while they play tracks
+analysed by rekordbox.
+
+- **Follow**: **Auto** follows the tempo master, else the on-air deck, else
+  any playing deck, and stays with a deck while it keeps its place in that
+  order. Or pick player 1-6 to always follow it.
+- **Network**: the interface the players are on, or **Any**.
+- **Join as virtual player 7**: by default the plugin only listens to
+  broadcasts (keep-alives on port 50000, beats and the mixer's on-air
+  channels on 50001), which needs nothing from the network. Players report
+  which deck is master only in status packets sent to devices that join
+  the network, so following the master needs this. Without it, the on-air
+  deck (with a DJM connected) or a playing deck is followed.
+
+Running beside rekordbox: broadcasts reach every program that listens on
+the port, as long as each opened it for sharing; the plugin does. On
+Windows a program that opened the port without sharing keeps it to itself,
+and then the status line says the port is taken. Status packets on port
+50002 go to one program only, so the virtual player and rekordbox on the
+same computer can't both receive them.
+
+`prodj-probe` (built with the plugin; no OBS needed) lists interfaces and
+prints the beats of the player it would follow, with the same options.
+
 ### Roadmap
 
 1. MIDI feedback: LEDs and motor faders following the mixer, and pad lights
