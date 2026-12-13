@@ -145,6 +145,41 @@ find_package(libobs REQUIRED)
 find_package(obs-frontend-api REQUIRED)
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
+# FFmpeg for the Clip source: the headers and import libraries from the
+# OBS prebuilt dependencies. At run time the plugin uses the libraries OBS
+# itself loads (bin/64bit on Windows, OBS.app/Contents/Frameworks on macOS).
+# An OBS checkout can hold several dependency packages: the newest is the
+# one its current build uses.
+set(_pm_ffmpeg_hints ${_obs_deps})
+list(SORT _pm_ffmpeg_hints ORDER DESCENDING)
+find_path(PM_FFMPEG_INCLUDE_DIR libavcodec/avcodec.h HINTS ${_pm_ffmpeg_hints} PATH_SUFFIXES include NO_DEFAULT_PATH)
+find_path(PM_FFMPEG_INCLUDE_DIR libavcodec/avcodec.h PATH_SUFFIXES include REQUIRED)
+set(_pm_ffmpeg_libraries "")
+foreach(_lib IN ITEMS avcodec avformat avutil swscale)
+  find_library(PM_FFMPEG_${_lib}_LIBRARY ${_lib} HINTS ${_pm_ffmpeg_hints} PATH_SUFFIXES lib NO_DEFAULT_PATH)
+  find_library(PM_FFMPEG_${_lib}_LIBRARY ${_lib} PATH_SUFFIXES lib REQUIRED)
+  list(APPEND _pm_ffmpeg_libraries "${PM_FFMPEG_${_lib}_LIBRARY}")
+endforeach()
+add_library(pm-ffmpeg INTERFACE)
+target_include_directories(pm-ffmpeg SYSTEM INTERFACE "${PM_FFMPEG_INCLUDE_DIR}")
+target_link_libraries(pm-ffmpeg INTERFACE ${_pm_ffmpeg_libraries})
+
+# Clip decoding, frame cache and analysis: FFmpeg and libobs only, so the
+# media tests can run them without the frontend or Qt.
+add_library(
+  clip-media
+  STATIC
+  src/plugin/clip/clip-analyzer.cpp
+  src/plugin/clip/clip-analyzer.hpp
+  src/plugin/clip/clip-cache.cpp
+  src/plugin/clip/clip-cache.hpp
+  src/plugin/clip/clip-decoder.cpp
+  src/plugin/clip/clip-decoder.hpp
+)
+# FFmpeg first: libobs's own include path can hold an older dependency
+# package's FFmpeg headers.
+target_link_libraries(clip-media PUBLIC pm-ffmpeg projection-core OBS::libobs)
+
 add_library(obs-projection-mapping MODULE)
 target_sources(
   obs-projection-mapping
@@ -184,6 +219,8 @@ target_sources(
     src/plugin/tempo/tempo-inputs.cpp
     src/plugin/tempo/tempo-service.cpp
     src/plugin/tempo/tempo-service.hpp
+    src/plugin/clip/clip-source.cpp
+    src/plugin/clip/clip-source.hpp
 )
 set_target_properties(obs-projection-mapping PROPERTIES AUTOMOC ON PREFIX "")
 target_compile_definitions(obs-projection-mapping PRIVATE PM_VERSION="${PROJECT_VERSION}")
@@ -251,6 +288,7 @@ target_link_libraries(
   obs-projection-mapping
   PRIVATE projection-core projection-store midi-input OBS::libobs OBS::obs-frontend-api Qt6::Widgets
 )
+target_link_libraries(obs-projection-mapping PRIVATE clip-media)
 
 if(BUILD_TESTING)
   add_executable(layout-store-tests tests/layout-store-tests.cpp)
@@ -262,6 +300,10 @@ if(BUILD_TESTING)
   add_executable(midi-store-tests tests/midi-store-tests.cpp)
   target_link_libraries(midi-store-tests PRIVATE projection-store)
   add_test(NAME midi-store-tests COMMAND midi-store-tests)
+  add_executable(clip-media-tests tests/clip-media-tests.cpp)
+  target_link_libraries(clip-media-tests PRIVATE clip-media)
+  add_test(NAME clip-media-tests COMMAND clip-media-tests)
+  set_tests_properties(clip-media-tests PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
   if(WIN32)
     # obs.dll is in the SDK; its own dependencies (FFmpeg, zlib, ...) are in
     # the OBS prebuilt dependencies. Without them Windows shows a loader
@@ -273,6 +315,7 @@ if(BUILD_TESTING)
       endif()
     endforeach()
     set_tests_properties(layout-store-tests mixer-store-tests midi-store-tests PROPERTIES ENVIRONMENT_MODIFICATION "${_test_path}")
+    set_tests_properties(clip-media-tests PROPERTIES ENVIRONMENT_MODIFICATION "${_test_path}")
   elseif(APPLE)
     # libobs links FFmpeg and friends through @rpath, which resolves into the
     # OBS prebuilt dependencies.
@@ -283,6 +326,7 @@ if(BUILD_TESTING)
       endif()
     endforeach()
     set_tests_properties(layout-store-tests mixer-store-tests midi-store-tests PROPERTIES ENVIRONMENT_MODIFICATION "${_test_path}")
+    set_tests_properties(clip-media-tests PROPERTIES ENVIRONMENT_MODIFICATION "${_test_path}")
   endif()
 endif()
 
