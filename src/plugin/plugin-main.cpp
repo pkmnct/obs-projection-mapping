@@ -7,6 +7,8 @@
 #include "plugin/mixer/mixer-dock.hpp"
 #include "plugin/mixer/mixer-store.hpp"
 #include "plugin/midi/midi-router.hpp"
+#include "plugin/tempo/beat-modulate-filter.hpp"
+#include "plugin/tempo/tempo-dock.hpp"
 #include "plugin/tempo/tempo-service.hpp"
 
 #include <obs-frontend-api.h>
@@ -290,6 +292,7 @@ bool obs_module_load(void)
 	}
 
 	pm::tempo::Service::startup();
+	pm::tempo::registerBeatModulateFilter();
 
 	auto *mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	controller = new pm::MappingController(mainWindow);
@@ -322,6 +325,12 @@ bool obs_module_load(void)
 				 [mainWindow] { pm::resetVjLayout(mainWindow); });
 		QObject::connect(mixerDock, &pm::MixerDock::panelsRequested, mainWindow,
 				 [mainWindow] { pm::showSplitDocks(mainWindow); });
+	}
+
+	auto *tempoDock = new pm::tempo::TempoDock(mainWindow);
+	if (!obs_frontend_add_dock_by_id("pm-tempo", "Tempo", tempoDock)) {
+		blog(LOG_ERROR, "[projection-mapping] could not add the Tempo dock");
+		delete tempoDock;
 	}
 
 	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("Projection Mapping Editor"));
