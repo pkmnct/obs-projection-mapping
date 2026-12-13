@@ -309,14 +309,79 @@ ports.
    instead of external shader files.
 3. An Arena-style clip grid per channel, decks, per-clip presets and media
    cue points.
-4. Tempo (tap, Ableton Link, MIDI clock) and modulators (LFOs, audio and
-   beat envelopes) for any parameter, tempo-synced crossfades and autopilot.
+4. More tempo: modulators on mixer controls (audio envelopes), tempo-synced
+   crossfades and autopilot. (The clock, its inputs and Beat Modulate are
+   in; see Tempo.)
 5. An A/B crossfader.
 6. Solo and a cue output: any lane's pre-fader preview on the console
    display through projection mapping.
 7. Native OSC. obs-websocket already works, since channels are ordinary
    scenes and filters.
 8. Routing channels to projection-mapping slices and outputs.
+
+## Tempo
+
+One beat clock runs inside OBS for the whole plugin. It follows your DJ
+gear or software when it can, and keeps time on its own when it can't.
+Clips, the Beat Modulate filter and quantized snapshot recalls all read it,
+and so can other plugins and scripts.
+
+### The Tempo dock
+
+**Docks > Tempo** shows the BPM, the input driving the clock and the beat
+in the bar (beat 1 is marked). From there:
+
+- **Tap**: tap the beat. The first tap of a series is beat 1 of the bar.
+  While an external input drives the clock, a tap only marks beat 1.
+- **Resync**: now is beat 1. **<** and **>** nudge the beat.
+- **Follow**: **Auto** follows the first live input, in this order: Pro DJ
+  Link, Ableton Link, MIDI clock, audio. Or pick one input. When nothing
+  is live, the internal tempo carries on at the last tempo heard.
+- **Internal**: the tempo and beats per bar used when no input drives.
+- **Launch**: snapshot recalls wait for the next beat or bar, so changes
+  land on the beat (Immediately turns it off).
+- **Inputs**: each input's status; green drives the clock, amber is live.
+  **Settings...** sets them up.
+
+Tap, resync and nudge are hotkeys (**Settings > Hotkeys**, "Tempo: ...")
+and MIDI targets (**MIDI... > Mappings**). A tap sent by MIDI is timed
+from when the message arrived.
+
+Tempo settings are per machine
+(`plugin_config/obs-projection-mapping/tempo.json`).
+
+### Beat Modulate filter
+
+Add **Beat Modulate** to any source (camera, image, browser, scene) to
+move something on the beat. An LFO sweeps between **Low** and **High**
+every chosen length (1/16 beat to 64 beats), shaped as sine, triangle,
+saw, square, pulse (a flash that decays) or random. It modulates:
+
+- **Opacity**, **Brightness** or **Zoom in**, in percent, drawn by the
+  filter itself, or
+- **a setting** of the source or of another filter on it: any number, such
+  as a colour correction's hue, a shader parameter or a crop. Low and High
+  are then in that setting's own units.
+
+Stack several to combine them. Phase offsets let two filters alternate.
+
+### For other plugins and scripts
+
+The clock is on libobs's global proc and signal handlers:
+
+```
+proc   void pm_tempo_get(out float bpm, out float beat, out int quantum,
+                         out string source, out bool playing)
+proc   void pm_tempo_tap()
+proc   void pm_tempo_resync()
+proc   void pm_tempo_set_bpm(in float bpm)
+proc   void pm_tempo_nudge(in float beats)
+signal void pm_tempo_beat(int beat, int beat_in_bar, int bar, float bpm)
+signal void pm_tempo_bar(int bar, float bpm)
+```
+
+`beat` counts beats on a continuous timeline, and bars start on multiples
+of `quantum`. The signals fire on the graphics thread.
 
 ## Building from source
 
