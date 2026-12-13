@@ -30,7 +30,7 @@ class BeatIndicator : public QWidget {
 public:
 	explicit BeatIndicator(QWidget *parent = nullptr) : QWidget(parent)
 	{
-		setMinimumHeight(14);
+		setMinimumHeight(18);
 		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 	}
 
@@ -46,7 +46,7 @@ public:
 		update();
 	}
 
-	QSize sizeHint() const override { return {160, 14}; }
+	QSize sizeHint() const override { return {160, 18}; }
 
 protected:
 	void paintEvent(QPaintEvent *) override
@@ -58,12 +58,14 @@ protected:
 		const QColor accent = live_ ? QColor(80, 200, 120) : QColor(90, 150, 220);
 		for (int i = 0; i < quantum_; ++i) {
 			const QRectF box(i * (w + gap), 0, w, height());
-			QColor fill = palette().color(QPalette::Mid);
+			// The unlit boxes are a faint tint of the text colour, which shows
+			// on light and dark themes alike.
+			QColor fill = palette().color(QPalette::Text);
+			fill.setAlphaF(0.15f);
 			if (i == beat_) {
-				const double level = 1.0 - phase_ * 0.7;
-				fill = QColor::fromRgbF(fill.redF() + (accent.redF() - fill.redF()) * level,
-							fill.greenF() + (accent.greenF() - fill.greenF()) * level,
-							fill.blueF() + (accent.blueF() - fill.blueF()) * level);
+				// Bright on the beat, fading over it.
+				fill = accent;
+				fill.setAlphaF((float)(1.0 - phase_ * 0.7));
 			}
 			p.setPen(Qt::NoPen);
 			p.setBrush(fill);
@@ -102,10 +104,9 @@ TempoDock::TempoDock(QWidget *parent) : QWidget(parent)
 
 	auto *top = new QHBoxLayout;
 	bpm_ = new QLabel("---.-");
-	QFont big = bpm_->font();
-	big.setPointSizeF(big.pointSizeF() * 2.2);
-	big.setBold(true);
-	bpm_->setFont(big);
+	// A style sheet, not setFont: OBS's theme sets label fonts by style
+	// sheet, which wins over a widget font.
+	bpm_->setStyleSheet("font-size: 24pt; font-weight: bold;");
 	bpm_->setToolTip("Tempo in beats per minute");
 	source_ = new QLabel;
 	source_->setToolTip("The input driving the clock");
