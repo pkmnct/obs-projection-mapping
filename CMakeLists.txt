@@ -55,6 +55,18 @@ endif()
 # dependency.
 add_library(projection-core STATIC src/core/geometry.cpp src/core/layout.cpp src/core/mixer.cpp src/core/midi.cpp src/core/tempo.cpp)
 target_include_directories(projection-core PUBLIC src)
+target_sources(projection-core PRIVATE src/core/prodj.cpp src/core/prodj.hpp)
+
+# Pro DJ Link listener: UDP sockets over the core's packet parsing. No OBS
+# or Qt, so prodj-probe builds with the core too.
+add_library(prodj-listener STATIC src/plugin/tempo/prodj-listener.cpp src/plugin/tempo/prodj-listener.hpp)
+find_package(Threads REQUIRED)
+target_link_libraries(prodj-listener PUBLIC projection-core Threads::Threads)
+if(WIN32)
+  target_link_libraries(prodj-listener PRIVATE ws2_32 iphlpapi)
+endif()
+add_executable(prodj-probe tools/prodj-probe.cpp)
+target_link_libraries(prodj-probe PRIVATE prodj-listener)
 
 # MIDI input: ports, hot-plug and message parsing on top of libremidi. No
 # OBS or Qt, so it builds (with midi-probe) on any platform.
@@ -78,6 +90,9 @@ if(BUILD_TESTING)
   add_executable(tempo-tests tests/tempo-tests.cpp)
   target_link_libraries(tempo-tests PRIVATE projection-core)
   add_test(NAME tempo-tests COMMAND tempo-tests)
+  add_executable(prodj-tests tests/prodj-tests.cpp)
+  target_link_libraries(prodj-tests PRIVATE projection-core)
+  add_test(NAME prodj-tests COMMAND prodj-tests)
 endif()
 
 if(NOT PM_BUILD_PLUGIN)
@@ -180,6 +195,8 @@ target_sources(
     src/plugin/tempo/tempo-inputs.cpp
     src/plugin/tempo/tempo-service.cpp
     src/plugin/tempo/tempo-service.hpp
+    src/plugin/tempo/prodj-input.cpp
+    src/plugin/tempo/prodj-input.hpp
 )
 set_target_properties(obs-projection-mapping PROPERTIES AUTOMOC ON PREFIX "")
 target_compile_definitions(obs-projection-mapping PRIVATE PM_VERSION="${PROJECT_VERSION}")
@@ -247,6 +264,7 @@ target_link_libraries(
   obs-projection-mapping
   PRIVATE projection-core projection-store midi-input OBS::libobs OBS::obs-frontend-api Qt6::Widgets
 )
+target_link_libraries(obs-projection-mapping PRIVATE prodj-listener)
 
 if(BUILD_TESTING)
   add_executable(layout-store-tests tests/layout-store-tests.cpp)

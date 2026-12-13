@@ -6,6 +6,7 @@
   or Qt dependency (unit tested)
 - `src/plugin/` - OBS module: dock, output windows, renderer, persistence
 - `src/plugin/mixer/` - VJ Mixer: channel manager, dock, preview atlas
+- `src/plugin/tempo/` - the tempo service and its inputs (Pro DJ Link)
 - `src/plugin/midi/` - MIDI input (libremidi), routing to the mixer, the
   MIDI dialog, profiles and import from obs-midi-mg
 - `data/effects/projection.effect` - slice mapping shader
@@ -13,7 +14,7 @@
 - `tests/` - core tests, and save/load tests (layout, mixer, MIDI) against
   libobs
 - `tools/` - `midi-probe` (lists MIDI ports and prints messages, no OBS
-  needed)
+  needed), `prodj-probe` (prints the beats of Pro DJ Link players)
 - `scripts/setup-obs-sdk.ps1`, `scripts/setup-obs-sdk.sh` - fetch and build the OBS SDK into `.deps` (Windows, macOS)
 - `buildspec.json` - the OBS version the plugin builds against
 
