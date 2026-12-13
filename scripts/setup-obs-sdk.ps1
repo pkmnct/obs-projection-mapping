@@ -126,7 +126,11 @@ Push-Location $srcDir
 try {
     Invoke-Native cmake @('--preset', 'windows-x64',
         '-DENABLE_PLUGINS=OFF', '-DENABLE_FRONTEND=OFF', '-DENABLE_BROWSER=OFF', '-DENABLE_SCRIPTING=OFF',
-        "-DOBS_VERSION_OVERRIDE=$($spec.version)")
+        "-DOBS_VERSION_OVERRIDE=$($spec.version)",
+        # OBS builds with warnings as errors; a newer compiler than OBS was
+        # tested with (MSVC 19.52) warns in libobs and stops the build. This
+        # only builds the SDK we link against, so its warnings don't matter.
+        '-DCMAKE_COMPILE_WARNING_AS_ERROR=OFF')
     Invoke-Native cmake @('--build', 'build_x64', '--config', $Configuration, '--target', 'obs-frontend-api', '--parallel')
     if (Test-Path $sdkDir) { Remove-Item -Recurse -Force $sdkDir }
     Invoke-Native cmake @('--install', 'build_x64', '--config', $Configuration, '--component', 'Development', '--prefix', $sdkDir)
