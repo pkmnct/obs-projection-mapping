@@ -79,6 +79,10 @@ MIDI input (`PM_BUILD_MIDI`, on by default) fetches
 configure time; it needs no OBS or Qt, so the core presets build it and
 `midi-probe` too, on Windows, macOS and Linux (ALSA headers optional).
 
+The plugin build also fetches [Ableton Link](https://github.com/Ableton/link)
+(header-only, pinned by commit, with its asio submodule) and builds
+`link-probe`, which joins the Link session and prints what the plugin sees.
+
 ## Running it
 
 Install into an OBS that matches `buildspec.json` (or is newer). To test

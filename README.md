@@ -301,6 +301,43 @@ To find out what a controller sends, use the monitor, or run
 lists ports, and `midi-probe mpd24` prints every message from matching
 ports.
 
+### Ableton Link
+
+The tempo clock joins the [Ableton Link](https://www.ableton.com/link/)
+session on the local network (on by default; tempo settings). While any
+other Link app is in the session (Ableton Live, Traktor, Rekordbox, Serato,
+phone apps) the clock follows its tempo and beat exactly, with bars at the
+plugin's beats per bar. Alone in the session it reports nothing, so the
+clock falls back to the next input or the internal tempo.
+
+- **Start/stop sync** (off by default) follows the session's play state;
+  the other apps need it on too.
+- **Send tempo changes to the session** (on by default): when the internal
+  tempo drives the clock (no peers, or the clock set to Internal), a tempo
+  typed, tapped or set here is sent to the session, so the plugin can lead.
+  A tempo heard from an input is never sent back.
+
+`link-probe` (built with the plugin; no OBS needed) joins the session and
+prints the peers, tempo and beat as the plugin sees them;
+`link-probe --tempo 128` is a peer that sets the session to 128 BPM.
+
+### MIDI clock
+
+The tempo clock follows MIDI clock (24 pulses per beat) from one input
+port, chosen in the tempo settings: a DJ mixer, CDJ, drum machine or DAW.
+The tempo is fitted over the last four beats, so a jittery clock still
+reads steady, and a tempo change is followed within a beat. **Start** makes
+the next pulse beat 1 of a bar and **song position** sets the position;
+**stop** pauses beats, and a clock that keeps running while stopped still
+gives the tempo. Without either, beats are counted from the first pulse.
+
+The clock port is opened apart from the mixer's controllers. On macOS,
+and on Windows with Windows MIDI Services (Windows 11), one port can serve
+both; with plain WinMM a port usually opens only once, so a clock port
+can't also be a controller. On Windows, libremidi 5.4.3 drops start, continue and stop
+(clock and song position arrive), so beats are counted from the first
+pulse or the last song position there.
+
 ### Roadmap
 
 1. MIDI feedback: LEDs and motor faders following the mixer, and pad lights
@@ -324,4 +361,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-GPL-3.0, see [LICENSE](LICENSE).
+GPL-3.0, see [LICENSE](LICENSE). Bundles
+[Ableton Link](https://github.com/Ableton/link) (GPL-2.0-or-later, used
+under GPL-3.0) and [libremidi](https://github.com/celtera/libremidi).

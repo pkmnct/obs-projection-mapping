@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -34,12 +35,20 @@ class MidiInput {
 public:
 	using MessageCallback = std::function<void(const std::string &port, const Message &message)>;
 	using ChangeCallback = std::function<void()>;
+	// Clock, start, continue, stop and song position bytes (status first),
+	// with their arrival time in std::chrono::steady_clock nanoseconds.
+	using RealtimeCallback =
+		std::function<void(const std::string &port, std::span<const uint8_t> bytes, int64_t steadyNs)>;
 
 	MidiInput(MessageCallback onMessage, ChangeCallback onPortsChanged);
 	~MidiInput();
 
 	MidiInput(const MidiInput &) = delete;
 	MidiInput &operator=(const MidiInput &) = delete;
+
+	// Also passes realtime messages (MIDI clock) of ports opened from now
+	// on to `onRealtime`. Channel messages still go to the message callback.
+	void setRealtimeCallback(RealtimeCallback onRealtime);
 
 	// Input port names available now.
 	std::vector<std::string> availablePorts() const;
@@ -58,6 +67,7 @@ public:
 private:
 	MessageCallback onMessage_;
 	ChangeCallback onPortsChanged_;
+	RealtimeCallback onRealtime_;
 	std::unique_ptr<libremidi::observer> observer_;
 	std::map<std::string, std::unique_ptr<libremidi::midi_in>> open_;
 	std::map<std::string, std::string> errors_;
