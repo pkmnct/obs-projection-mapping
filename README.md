@@ -334,9 +334,7 @@ gives the tempo. Without either, beats are counted from the first pulse.
 The clock port is opened apart from the mixer's controllers. On macOS,
 and on Windows with Windows MIDI Services (Windows 11), one port can serve
 both; with plain WinMM a port usually opens only once, so a clock port
-can't also be a controller. On Windows, libremidi 5.4.3 drops start, continue and stop
-(clock and song position arrive), so beats are counted from the first
-pulse or the last song position there.
+can't also be a controller.
 
 ### Roadmap
 

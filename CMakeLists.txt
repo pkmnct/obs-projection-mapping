@@ -32,6 +32,9 @@ if(PM_BUILD_MIDI)
     libremidi
     GIT_REPOSITORY https://github.com/celtera/libremidi.git
     GIT_TAG 390707b5d18b590509e823386f03fa712ef6ac1b # v5.4.3
+    # Lets MIDI Start/Continue/Stop through on WinMM (fixed upstream after v5.4.3).
+    PATCH_COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=<SOURCE_DIR> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patch-libremidi.cmake
+    UPDATE_DISCONNECTED ON
     EXCLUDE_FROM_ALL # linked statically; keeps its headers out of our install
   )
   FetchContent_MakeAvailable(libremidi)
