@@ -1,6 +1,8 @@
 #include "plugin/tempo/beat-modulate-filter.hpp"
 
+#include "core/audio-analysis.hpp"
 #include "core/tempo.hpp"
+#include "plugin/audio/audio-feed.hpp"
 #include "plugin/module-paths.hpp"
 #include "plugin/tempo/tempo-service.hpp"
 
@@ -9,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -56,7 +59,16 @@ struct Filter {
 	gs_eparam_t *zoomParam = nullptr;
 
 	Target target = Target::Opacity;
+	bool audioMode = false; // the modulator is an audio band, not the beat LFO
 	Lfo lfo;
+
+	// Audio modulator: a feed shared with every other consumer of the
+	// source, and this filter's own band, envelope and shaping.
+	std::shared_ptr<pm::audio::Feed> feed;
+	std::string feedKey;
+	uint64_t cursor = 0;
+	pm::audio::AudioModulator audio;
+	pm::audio::Shaper shaper;
 	double low = 0.0, high = 100.0;
 	std::string owner; // filter name; empty = the source itself
 	std::string setting;
@@ -66,9 +78,50 @@ struct Filter {
 	double lastWritten = NAN;
 };
 
+constexpr const char *kModBeat = "beat";
+constexpr const char *kModAudio = "audio";
+constexpr const char *kFollowLevel = "level";
+constexpr const char *kFollowPeaks = "peaks";
+
+void updateAudio(Filter *f, obs_data_t *settings)
+{
+	using namespace pm::audio;
+	ModulatorConfig m;
+	const Band band = bandFromKey(obs_data_get_string(settings, "audio_band"));
+	m.range = bandRange(band, obs_data_get_double(settings, "audio_low_cut"),
+			    obs_data_get_double(settings, "audio_high_cut"),
+			    {obs_data_get_double(settings, "audio_band_lo"), obs_data_get_double(settings, "audio_band_hi")});
+	m.onset = std::strcmp(obs_data_get_string(settings, "audio_follow"), kFollowPeaks) == 0;
+	m.envelope.attackMs = obs_data_get_double(settings, "audio_attack");
+	m.envelope.releaseMs = obs_data_get_double(settings, "audio_release");
+	m.envelope.gainDb = obs_data_get_double(settings, "audio_gain");
+	m.envelope.gate = obs_data_get_double(settings, "audio_gate") / 100.0;
+	m.onsetSensitivity = obs_data_get_double(settings, "audio_sensitivity") / 100.0;
+	f->audio.configure(m);
+
+	// The feed is only held while the filter uses audio.
+	const std::string key = obs_data_get_string(settings, "audio_source");
+	if (!f->audioMode) {
+		f->feed.reset();
+		f->feedKey.clear();
+	} else if (!f->feed || key != f->feedKey) {
+		f->feed = Feed::acquire(key);
+		f->feedKey = key;
+		f->cursor = 0;
+		f->audio.reset();
+	}
+}
+
 void update(void *data, obs_data_t *settings)
 {
 	auto *f = static_cast<Filter *>(data);
+	f->audioMode = std::strcmp(obs_data_get_string(settings, "mod_source"), kModAudio) == 0;
+	updateAudio(f, settings);
+	pm::audio::ShapeConfig shape;
+	shape.amount = obs_data_get_double(settings, "amount") / 100.0;
+	shape.curve = obs_data_get_double(settings, "curve");
+	shape.smoothingMs = obs_data_get_double(settings, "smoothing");
+	f->shaper.configure(shape);
 	f->target = targetFromKey(obs_data_get_string(settings, "target"));
 	f->lfo.shape = shapeFromKey(obs_data_get_string(settings, "shape")).value_or(Shape::Sine);
 	f->lfo.periodBeats = obs_data_get_double(settings, "rate");
@@ -167,12 +220,25 @@ void writeSetting(Filter *f)
 	f->lastWritten = f->value;
 }
 
-void tick(void *data, float)
+void tick(void *data, float seconds)
 {
 	auto *f = static_cast<Filter *>(data);
-	Service *service = Service::instance();
-	const double beat = service ? service->snapshot().beat : 0.0;
-	f->value = f->low + (f->high - f->low) * lfoValue(f->lfo, beat);
+	double modulation;
+	if (f->audioMode) {
+		// Every analysis frame since the last tick steps the envelope,
+		// so a kick shorter than a video frame still registers.
+		if (f->feed) {
+			const double dt = f->feed->frameSeconds();
+			f->feed->read(f->cursor, [&](const pm::audio::SpectrumFrame &frame) { f->audio.process(frame, dt); });
+		}
+		modulation = f->audio.value();
+	} else {
+		Service *service = Service::instance();
+		const double beat = service ? service->snapshot().beat : 0.0;
+		modulation = lfoValue(f->lfo, beat);
+	}
+	modulation = f->shaper.process(modulation, seconds);
+	f->value = f->low + (f->high - f->low) * modulation;
 	if (f->target == Target::Setting) {
 		writeSetting(f);
 	}
@@ -251,12 +317,34 @@ bool targetModified(obs_properties_t *props, obs_property_t *, obs_data_t *setti
 	return true;
 }
 
+// Shows the settings of the chosen modulator, and of the chosen shape or band.
 bool shapeModified(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
 {
+	const bool audio = std::strcmp(obs_data_get_string(settings, "mod_source"), kModAudio) == 0;
 	const Shape shape = shapeFromKey(obs_data_get_string(settings, "shape")).value_or(Shape::Sine);
-	obs_property_set_visible(obs_properties_get(props, "width"), shape == Shape::Square || shape == Shape::Pulse);
-	obs_property_set_visible(obs_properties_get(props, "seed"),
-				 shape == Shape::Random || shape == Shape::SmoothRandom);
+	auto show = [&](const char *name, bool visible) {
+		if (obs_property_t *p = obs_properties_get(props, name)) {
+			obs_property_set_visible(p, visible);
+		}
+	};
+	for (const char *name : {"shape", "rate", "phase"}) {
+		show(name, !audio);
+	}
+	show("width", !audio && (shape == Shape::Square || shape == Shape::Pulse));
+	show("seed", !audio && (shape == Shape::Random || shape == Shape::SmoothRandom));
+
+	const pm::audio::Band band = pm::audio::bandFromKey(obs_data_get_string(settings, "audio_band"));
+	const bool peaks = std::strcmp(obs_data_get_string(settings, "audio_follow"), kFollowPeaks) == 0;
+	for (const char *name : {"audio_source", "audio_band", "audio_follow", "audio_attack", "audio_release",
+				 "audio_gain", "audio_gate", "audio_status"}) {
+		show(name, audio);
+	}
+	show("audio_low_cut", audio && (band == pm::audio::Band::Lows || band == pm::audio::Band::Mids));
+	show("audio_high_cut", audio && (band == pm::audio::Band::Mids || band == pm::audio::Band::Highs));
+	show("audio_band_lo", audio && band == pm::audio::Band::Custom);
+	show("audio_band_hi", audio && band == pm::audio::Band::Custom);
+	show("audio_sensitivity", audio && peaks);
+	show("audio_attack", audio && !peaks);
 	return true;
 }
 
@@ -271,6 +359,12 @@ obs_properties_t *properties(void *data)
 {
 	auto *f = static_cast<Filter *>(data);
 	obs_properties_t *props = obs_properties_create();
+
+	obs_property_t *modSource = obs_properties_add_list(props, "mod_source", "Driven by", OBS_COMBO_TYPE_LIST,
+							     OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(modSource, "The beat (LFO on the tempo clock)", kModBeat);
+	obs_property_list_add_string(modSource, "Audio (a band of the music)", kModAudio);
+	obs_property_set_modified_callback(modSource, shapeModified);
 
 	obs_property_t *target = obs_properties_add_list(props, "target", "Modulate", OBS_COMBO_TYPE_LIST,
 							  OBS_COMBO_FORMAT_STRING);
@@ -317,13 +411,70 @@ obs_properties_t *properties(void *data)
 	obs_properties_add_float_slider(props, "phase", "Phase (part of the period)", 0.0, 1.0, 0.01);
 	obs_properties_add_float_slider(props, "width", "Width (part of the period)", 0.01, 1.0, 0.01);
 	obs_properties_add_int(props, "seed", "Random seed", 0, 9999, 1);
-	obs_properties_add_float(props, "low", "Low", -100000.0, 100000.0, 0.1);
-	obs_properties_add_float(props, "high", "High", -100000.0, 100000.0, 0.1);
+
+	obs_property_t *audioSource = obs_properties_add_list(props, "audio_source", "Audio source", OBS_COMBO_TYPE_LIST,
+							       OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(audioSource, "Master mix (everything OBS outputs)", "");
+	for (const auto &[sourceName, uuid] : pm::audio::Feed::sourceChoices()) {
+		obs_property_list_add_string(audioSource, sourceName.c_str(), uuid.c_str());
+	}
+	if (f->audioMode && f->feed) {
+		const std::string status = f->feed->statusText();
+		obs_properties_add_text(props, "audio_status", status.c_str(), OBS_TEXT_INFO);
+	}
+	obs_property_t *band = obs_properties_add_list(props, "audio_band", "Band", OBS_COMBO_TYPE_LIST,
+							OBS_COMBO_FORMAT_STRING);
+	for (pm::audio::Band b : {pm::audio::Band::Lows, pm::audio::Band::Mids, pm::audio::Band::Highs,
+				  pm::audio::Band::Overall, pm::audio::Band::Custom}) {
+		obs_property_list_add_string(band, pm::audio::bandLabel(b), pm::audio::bandKey(b));
+	}
+	obs_property_set_modified_callback(band, shapeModified);
+	obs_property_t *follow = obs_properties_add_list(props, "audio_follow", "Follow", OBS_COMBO_TYPE_LIST,
+							  OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(follow, "The level (envelope)", kFollowLevel);
+	obs_property_list_add_string(follow, "Peaks (a hit fires, then fades)", kFollowPeaks);
+	obs_property_set_modified_callback(follow, shapeModified);
+	obs_properties_add_float(props, "audio_low_cut", "Lows end at (Hz)", 40.0, 2000.0, 10.0);
+	obs_properties_add_float(props, "audio_high_cut", "Highs start at (Hz)", 500.0, 16000.0, 100.0);
+	obs_properties_add_float(props, "audio_band_lo", "From (Hz)", 20.0, 20000.0, 10.0);
+	obs_properties_add_float(props, "audio_band_hi", "To (Hz)", 20.0, 20000.0, 100.0);
+	obs_properties_add_float_slider(props, "audio_attack", "Attack (ms)", 0.0, 500.0, 1.0);
+	obs_properties_add_float_slider(props, "audio_release", "Release / fade (ms)", 0.0, 2000.0, 5.0);
+	obs_properties_add_float_slider(props, "audio_gain", "Gain (dB)", -30.0, 40.0, 0.5);
+	obs_properties_add_float_slider(props, "audio_gate", "Gate / threshold (%)", 0.0, 95.0, 1.0);
+	obs_properties_add_float_slider(props, "audio_sensitivity", "Peak sensitivity (%)", 0.0, 100.0, 1.0);
+
+	obs_properties_add_float(props, "low", "Low (at no modulation)", -100000.0, 100000.0, 0.1);
+	obs_properties_add_float(props, "high", "High (at full modulation)", -100000.0, 100000.0, 0.1);
+	obs_properties_add_float_slider(props, "amount", "Amount (%)", 0.0, 200.0, 1.0);
+	obs_properties_add_float_slider(props, "curve", "Curve (- eases out, + eases in)", -1.0, 1.0, 0.05);
+	obs_properties_add_float_slider(props, "smoothing", "Smoothing (ms)", 0.0, 2000.0, 5.0);
+
+	obs_data_t *current = obs_source_get_settings(f->self);
+	shapeModified(props, nullptr, current);
+	obs_data_release(current);
 	return props;
 }
 
 void defaults(obs_data_t *settings)
 {
+	// New settings default to the old behaviour: the beat LFO, unshaped.
+	obs_data_set_default_string(settings, "mod_source", kModBeat);
+	obs_data_set_default_string(settings, "audio_source", "");
+	obs_data_set_default_string(settings, "audio_band", pm::audio::bandKey(pm::audio::Band::Lows));
+	obs_data_set_default_string(settings, "audio_follow", kFollowLevel);
+	obs_data_set_default_double(settings, "audio_low_cut", 200.0);
+	obs_data_set_default_double(settings, "audio_high_cut", 2000.0);
+	obs_data_set_default_double(settings, "audio_band_lo", 20.0);
+	obs_data_set_default_double(settings, "audio_band_hi", 20000.0);
+	obs_data_set_default_double(settings, "audio_attack", 5.0);
+	obs_data_set_default_double(settings, "audio_release", 150.0);
+	obs_data_set_default_double(settings, "audio_gain", 0.0);
+	obs_data_set_default_double(settings, "audio_gate", 0.0);
+	obs_data_set_default_double(settings, "audio_sensitivity", 50.0);
+	obs_data_set_default_double(settings, "amount", 100.0);
+	obs_data_set_default_double(settings, "curve", 0.0);
+	obs_data_set_default_double(settings, "smoothing", 0.0);
 	obs_data_set_default_string(settings, "target", "opacity");
 	obs_data_set_default_string(settings, "shape", shapeKey(Shape::Pulse));
 	obs_data_set_default_double(settings, "rate", 1.0);
@@ -338,7 +489,7 @@ void defaults(obs_data_t *settings)
 
 const char *name(void *)
 {
-	return "Beat Modulate";
+	return "Beat / Audio Modulate";
 }
 
 } // namespace

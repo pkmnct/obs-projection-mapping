@@ -273,6 +273,8 @@ target_sources(
     src/plugin/midi/midi-dialog.hpp
     src/plugin/midi/midi-router.cpp
     src/plugin/midi/midi-router.hpp
+    src/plugin/audio/audio-feed.cpp
+    src/plugin/audio/audio-feed.hpp
     src/plugin/tempo/beat-modulate-filter.cpp
     src/plugin/tempo/beat-modulate-filter.hpp
     src/plugin/tempo/tempo-dock.cpp
