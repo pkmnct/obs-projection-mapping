@@ -55,6 +55,7 @@ endif()
 # dependency.
 add_library(projection-core STATIC src/core/geometry.cpp src/core/layout.cpp src/core/mixer.cpp src/core/midi.cpp src/core/tempo.cpp)
 target_include_directories(projection-core PUBLIC src)
+target_sources(projection-core PRIVATE src/core/beat-detect.cpp)
 
 # MIDI input: ports, hot-plug and message parsing on top of libremidi. No
 # OBS or Qt, so it builds (with midi-probe) on any platform.
@@ -78,6 +79,9 @@ if(BUILD_TESTING)
   add_executable(tempo-tests tests/tempo-tests.cpp)
   target_link_libraries(tempo-tests PRIVATE projection-core)
   add_test(NAME tempo-tests COMMAND tempo-tests)
+  add_executable(beat-detect-tests tests/beat-detect-tests.cpp)
+  target_link_libraries(beat-detect-tests PRIVATE projection-core)
+  add_test(NAME beat-detect-tests COMMAND beat-detect-tests)
 endif()
 
 if(NOT PM_BUILD_PLUGIN)
