@@ -112,7 +112,7 @@ static bool encode(const Codec &c)
 		const int luma = 16 + 2 * i;
 		for (int plane = 0; plane < 3; ++plane) {
 			const int value = plane == 0 ? luma : 128;
-			const int rows = plane == 0 || c.format != AV_PIX_FMT_YUVJ420P && c.format != AV_PIX_FMT_YUV420P
+			const int rows = plane == 0 || (c.format != AV_PIX_FMT_YUVJ420P && c.format != AV_PIX_FMT_YUV420P)
 						 ? kHeight
 						 : kHeight / 2;
 			for (int y = 0; y < rows; ++y) {
