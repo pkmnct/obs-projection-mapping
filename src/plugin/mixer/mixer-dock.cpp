@@ -532,12 +532,13 @@ public:
 		children_->setSpacing(2);
 		bodyLayout->addLayout(children_);
 		layout->addWidget(body_);
-		connect(header_, &QToolButton::clicked, this, [this, dock] {
+		QPointer<MixerDock> guarded(dock); // the library dock can outlive the mixer dock
+		connect(header_, &QToolButton::clicked, this, [this, dock = guarded] {
 			if (dock) {
 				dock->toggleSection(this);
 			}
 		});
-		connect(header_, &QToolButton::customContextMenuRequested, this, [this, dock](const QPoint &pos) {
+		connect(header_, &QToolButton::customContextMenuRequested, this, [this, dock = guarded](const QPoint &pos) {
 			if (dock) {
 				dock->showSectionMenu(this, header_->mapToGlobal(pos));
 			}
@@ -562,7 +563,10 @@ public:
 	void showState(bool open, int count)
 	{
 		header_->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
-		header_->setText(count > 0 ? QString("%1  (%2)").arg(title).arg(count) : title);
+		// "&&": a single "&" would be a mnemonic and vanish.
+		QString text = title;
+		text.replace('&', "&&");
+		header_->setText(count > 0 ? QString("%1  (%2)").arg(text).arg(count) : text);
 		body_->setVisible(open);
 	}
 	void setExpanded(bool expanded) { expanded_ = expanded; }
@@ -1999,6 +2003,26 @@ static_assert((int)SourceIcon::ProcessAudioOutput == OBS_ICON_TYPE_PROCESS_AUDIO
 	      "SourceIcon must mirror obs_icon_type");
 
 void MixerDock::rebuildLibrary()
+{
+	// On the next event loop turn: a rebuild deletes tiles, and the load
+	// that asked for it (a new Clip source) may come from a tile's own
+	// mouse or menu handler.
+	if (libraryRebuildQueued_) {
+		return;
+	}
+	libraryRebuildQueued_ = true;
+	QMetaObject::invokeMethod(
+		this,
+		[this] {
+			libraryRebuildQueued_ = false;
+			rebuildLibraryNow();
+			updatePreviewRequests();
+			updateShowing();
+		},
+		Qt::QueuedConnection);
+}
+
+void MixerDock::rebuildLibraryNow()
 {
 	LibraryPanel *lib = libraryPanel_;
 	if (!lib) {

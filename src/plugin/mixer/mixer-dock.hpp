@@ -116,7 +116,10 @@ private:
 	void updateLanePreviews();
 	void updateEscapes();
 	bool anyPicking() const;
+	// Queued; rebuildLibraryNow does it.
 	void rebuildLibrary();
+	void rebuildLibraryNow();
+	bool libraryRebuildQueued_ = false;
 	void layoutLibrary(bool force);
 	void refreshLibraryBadges();
 	void refreshClipTiles();
