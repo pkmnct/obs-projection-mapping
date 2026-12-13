@@ -7,6 +7,7 @@
 #include "plugin/mixer/mixer-dock.hpp"
 #include "plugin/mixer/mixer-store.hpp"
 #include "plugin/midi/midi-router.hpp"
+#include "plugin/tempo/tempo-service.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-hotkey.h>
@@ -249,6 +250,7 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		if (mixer) {
 			mixer->shutdown();
 		}
+		pm::tempo::Service::shutdown();
 		pm::render::shutdown();
 		obs_frontend_remove_save_callback(onSave, nullptr);
 		for (Hotkey &hotkey : hotkeys) {
@@ -286,6 +288,8 @@ bool obs_module_load(void)
 	if (!pm::render::init()) {
 		return false;
 	}
+
+	pm::tempo::Service::startup();
 
 	auto *mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	controller = new pm::MappingController(mainWindow);
@@ -350,5 +354,6 @@ void obs_module_unload(void)
 {
 	// Normally already done on OBS_FRONTEND_EVENT_EXIT; harmless if not
 	// (render::shutdown is idempotent and a no-op without graphics).
+	pm::tempo::Service::shutdown();
 	pm::render::shutdown();
 }

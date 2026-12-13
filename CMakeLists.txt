@@ -53,7 +53,7 @@ endif()
 
 # Mapping and mixer core: geometry and data models with no OBS or Qt
 # dependency.
-add_library(projection-core STATIC src/core/geometry.cpp src/core/layout.cpp src/core/mixer.cpp src/core/midi.cpp)
+add_library(projection-core STATIC src/core/geometry.cpp src/core/layout.cpp src/core/mixer.cpp src/core/midi.cpp src/core/tempo.cpp)
 target_include_directories(projection-core PUBLIC src)
 
 # MIDI input: ports, hot-plug and message parsing on top of libremidi. No
@@ -75,6 +75,9 @@ if(BUILD_TESTING)
   add_executable(midi-tests tests/midi-tests.cpp)
   target_link_libraries(midi-tests PRIVATE projection-core)
   add_test(NAME midi-tests COMMAND midi-tests)
+  add_executable(tempo-tests tests/tempo-tests.cpp)
+  target_link_libraries(tempo-tests PRIVATE projection-core)
+  add_test(NAME tempo-tests COMMAND tempo-tests)
 endif()
 
 if(NOT PM_BUILD_PLUGIN)
@@ -174,6 +177,9 @@ target_sources(
     src/plugin/midi/midi-dialog.hpp
     src/plugin/midi/midi-router.cpp
     src/plugin/midi/midi-router.hpp
+    src/plugin/tempo/tempo-inputs.cpp
+    src/plugin/tempo/tempo-service.cpp
+    src/plugin/tempo/tempo-service.hpp
 )
 set_target_properties(obs-projection-mapping PROPERTIES AUTOMOC ON PREFIX "")
 target_compile_definitions(obs-projection-mapping PRIVATE PM_VERSION="${PROJECT_VERSION}")
