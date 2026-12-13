@@ -47,6 +47,11 @@ private:
 	// and whether it drove the clock.
 	std::optional<double> lastInternalBpm_;
 	bool internalDrove_ = false;
+
+	// Rejoins seen, on the session's thread, and whether peers have been
+	// there since the last one: only a rejoin after losing peers is logged.
+	int rejoins_ = 0;
+	bool hadPeers_ = false;
 };
 
 } // namespace pm::tempo

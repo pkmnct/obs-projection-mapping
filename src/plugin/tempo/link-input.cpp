@@ -53,6 +53,8 @@ void LinkInput::start(obs_data_t *settings)
 	}
 	lastInternalBpm_.reset();
 	internalDrove_ = false;
+	rejoins_ = 0;
+	hadPeers_ = false;
 	session_->start(obs_data_get_bool(settings, kStartStopSync));
 	blog(LOG_INFO, "[projection-mapping] tempo: joined the Ableton Link session");
 }
@@ -85,6 +87,18 @@ void LinkInput::onPoll(const LinkState &state)
 {
 	peers_ = state.peers;
 	bpm_ = state.bpm;
+	if (state.peers > 0) {
+		hadPeers_ = true;
+	}
+	if (state.rejoins != rejoins_) {
+		rejoins_ = state.rejoins;
+		if (hadPeers_) {
+			blog(LOG_INFO, "[projection-mapping] tempo: alone in the Ableton Link session for %d s, "
+				       "rejoined it",
+			     LinkSession::kRejoinAfterSeconds);
+		}
+		hadPeers_ = false;
+	}
 	Service *service = Service::instance();
 	if (!service) {
 		return;

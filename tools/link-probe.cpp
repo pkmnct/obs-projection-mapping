@@ -73,9 +73,10 @@ int main(int argc, char **argv)
 			std::lock_guard lock(mutex);
 			const Snapshot snap = engine.snapshot(nowNs());
 			std::printf("%5.1fs  peers %d  link %.2f BPM beat %8.3f  |  %d observations  engine: %s %.2f "
-				    "BPM beat %8.3f (bar %lld, beat %d)\n",
+				    "BPM beat %8.3f (bar %lld, beat %d)%s\n",
 				    elapsed, s.peers, s.bpm, s.beat, observations, sourceLabel(snap.source), snap.bpm,
-				    snap.beat, (long long)snap.bar() + 1, snap.beatInBar() + 1);
+				    snap.beat, (long long)snap.bar() + 1, snap.beatInBar() + 1,
+				    s.rejoins ? ("  rejoins " + std::to_string(s.rejoins)).c_str() : "");
 			std::fflush(stdout);
 		}
 	});

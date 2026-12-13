@@ -42,6 +42,8 @@ void LinkSession::start(bool startStopSync)
 		stopping_ = false;
 		requestedBpm_.reset();
 	}
+	aloneSinceNs_ = 0;
+	rejoins_ = 0;
 	thread_ = std::thread([this] { run(); });
 }
 
@@ -103,7 +105,29 @@ LinkState LinkSession::read()
 	s.quantum = quantum_ ? quantum_() : kDefaultQuantum;
 	s.beat = session.beatAtTime(linkTime, (double)s.quantum);
 	s.playing = !link_->isStartStopSyncEnabled() || session.isPlaying();
+	s.rejoins = rejoins_;
 	return s;
+}
+
+void LinkSession::rejoinIfAlone(LinkState &s)
+{
+	if (s.peers > 0) {
+		aloneSinceNs_ = 0;
+		return;
+	}
+	if (aloneSinceNs_ == 0) {
+		aloneSinceNs_ = s.ns;
+		return;
+	}
+	if (s.ns - aloneSinceNs_ < (uint64_t)kRejoinAfterSeconds * 1000000000ull) {
+		return;
+	}
+	// The tempo and timeline are the app's own while alone, so they carry
+	// over.
+	link_->enable(false);
+	link_->enable(true);
+	s.rejoins = ++rejoins_;
+	aloneSinceNs_ = s.ns;
 }
 
 void LinkSession::run()
@@ -121,7 +145,8 @@ void LinkSession::run()
 			continue;
 		}
 		lock.unlock();
-		const LinkState s = read();
+		LinkState s = read();
+		rejoinIfAlone(s);
 		{
 			std::lock_guard stateLock(stateMutex_);
 			state_ = s;

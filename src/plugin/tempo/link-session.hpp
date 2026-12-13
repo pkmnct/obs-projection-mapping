@@ -30,6 +30,7 @@ struct LinkState {
 	double beat = 0.0;    // the session's beat at `ns` for `quantum`
 	int quantum = kDefaultQuantum;
 	bool playing = true;  // with start/stop sync; otherwise always true
+	int rejoins = 0;      // times the session was left and rejoined while alone
 };
 
 // What to report for a reading: tempo and the exact beat, while there is
@@ -47,6 +48,11 @@ public:
 	using PollCallback = std::function<void(const LinkState &)>;
 
 	static constexpr int kPollMs = 10;
+	// Alone this long, the session is left and joined again. Link finds
+	// peers by itself, but a session has been seen to stay alone beside a
+	// peer on the same network until rejoined; alone, rejoining costs
+	// nothing.
+	static constexpr int kRejoinAfterSeconds = 10;
 
 	LinkSession(Clock now, Quantum quantum, PollCallback onPoll);
 	~LinkSession();
@@ -71,6 +77,7 @@ public:
 private:
 	void run();
 	LinkState read();
+	void rejoinIfAlone(LinkState &s);
 
 	Clock now_;
 	Quantum quantum_;
@@ -82,6 +89,8 @@ private:
 	std::condition_variable wake_;
 	bool stopping_ = false;
 	std::optional<double> requestedBpm_;
+	uint64_t aloneSinceNs_ = 0; // 0 while peers are there; session thread only
+	int rejoins_ = 0;
 
 	mutable std::mutex stateMutex_;
 	LinkState state_;
