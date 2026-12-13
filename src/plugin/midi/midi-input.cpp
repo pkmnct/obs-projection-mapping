@@ -13,6 +13,11 @@ std::string portName(const libremidi::input_port &port)
 	return !port.display_name.empty() ? port.display_name : port.port_name;
 }
 
+bool isRealtime(uint8_t status)
+{
+	return status == 0xF2 || status == 0xF8 || status == 0xFA || status == 0xFB || status == 0xFC;
+}
+
 } // namespace
 
 MidiInput::MidiInput(MessageCallback onMessage, ChangeCallback onPortsChanged)
@@ -38,6 +43,11 @@ MidiInput::~MidiInput()
 	// Close inputs (stopping their callbacks) before the observer goes.
 	closeAll();
 	observer_.reset();
+}
+
+void MidiInput::setRealtimeCallback(RealtimeCallback onRealtime)
+{
+	onRealtime_ = std::move(onRealtime);
 }
 
 std::vector<std::string> MidiInput::availablePorts() const
@@ -74,10 +84,19 @@ void MidiInput::sync(const std::function<bool(const std::string &)> &wanted)
 		}
 		libremidi::input_configuration conf;
 		conf.on_message = [this, name](const libremidi::message &m) {
-			if (auto message = parse(std::span<const uint8_t>(m.bytes.data(), m.bytes.size()))) {
+			const std::span<const uint8_t> bytes(m.bytes.data(), m.bytes.size());
+			if (onRealtime_ && !bytes.empty() && isRealtime(bytes[0])) {
+				onRealtime_(name, bytes, m.timestamp);
+			} else if (auto message = parse(bytes)) {
 				onMessage_(name, *message);
 			}
 		};
+		if (onRealtime_) {
+			// Timing messages are dropped by default. Stamped on arrival
+			// with the steady clock, which callers can map to their own.
+			conf.ignore_timing = false;
+			conf.timestamps = libremidi::timestamp_mode::SystemMonotonic;
+		}
 		auto in = std::make_unique<libremidi::midi_in>(conf, libremidi::midi_in_configuration_for(*observer_));
 		if (auto error = in->open_port(port, "VJ Mixer"); error != stdx::error{}) {
 			errors_[name] = std::string(error.message().data(), error.message().size());
