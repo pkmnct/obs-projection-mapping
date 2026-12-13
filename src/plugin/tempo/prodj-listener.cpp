@@ -28,6 +28,7 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <utility>
 
@@ -95,6 +96,55 @@ int lastError()
 }
 #endif
 
+// The program holding a UDP port, e.g. "rekordbox.exe"; empty if unknown.
+std::string portOwner(uint16_t port)
+{
+#ifdef _WIN32
+	ULONG size = 0;
+	GetExtendedUdpTable(nullptr, &size, FALSE, AF_INET, UDP_TABLE_OWNER_PID, 0);
+	std::vector<uint8_t> buffer(size);
+	if (size == 0 ||
+	    GetExtendedUdpTable(buffer.data(), &size, FALSE, AF_INET, UDP_TABLE_OWNER_PID, 0) != NO_ERROR) {
+		return {};
+	}
+	const auto *table = (const MIB_UDPTABLE_OWNER_PID *)buffer.data();
+	for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+		const MIB_UDPROW_OWNER_PID &row = table->table[i];
+		if (ntohs((u_short)row.dwLocalPort) != port) {
+			continue;
+		}
+		HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, row.dwOwningPid);
+		if (!process) {
+			return {};
+		}
+		wchar_t path[MAX_PATH];
+		DWORD length = MAX_PATH;
+		std::string name;
+		if (QueryFullProcessImageNameW(process, 0, path, &length)) {
+			name = utf8(path);
+			const size_t slash = name.find_last_of("\\/");
+			if (slash != std::string::npos) {
+				name = name.substr(slash + 1);
+			}
+		}
+		CloseHandle(process);
+		return name;
+	}
+#else
+	(void)port;
+#endif
+	return {};
+}
+
+// Pioneer's own software (rekordbox, its PRO DJ LINK service) opens the
+// ports without sharing, so nothing else on the computer can listen.
+bool isPioneerSoftware(const std::string &program)
+{
+	std::string lower = program;
+	std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+	return lower.find("rekordbox") != std::string::npos || lower.find("psvlink") != std::string::npos;
+}
+
 // A UDP socket on `port` of every interface, shared with other programs
 // (rekordbox) that listen there too.
 Socket openPort(uint16_t port, std::string &error)
@@ -117,7 +167,14 @@ Socket openPort(uint16_t port, std::string &error)
 	addr.sin_addr.s_addr = htonl(INADDR_ANY);
 	addr.sin_port = htons(port);
 	if (bind(s, (const sockaddr *)&addr, sizeof addr) != 0) {
-		error = "port " + std::to_string(port) + " is taken by another program (" + std::to_string(lastError()) + ")";
+		const int code = lastError();
+		const std::string owner = portOwner(port);
+		error = "port " + std::to_string(port) + " is taken by " +
+			(owner.empty() ? "another program (" + std::to_string(code) + ")" : owner);
+		if (isPioneerSoftware(owner)) {
+			error += ", which doesn't share it. On the same computer as rekordbox, turn on Link in rekordbox "
+				 "and follow Ableton Link instead";
+		}
 		closeSocket(s);
 		return kNoSocket;
 	}
@@ -299,8 +356,19 @@ bool Listener::start(const ListenerConfig &config)
 		error = "Winsock did not start";
 	}
 #endif
+	// Beats (50001) are what the clock needs. Keep-alives (50000) only name
+	// the devices, so without them it still runs, with a note; Pioneer's
+	// PRO DJ LINK service holds that port on computers with its drivers.
+	std::string note;
+	if (error.empty()) {
+		std::string announceError;
+		sockets->socket[0] = openPort(kPorts[0], announceError);
+		if (sockets->socket[0] == kNoSocket) {
+			note = "no device names: " + announceError;
+		}
+	}
 	const int count = config.virtualPlayer ? 3 : 2;
-	for (int i = 0; i < count && error.empty(); ++i) {
+	for (int i = 1; i < count && error.empty(); ++i) {
 		sockets->socket[(size_t)i] = openPort(kPorts[i], error);
 	}
 
@@ -322,7 +390,7 @@ bool Listener::start(const ListenerConfig &config)
 			}
 		}
 	}
-	error_.clear();
+	error_ = note;
 	running_ = true;
 	sockets_ = std::move(sockets);
 	stopping_ = false;
@@ -473,7 +541,9 @@ void Listener::announce(uint64_t ns)
 	to.sin_family = AF_INET;
 	to.sin_addr.s_addr = htonl(broadcast);
 	to.sin_port = htons(kAnnouncePort);
-	if (sendto(sockets_->socket[0], (const char *)packet.data(), (int)packet.size(), 0, (const sockaddr *)&to,
+	// Any of our sockets can send; the keep-alive port may be someone else's.
+	const Socket from = sockets_->socket[0] != kNoSocket ? sockets_->socket[0] : sockets_->socket[1];
+	if (sendto(from, (const char *)packet.data(), (int)packet.size(), 0, (const sockaddr *)&to,
 		   sizeof to) < 0) {
 		setError("could not announce the virtual player (" + std::to_string(lastError()) + ")");
 	}

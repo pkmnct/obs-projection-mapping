@@ -356,12 +356,14 @@ analysed by rekordbox.
   the network, so following the master needs this. Without it, the on-air
   deck (with a DJM connected) or a playing deck is followed.
 
-Running beside rekordbox: broadcasts reach every program that listens on
-the port, as long as each opened it for sharing; the plugin does. On
-Windows a program that opened the port without sharing keeps it to itself,
-and then the status line says the port is taken. Status packets on port
-50002 go to one program only, so the virtual player and rekordbox on the
-same computer can't both receive them.
+Running on the same computer as rekordbox: rekordbox (and Pioneer's PRO
+DJ LINK service, which comes with its drivers) opens the Pro DJ Link ports
+without sharing them, so the plugin can't listen there; the status line
+names the program holding the port. Use Ableton Link instead: turn on
+**LINK** in rekordbox and the clock follows it. Pro DJ Link is for when OBS
+runs on its own computer on the players' network. If only the keep-alive
+port (50000) is taken, the plugin still follows beats, without device
+names.
 
 `prodj-probe` (built with the plugin; no OBS needed) lists interfaces and
 prints the beats of the player it would follow, with the same options.
