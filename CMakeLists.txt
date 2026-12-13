@@ -71,6 +71,7 @@ if(WIN32)
 endif()
 add_executable(prodj-probe tools/prodj-probe.cpp)
 target_link_libraries(prodj-probe PRIVATE prodj-listener)
+target_sources(projection-core PRIVATE src/core/beat-detect.cpp)
 
 # MIDI input: ports, hot-plug and message parsing on top of libremidi. No
 # OBS or Qt, so it builds (with midi-probe) on any platform.
@@ -100,6 +101,9 @@ if(BUILD_TESTING)
   add_executable(prodj-tests tests/prodj-tests.cpp)
   target_link_libraries(prodj-tests PRIVATE projection-core)
   add_test(NAME prodj-tests COMMAND prodj-tests)
+  add_executable(beat-detect-tests tests/beat-detect-tests.cpp)
+  target_link_libraries(beat-detect-tests PRIVATE projection-core)
+  add_test(NAME beat-detect-tests COMMAND beat-detect-tests)
 endif()
 
 if(NOT PM_BUILD_PLUGIN)
@@ -231,6 +235,8 @@ target_sources(
     src/plugin/tempo/beat-modulate-filter.hpp
     src/plugin/tempo/tempo-dock.cpp
     src/plugin/tempo/tempo-dock.hpp
+    src/plugin/tempo/audio-input.cpp
+    src/plugin/tempo/audio-input.hpp
     src/plugin/tempo/tempo-inputs.cpp
     src/plugin/tempo/tempo-service.cpp
     src/plugin/tempo/tempo-service.hpp

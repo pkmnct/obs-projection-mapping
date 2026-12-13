@@ -366,6 +366,26 @@ same computer can't both receive them.
 `prodj-probe` (built with the plugin; no OBS needed) lists interfaces and
 prints the beats of the player it would follow, with the same options.
 
+### Audio
+
+The tempo clock can follow the beat of any OBS audio source: a DJ mixer's
+line in, a microphone in the room, desktop audio, a media source. Choose
+it in the tempo settings under **Audio** (none by default, which is off).
+
+- The detector looks for onsets (weighted toward kicks and bass), finds
+  the tempo between 70 and 180 BPM and tracks the beat's phase. It needs
+  about 8 seconds of music to lock on, and follows tempo changes within a
+  few seconds.
+- The beat drives the clock only while the detector is sure of it, so a
+  quiet room, noise or a breakdown don't: the clock carries on at the last
+  tempo. **Sensitivity** sets how sure it must be; raise it for quiet or
+  busy music, lower it if noise moves the clock.
+- The status shows the source, the tempo and the confidence. Other inputs
+  (Pro DJ Link, Ableton Link, MIDI clock) win over audio when present.
+- The source is kept by its ID, so renaming it is fine; if it is deleted
+  the input waits for it. It is analyzed whether or not it is muted in
+  OBS.
+
 ### Roadmap
 
 1. MIDI feedback: LEDs and motor faders following the mixer, and pad lights
