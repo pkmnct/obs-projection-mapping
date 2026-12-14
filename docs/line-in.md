@@ -77,8 +77,9 @@ own delay (often 30-100 ms). **Visual offset** moves the visuals against the aud
 To set it, flash something on every beat (Beat Modulate, *Pulse*, every beat). Turn the offset until it lands with
 the kick you hear where the audience stands.
 
-Changing it takes effect at once. Raising it pauses the visuals once, for the time added; lowering it skips
-ahead. So set it before the set, or between tracks, not in the middle of a drop.
+Changing it takes effect at once. The beat clock just shifts. Above 0 ms, the live levels and visualizers are held
+back too: raising a positive offset pauses them once, for the time added, and lowering it skips them ahead. So set a
+positive offset before the set, or between tracks, not in the middle of a drop. A negative one can be nudged anytime.
 
 ## If it does not work
 

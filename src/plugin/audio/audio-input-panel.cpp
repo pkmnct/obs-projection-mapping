@@ -168,7 +168,7 @@ InputPanel::InputPanel(QWidget *parent) : QWidget(parent)
 	offset_->setSuffix(" ms");
 	offset_->setToolTip("Positive: visuals react later (the room hears the music after it reaches this input). "
 			    "Negative: the beat clock runs earlier, to make up for projector and display lag; levels "
-			    "cannot run ahead of the audio. Raising it pauses the visuals once, for the time added; lowering it skips ahead.");
+			    "cannot run ahead of the audio. Raising a positive offset pauses levels and visualizers once, for the time added; lowering it skips ahead.");
 	form->addRow("Visual offset", offset_);
 
 	pair_ = new QComboBox;
