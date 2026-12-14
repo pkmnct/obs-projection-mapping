@@ -123,15 +123,12 @@ void PresetLibrary::loadLocked()
 		}
 	}
 	if (!loading.isEmpty()) {
-		saveLocked();
+		write(snapshotLocked()); // at startup, nobody waits on mutex_ yet
 	}
 }
 
-void PresetLibrary::saveLocked() const
+PresetLibrary::Snapshot PresetLibrary::snapshotLocked()
 {
-	if (file_.empty()) {
-		return;
-	}
 	QJsonObject blocked;
 	for (const auto &[path, why] : blocked_) {
 		blocked.insert(fromUtf8(path), fromUtf8(why));
@@ -143,12 +140,28 @@ void PresetLibrary::saveLocked() const
 	QJsonObject root;
 	root.insert("blocked", blocked);
 	root.insert("loading", loading);
+	return {QJsonDocument(root).toJson(QJsonDocument::Indented).toStdString(), ++generation_};
+}
+
+void PresetLibrary::write(const Snapshot &snapshot)
+{
+	if (file_.empty()) {
+		return;
+	}
+	std::lock_guard lock(writeMutex_);
+	// A newer snapshot is already on disk: it has everything this one has
+	// that still holds.
+	if (snapshot.generation <= written_) {
+		return;
+	}
 	QDir().mkpath(QFileInfo(fromUtf8(file_)).absolutePath());
 	QSaveFile file(fromUtf8(file_));
 	if (file.open(QIODevice::WriteOnly)) {
-		file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+		file.write(snapshot.json.data(), (qint64)snapshot.json.size());
 		// Flushed to disk before the load it guards.
-		file.commit();
+		if (file.commit()) {
+			written_ = snapshot.generation;
+		}
 	}
 }
 
@@ -179,34 +192,52 @@ void PresetLibrary::block(const std::string &path, const std::string &why)
 	if (path.empty()) {
 		return;
 	}
-	std::lock_guard lock(mutex_);
-	blocked_[path] = why;
-	loading_.erase(path);
-	saveLocked();
+	Snapshot snapshot;
+	{
+		std::lock_guard lock(mutex_);
+		blocked_[path] = why;
+		loading_.erase(path);
+		snapshot = snapshotLocked();
+	}
+	write(snapshot);
 	blog(LOG_WARNING, "%s blocked '%s': %s", kLog, path.c_str(), why.c_str());
 }
 
 void PresetLibrary::clearBlocked()
 {
-	std::lock_guard lock(mutex_);
-	blocked_.clear();
-	saveLocked();
+	Snapshot snapshot;
+	{
+		std::lock_guard lock(mutex_);
+		blocked_.clear();
+		snapshot = snapshotLocked();
+	}
+	write(snapshot);
 }
 
 void PresetLibrary::beginLoad(const std::string &path)
 {
-	std::lock_guard lock(mutex_);
-	if (loading_.insert(path).second) {
-		saveLocked();
+	Snapshot snapshot;
+	{
+		std::lock_guard lock(mutex_);
+		if (!(loading_.insert(path).second)) {
+			return;
+		}
+		snapshot = snapshotLocked();
 	}
+	write(snapshot);
 }
 
 void PresetLibrary::endLoad(const std::string &path)
 {
-	std::lock_guard lock(mutex_);
-	if (loading_.erase(path)) {
-		saveLocked();
+	Snapshot snapshot;
+	{
+		std::lock_guard lock(mutex_);
+		if (!(loading_.erase(path))) {
+			return;
+		}
+		snapshot = snapshotLocked();
 	}
+	write(snapshot);
 }
 
 // --- OpenDrop VJ ---------------------------------------------------------------

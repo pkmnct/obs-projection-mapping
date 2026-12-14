@@ -72,10 +72,21 @@ public:
 private:
 	PresetLibrary();
 	void loadLocked();
-	void saveLocked() const;
+	// The file's contents, made under mutex_ (cheap), and written after
+	// it is released (slow: flushed to disk), so threads that only read
+	// the lists, OBS's graphics thread among them, never wait on a disk.
+	struct Snapshot {
+		std::string json;
+		uint64_t generation = 0;
+	};
+	Snapshot snapshotLocked();
+	void write(const Snapshot &snapshot);
 	std::string ownCacheDir(const std::string &root) const;
 
 	mutable std::mutex mutex_;
+	std::mutex writeMutex_; // never taken before mutex_
+	uint64_t generation_ = 0; // under mutex_
+	uint64_t written_ = 0;    // under writeMutex_
 	std::string file_;
 	std::map<std::string, std::string> blocked_;
 	std::set<std::string> loading_;

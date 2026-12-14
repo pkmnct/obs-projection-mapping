@@ -8,9 +8,10 @@
 # pm-projectm interface target.
 #
 # MSVC can't link a Release static library into a Debug build (different
-# runtime and iterator debugging), so with a multi-config generator a Debug
+# runtime and iterator debugging). With a multi-config generator a Debug
 # build of projectM and GLEW is made as well (PM_PROJECTM_DEBUG, on by
-# default there; it about doubles the one-time build).
+# default there; it about doubles the one-time build); a single-config
+# Debug build gets only the Debug one.
 #
 # Static linking keeps the plugin one file. LGPL-2.1 allows it in this
 # GPL-3.0 plugin (LGPL-2.1 section 3 lets the code be used under the GPL).
@@ -24,8 +25,12 @@ set(_pm_projectm_prefix "${_pm_projectm_root}/install")
 set(_pm_projectm_debug_prefix "${_pm_projectm_root}/install-debug")
 
 get_property(_pm_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+set(_pm_need_release ON)
 if(MSVC AND _pm_multi_config)
   option(PM_PROJECTM_DEBUG "Also build projectM in Debug, for Debug builds of the plugin" ON)
+elseif(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+  set(PM_PROJECTM_DEBUG ON)
+  set(_pm_need_release OFF)
 else()
   set(PM_PROJECTM_DEBUG OFF)
 endif()
@@ -55,7 +60,7 @@ endif()
 # What the build depends on: a change rebuilds it.
 file(SHA256 "${CMAKE_CURRENT_LIST_DIR}/patch-projectm.cmake" _pm_patch_hash)
 file(SHA256 "${CMAKE_CURRENT_LIST_FILE}" _pm_script_hash)
-set(_pm_projectm_stamp_text "${_pm_projectm_tag};${_pm_glew_tag};${_pm_patch_hash};${_pm_script_hash};${CMAKE_GENERATOR};${CMAKE_OSX_ARCHITECTURES};${CMAKE_OSX_DEPLOYMENT_TARGET};${PM_PROJECTM_DEBUG}")
+set(_pm_projectm_stamp_text "${_pm_projectm_tag};${_pm_glew_tag};${_pm_patch_hash};${_pm_script_hash};${CMAKE_GENERATOR};${CMAKE_OSX_ARCHITECTURES};${CMAKE_OSX_DEPLOYMENT_TARGET};${PM_PROJECTM_DEBUG};${_pm_need_release}")
 set(_pm_projectm_stamp "${_pm_projectm_root}/built.stamp")
 set(_pm_projectm_old_stamp "")
 if(EXISTS "${_pm_projectm_stamp}")
@@ -126,7 +131,9 @@ endfunction()
 if(NOT _pm_projectm_old_stamp STREQUAL _pm_projectm_stamp_text)
   file(REMOVE_RECURSE "${_pm_projectm_root}")
   file(MAKE_DIRECTORY "${_pm_projectm_root}")
-  _pm_build_projectm(Release "${_pm_projectm_prefix}")
+  if(_pm_need_release)
+    _pm_build_projectm(Release "${_pm_projectm_prefix}")
+  endif()
   if(PM_PROJECTM_DEBUG)
     _pm_build_projectm(Debug "${_pm_projectm_debug_prefix}")
   endif()
@@ -152,11 +159,16 @@ function(_pm_find_libs prefix out)
   set(${out} "${_pm}" ${_glew} PARENT_SCOPE)
 endfunction()
 
-_pm_find_libs("${_pm_projectm_prefix}" _pm_release_libs)
 add_library(pm-projectm INTERFACE)
-target_include_directories(pm-projectm SYSTEM INTERFACE "${_pm_projectm_prefix}/include")
 target_compile_definitions(pm-projectm INTERFACE PROJECTM_STATIC_DEFINE)
-if(PM_PROJECTM_DEBUG)
+if(NOT _pm_need_release)
+  # Single-config Debug: only the Debug build exists.
+  _pm_find_libs("${_pm_projectm_debug_prefix}" _pm_debug_libs)
+  target_include_directories(pm-projectm SYSTEM INTERFACE "${_pm_projectm_debug_prefix}/include")
+  target_link_libraries(pm-projectm INTERFACE ${_pm_debug_libs})
+elseif(PM_PROJECTM_DEBUG)
+  _pm_find_libs("${_pm_projectm_prefix}" _pm_release_libs)
+  target_include_directories(pm-projectm SYSTEM INTERFACE "${_pm_projectm_prefix}/include")
   _pm_find_libs("${_pm_projectm_debug_prefix}" _pm_debug_libs)
   foreach(_lib IN LISTS _pm_release_libs)
     target_link_libraries(pm-projectm INTERFACE "$<$<NOT:$<CONFIG:Debug>>:${_lib}>")
@@ -165,6 +177,8 @@ if(PM_PROJECTM_DEBUG)
     target_link_libraries(pm-projectm INTERFACE "$<$<CONFIG:Debug>:${_lib}>")
   endforeach()
 else()
+  _pm_find_libs("${_pm_projectm_prefix}" _pm_release_libs)
+  target_include_directories(pm-projectm SYSTEM INTERFACE "${_pm_projectm_prefix}/include")
   target_link_libraries(pm-projectm INTERFACE ${_pm_release_libs})
 endif()
 if(WIN32)

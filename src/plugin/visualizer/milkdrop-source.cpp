@@ -80,6 +80,9 @@ struct Milkdrop {
 	int current = -1;
 	std::shared_ptr<AudioTap> tap;
 	std::unique_ptr<ProjectMRenderer> renderer;
+	// A replaced renderer still waiting on the driver for its context: no
+	// new one is made until it gets one (it would only wait as well).
+	std::unique_ptr<ProjectMRenderer> waiting;
 	bool showing = false;
 	uint64_t activeSinceNs = 0;
 	bool warnedNoContext = false;
@@ -209,6 +212,13 @@ void Milkdrop::tick(float seconds)
 	if (!showing) {
 		return;
 	}
+	if (waiting) {
+		if (waiting->startedNs() == 0 && waiting->error().empty()) {
+			return;
+		}
+		waiting->release(); // the driver answers again
+		waiting.reset();
+	}
 	if (!renderer) {
 		makeRenderer();
 		if (current < 0) {
@@ -221,9 +231,10 @@ void Milkdrop::tick(float seconds)
 	// A render thread that stopped answering: leave it behind, block what
 	// it was loading or rendering, and start over.
 	const uint64_t now = os_gettime_ns();
+	// loadingSince before heartbeat (see ProjectMRenderer::loadingSinceNs).
 	const uint64_t started = renderer->startedNs();
-	const uint64_t heartbeat = renderer->heartbeatNs();
 	const uint64_t loadingSince = renderer->loadingSinceNs();
+	const uint64_t heartbeat = renderer->heartbeatNs();
 	uint64_t deadline = UINT64_MAX;
 	if (started == 0) {
 		// Still making its OpenGL context: no preset has run, and a new
@@ -243,10 +254,13 @@ void Milkdrop::tick(float seconds)
 		deadline = std::max(heartbeat, activeSinceNs) + kHangNs;
 	}
 	if (renderer->error().empty() && now > deadline) {
-		const std::string stuck = renderer->currentPreset();
+		// What the renderer is stuck on, not what was asked for since.
+		std::string path = renderer->activePreset();
+		if (path.empty() && current >= 0) {
+			path = folder.paths[(size_t)current];
+		}
 		blog(LOG_ERROR, "%s '%s': the renderer stopped responding; starting a new one", kLog,
 		     obs_source_get_name(source));
-		const std::string path = current >= 0 ? folder.paths[(size_t)current] : stuck;
 		PresetLibrary::instance().block(path, "projectM hung on it");
 		renderer->abandon();
 		renderer.reset();
@@ -260,6 +274,11 @@ void Milkdrop::tick(float seconds)
 
 	if (flags->reblock.exchange(false)) {
 		applyBlocked();
+	}
+	// No new presets for a renderer that is behind (a long load, maybe a
+	// hang): they would only queue up, and blur what the watchdog blames.
+	if (started == 0 || (heartbeat != 0 && now > heartbeat + kSecondNs)) {
+		return;
 	}
 	if (flags->advance.exchange(false)) {
 		step(1);
@@ -352,7 +371,10 @@ void update(void *data, obs_data_t *settings)
 	bool rescan;
 	{
 		std::lock_guard lock(m->mutex);
-		rescan = !m->scanned || root != m->folderSetting || skipScanned != m->skipScanned;
+		// An empty result is retried: the folder may be on a drive that
+		// wasn't there yet.
+		rescan = !m->scanned || root != m->folderSetting || skipScanned != m->skipScanned ||
+			 m->folder.names.empty();
 	}
 	std::optional<PresetFolder> scannedFolder;
 	if (rescan) {
@@ -411,7 +433,19 @@ void update(void *data, obs_data_t *settings)
 		}
 	}
 	if (rebuild && m->renderer) {
-		old = std::move(m->renderer); // made again on the next tick
+		// Made again on the next tick. One still waiting on the driver for
+		// its context is let go without waiting, and kept as the one to
+		// watch (see tick) so that no more pile up behind it.
+		if (m->renderer->startedNs() == 0 && m->renderer->error().empty()) {
+			if (m->waiting) {
+				m->renderer->release();
+				m->renderer.reset();
+			} else {
+				m->waiting = std::move(m->renderer);
+			}
+		} else {
+			old = std::move(m->renderer);
+		}
 	}
 }
 
@@ -428,12 +462,20 @@ void destroy(void *data)
 {
 	auto *m = static_cast<Milkdrop *>(data);
 	signal_handler_disconnect(obs_get_signal_handler(), "pm_tempo_bar", onBar, m);
-	std::unique_ptr<ProjectMRenderer> renderer;
+	std::unique_ptr<ProjectMRenderer> renderer, waiting;
 	{
 		std::lock_guard lock(m->mutex);
 		renderer = std::move(m->renderer);
+		waiting = std::move(m->waiting);
 	}
-	renderer.reset(); // not under the lock: it may wait for a stuck thread
+	// Not under the lock: it may wait (up to 3 s) for a stuck thread. One
+	// still waiting on the driver is let go at once.
+	for (auto *r : {&renderer, &waiting}) {
+		if (*r && (*r)->startedNs() == 0) {
+			(*r)->release();
+		}
+		r->reset();
+	}
 	obs_enter_graphics();
 	if (m->texture) {
 		gs_texture_destroy(m->texture);

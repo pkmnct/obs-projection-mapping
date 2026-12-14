@@ -160,13 +160,20 @@ User requirement: a bad preset must not freeze or crash the show, as it did live
 | Failure | What happens | Prototype |
 |---|---|---|
 | projectM rejects the preset (parse error, unreadable file) | its switch-failed callback fires; the preset is blocked and the next one loads | done, verified (a corrupt `.milk` is "rejected: Unknown exception", blocked, skipped) |
-| A crash inside projectM (access violation, C++ exception escaping its C API) | Windows: the load/render call runs under SEH (`__try/__except`) on the render thread. The instance is abandoned (never touched again), a new one is made, and the preset is blocked. | Windows only; built, not yet triggered by a real crashing preset |
+| A crash inside projectM (access violation, C++ exception escaping its C API) | Windows: the load/render call runs under SEH (`__try/__except`) on the render thread. The instance is abandoned (never touched again), a new one is made, and the preset is blocked. | Windows only. Triggered once (see below): caught, but the process was left damaged |
 | A hang (endless expression loop, pathological shader compile) | the render thread's heartbeat stops. After 5 s without a frame (20 s while a preset loads, 30 s before a new renderer's first frame; no limit while the driver is still making the OpenGL context, see section 7) the source blocks the preset, abandons the thread (it keeps its own state; nothing waits on it) and starts a new renderer. OBS keeps running, showing the last frame meanwhile. Stopping a renderer (settings change, source removed, OBS exit) waits at most 3 s for its thread, then leaves it behind, and never while holding the lock OBS's graphics thread takes. | done, not yet triggered by a real hang |
 | A crash the guard can't catch (heap corruption found later, a stack overflow, macOS) | **crash journal:** before each load the render thread writes the preset's path to `milkdrop-presets.json` under `loading` (`QSaveFile`, committed to disk; off OBS's graphics thread). It is removed once the preset has rendered 90 frames, or was left cleanly. A preset still listed at startup is blocked. | done, verified (a planted entry is blocked at startup; after a long run the journal is empty) |
 | OpenDrop VJ's scan says failed/black/frozen | skipped (setting "Skip presets OpenDrop VJ's library scan found broken, black or frozen", on by default) | done, verified (807 skipped) |
 | A shader that fails to compile | projectM 4.1 falls back silently: no callback. The preset shows up black or frozen. | **not detected**; see the plan |
 
 The source's properties have "Unblock presets that crashed or failed (N)".
+
+**A real crash, seen once (2026-12-14):** `presets-cream-of-the-crop/Supernova/Radiate/173.milk` caused an access violation while rendering on the RX 580.
+- **What worked:** the guard caught it. OBS kept running and the preset was blocked. OBS shut down cleanly afterwards.
+- **What didn't:**
+  - The new projectM instance's next preset hung for 20 s and was wrongly blocked as the cause. A stack dump showed the thread spinning inside the Windows heap allocator: the crash had corrupted the heap.
+  - A fresh renderer then failed to create an OpenGL context, so the source stayed on its last frame.
+- **Conclusion:** in-process recovery keeps the show from dying on the spot, but after a real crash the process is damaged, and only a restart of OBS (or rendering in another process) truly recovers.
 
 Limits:
 - The SEH guard is best effort. Memory projectM corrupted stays corrupted, which is why the journal exists.

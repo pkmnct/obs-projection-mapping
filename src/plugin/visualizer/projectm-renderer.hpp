@@ -91,6 +91,8 @@ public:
 	uint64_t startedNs() const;
 	// When the preset being loaded started loading, until its first frame
 	// is out; 0 when not loading. Loads (shader compiles) take longer.
+	// Read it before heartbeatNs(): the render thread updates the
+	// heartbeat first, then clears this.
 	uint64_t loadingSinceNs() const;
 	std::string currentPreset() const;
 	// Set if the renderer could not start (no OpenGL 3.3, ...).
@@ -99,6 +101,11 @@ public:
 	// Lets go of a stuck render thread without waiting for it: its state
 	// lives on with the thread. The object can then be destroyed.
 	void abandon();
+	// Stops it without waiting (a clean stop: no preset is blamed), for a
+	// renderer still waiting on the driver for its context.
+	void release();
+	// The preset it is loading, or else the one it is rendering.
+	std::string activePreset() const;
 
 private:
 	struct Shared;

@@ -8,6 +8,7 @@
 #include <windows.h>
 #else
 #include <OpenGL/gl3.h>
+#include <dlfcn.h>
 #endif
 
 #include <projectM-4/projectM.h>
@@ -242,6 +243,7 @@ struct ProjectMRenderer::Shared {
 	std::atomic<uint64_t> loadingSince{0};
 	// When the OpenGL context was up (os_gettime_ns); 0 before.
 	std::atomic<uint64_t> startedAt{0};
+	std::string loadingPath; // what loadingSince is about (under mutex)
 	bool abandoned = false;
 	bool cleanStop = false; // stopped by the destructor, not abandon()
 	bool exited = false; // run() returned
@@ -265,6 +267,35 @@ ProjectMRenderer::ProjectMRenderer(RendererConfig config, Events events) : share
 }
 
 namespace {
+
+// A thread we stop waiting for may still run this plugin's code later, so
+// the plugin must not be unloaded under it: keep it loaded until the
+// process ends (once is enough).
+void pinModule()
+{
+	static std::once_flag once;
+	std::call_once(once, [] {
+#ifdef _WIN32
+		HMODULE module = nullptr;
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+				   reinterpret_cast<LPCWSTR>(&pinModule), &module);
+#else
+		Dl_info info = {};
+		if (dladdr(reinterpret_cast<void *>(&pinModule), &info) && info.dli_fname) {
+			dlopen(info.dli_fname, RTLD_NOW | RTLD_NODELETE);
+		}
+#endif
+	});
+}
+
+// Lets go of a thread without waiting for it.
+void detachThread(std::thread &thread)
+{
+	if (thread.joinable()) {
+		pinModule();
+		thread.detach();
+	}
+}
 
 // Waits on `wake` until `ready`, handling window messages meanwhile (see
 // GlContext::pumpMessages).
@@ -296,7 +327,7 @@ void stopThread(std::thread &thread, SharedT &shared, const char *what)
 		thread.join();
 	} else {
 		blog(LOG_WARNING, "%s the %s thread did not stop; leaving it behind", kLog, what);
-		thread.detach();
+		detachThread(thread);
 	}
 }
 
@@ -322,9 +353,25 @@ void ProjectMRenderer::abandon()
 		shared_->tap.reset();
 	}
 	shared_->wake.notify_all();
-	if (thread_.joinable()) {
-		thread_.detach();
+	detachThread(thread_);
+}
+
+void ProjectMRenderer::release()
+{
+	{
+		std::lock_guard lock(shared_->mutex);
+		shared_->stopping = true;
+		shared_->cleanStop = true;
+		shared_->tap.reset();
 	}
+	shared_->wake.notify_all();
+	detachThread(thread_);
+}
+
+std::string ProjectMRenderer::activePreset() const
+{
+	std::lock_guard lock(shared_->mutex);
+	return shared_->loadingSince.load() ? shared_->loadingPath : shared_->current;
 }
 
 void ProjectMRenderer::setAudio(std::shared_ptr<AudioTap> tap)
@@ -516,7 +563,11 @@ void ProjectMRenderer::run(std::shared_ptr<Shared> shared)
 				if (shared->events.presetLoading) {
 					shared->events.presetLoading(preset->first);
 				}
-				shared->loadingSince = os_gettime_ns();
+				{
+					std::lock_guard lock(shared->mutex);
+					shared->loadingPath = preset->first;
+					shared->loadingSince = os_gettime_ns();
+				}
 				target.bind();
 				crash = guardedLoad(projectM, data.c_str(), preset->second);
 				if (crash) {
@@ -526,7 +577,7 @@ void ProjectMRenderer::run(std::shared_ptr<Shared> shared)
 						shared->events.presetCrashed(preset->first, crashText(crash));
 					}
 					projectM = makeProjectM(); // the old one is abandoned
-				shared->loadingSince = 0;
+					shared->loadingSince = 0;
 				} else if (!shared->loadFailed) {
 					// Left before it settled, but without trouble.
 					if (!settled && shared->events.presetSettled) {
