@@ -114,6 +114,9 @@ public:
 	// Whether the chosen channel pair exists on this input. False when the
 	// input has fewer channels (then 1/2 is used).
 	bool pairAvailable() const { return pairAvailable_.load(); }
+	// macOS: the device's channels are not known yet, so a pair past 1/2
+	// is not mapped yet (and pairAvailable() says nothing about it).
+	bool channelsPending() const { return !channelsKnown_.load(); }
 	// Channels the callbacks deliver (OBS's output layout, or 2 for a
 	// line-in whose pair is mapped by the device on macOS).
 	size_t channels() const { return channels_.load(); }
@@ -183,6 +186,7 @@ private:
 	int appliedFirst_ = 0, appliedRight_ = 0;
 	std::atomic<bool> channelsKnown_{true};
 	uint64_t nextChannelsCheckNs_ = 0; // worker only
+	int channelsTries_ = 0;            // worker only
 
 	// Audio thread: scratch for conditioning.
 	std::vector<float> left_, right_, mono_;
@@ -210,6 +214,10 @@ private:
 
 	static constexpr size_t kRing = 128; // > the largest hold-back (500 ms)
 	mutable std::mutex ringMutex_;
+	// Under ringMutex_: the hold-back of the last read, and the frame a
+	// lagging reader jumps to once the offset dropped (read()).
+	mutable size_t lastHoldBack_ = 0;
+	mutable uint64_t skipFloor_ = 0;
 	std::vector<SpectrumFrame> ring_;
 	uint64_t newest_ = 0; // sequence number of the newest frame, 0 = none yet; unlike
 			      // the analyzer's index it survives a sample rate change

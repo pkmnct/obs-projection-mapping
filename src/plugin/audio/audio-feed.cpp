@@ -265,14 +265,27 @@ bool Feed::attach()
 			have = owned_ != nullptr;
 		}
 		if (!have) {
+			channelsTries_ = 0;
+			nextChannelsCheckNs_ = 0;
 			return createLineIn();
 		}
 #ifdef __APPLE__
 		// A device that was still opening: its channels may be known now.
+		// Every 2 s at first, backing off to every 30 s.
 		const uint64_t now = os_gettime_ns();
-		if (!channelsKnown_ && now >= nextChannelsCheckNs_) {
-			nextChannelsCheckNs_ = now + 2 * kSecondNs;
+		if (channelsKnown_) {
+			channelsTries_ = 0;
+		} else if (now >= nextChannelsCheckNs_) {
+			++channelsTries_;
+			const uint64_t waitSeconds = std::min<uint64_t>(2ull << std::min(channelsTries_ - 1, 4), 30);
+			nextChannelsCheckNs_ = now + waitSeconds * kSecondNs;
 			applyLineInChannels();
+			if (!channelsKnown_ && channelsTries_ == 3) {
+				blog(LOG_WARNING,
+				     "[projection-mapping] audio: could not read the channels of '%s'; its inputs "
+				     "1/2 are used until it opens",
+				     key_.c_str());
+			}
 		}
 #endif
 		return true;
@@ -608,9 +621,18 @@ size_t Feed::read(uint64_t &cursor, const std::function<void(const SpectrumFrame
 	const size_t holdBack = holdBackItems(config().offsetMs, frameSeconds());
 	std::lock_guard lock(ringMutex_);
 	const uint64_t visible = newest_ > holdBack ? newest_ - holdBack : 0;
+	if (holdBack < lastHoldBack_ && visible > 1) {
+		// The offset dropped: everything it held back is due at once.
+		// Skip to the latest rather than fire every peak in it together.
+		skipFloor_ = std::max(skipFloor_, visible - 1);
+	}
+	lastHoldBack_ = holdBack;
 	if (cursor > newest_) {
 		// Not a cursor of this feed's: start again from the latest.
 		cursor = 0;
+	}
+	if (cursor != 0 && cursor < skipFloor_) {
+		cursor = skipFloor_;
 	}
 	// A cursor past `visible` (the offset just grew) waits for the audio
 	// to catch up: a short pause, rather than replaying frames (and

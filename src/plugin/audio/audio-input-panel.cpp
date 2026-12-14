@@ -168,7 +168,7 @@ InputPanel::InputPanel(QWidget *parent) : QWidget(parent)
 	offset_->setSuffix(" ms");
 	offset_->setToolTip("Positive: visuals react later (the room hears the music after it reaches this input). "
 			    "Negative: the beat clock runs earlier, to make up for projector and display lag; levels "
-			    "cannot run ahead of the audio. Raising it pauses the visuals once, for the time added.");
+			    "cannot run ahead of the audio. Raising it pauses the visuals once, for the time added; lowering it skips ahead.");
 	form->addRow("Visual offset", offset_);
 
 	pair_ = new QComboBox;
@@ -296,7 +296,10 @@ void InputPanel::tick()
 	status_->setText(QString::fromStdString(feed_->statusText()));
 	const int pair = pair_->currentData().toInt();
 	QString note;
-	if (pair > 0 && !feed_->pairAvailable()) {
+	if (pair > 0 && feed_->channelsPending()) {
+		note = QString("Checking which channels the device has; inputs %1 follow once it has opened.")
+			       .arg(QString::fromStdString(channelPairLabel(pair)));
+	} else if (pair > 0 && !feed_->pairAvailable()) {
 		note = QString("OBS delivers %1 channel(s) here, so inputs %2 are mixed into 1/2. See \"Line-in "
 			       "from a DJ mixer\" in the guide.")
 			       .arg(feed_->channels())
