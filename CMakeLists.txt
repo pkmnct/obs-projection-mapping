@@ -262,6 +262,8 @@ target_sources(
     src/plugin/surface-editor.hpp
     src/plugin/mixer/channel-manager.cpp
     src/plugin/mixer/channel-manager.hpp
+    src/plugin/mixer/compositor-filter.cpp
+    src/plugin/mixer/compositor-filter.hpp
     src/plugin/mixer/mixer-dock.cpp
     src/plugin/mixer/mixer-dock.hpp
     src/plugin/mixer/preview-atlas.cpp

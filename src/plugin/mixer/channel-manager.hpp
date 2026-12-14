@@ -263,6 +263,8 @@ private:
 	OBSSourceAutoRelease mixSource() const;
 	OBSSourceAutoRelease filter(int channel, const char *name) const;
 	OBSSourceAutoRelease keyFilter(int channel) const; // null unless it is a Chroma Key filter
+	OBSSourceAutoRelease compositorFilter() const;
+	std::string blendOf(int channel) const; // fixed-function or shader mode key
 	obs_sceneitem_t *mixItem(int channel) const;    // not referenced
 	obs_sceneitem_t *loadedItem(int channel) const; // not referenced
 	OBSSourceAutoRelease loadedSource(int channel) const;

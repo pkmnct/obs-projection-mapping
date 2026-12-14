@@ -4,6 +4,7 @@
 #include "plugin/mapping-controller.hpp"
 #include "plugin/renderer.hpp"
 #include "plugin/mixer/channel-manager.hpp"
+#include "plugin/mixer/compositor-filter.hpp"
 #include "plugin/mixer/mixer-dock.hpp"
 #include "plugin/mixer/mixer-store.hpp"
 #include "plugin/midi/midi-router.hpp"
@@ -294,6 +295,7 @@ bool obs_module_load(void)
 
 	pm::tempo::Service::startup();
 	pm::tempo::registerBeatModulateFilter();
+	pm::mixer::registerCompositorFilter();
 	pm::clip::registerSource();
 
 	auto *mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());

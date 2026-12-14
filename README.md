@@ -142,6 +142,13 @@ VJ Library         holds every library source so none is destroyed
   libobs's own canvas-relative units, so it survives profile switches
   between canvas sizes. Fit, Fill and Stretch are re-applied when the
   canvas changes.
+- **Blend modes**: the basic ones (add, subtract, screen, multiply, lighten,
+  darken) are OBS's own. Overlay, soft/hard/vivid/linear/pin light, hard
+  mix, difference, exclusion, dodge, burn, divide, hue, saturation, colour,
+  luminosity, luma keys, stencil, silhouette and luma mask are drawn by a
+  *Blend* filter on the mix scene (see [docs/layer-stacks.md](docs/layer-stacks.md)).
+  It costs nothing until a channel uses one; without the plugin those
+  channels show as Normal.
 - The channel scenes are ordinary scenes: the collection still opens
   without the plugin, and MIDI and obs-websocket can target them by name.
 - Grid and distort use obs-shaderfilter and two shader files (paths in the
@@ -399,7 +406,8 @@ it in the tempo settings under **Audio** (none by default, which is off).
 4. More tempo: modulators on mixer controls (audio envelopes), tempo-synced
    crossfades and autopilot. (The clock, its inputs and Beat Modulate are
    in; see Tempo.)
-5. An A/B crossfader.
+5. An A/B crossfader and channel groups (designed in
+   [docs/layer-stacks.md](docs/layer-stacks.md)).
 6. Solo and a cue output: any lane's pre-fader preview on the console
    display through projection mapping.
 7. Native OSC. obs-websocket already works, since channels are ordinary
