@@ -956,7 +956,8 @@ void startConversion(Clip *clip, const std::string &path, bool folder, bool subf
 				return false;
 			}
 			const uint64_t now = os_gettime_ns();
-			if (now - lastUpdate > 500'000'000ull) {
+			// Each update rebuilds the open properties dialog: keep them rare.
+			if (lastUpdate == 0 || now - lastUpdate > 3'000'000'000ull) {
 				lastUpdate = now;
 				char text[512];
 				std::snprintf(text, sizeof(text), "Converting %s: %.0f%%", label.c_str(), fraction * 100.0);

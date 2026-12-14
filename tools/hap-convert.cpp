@@ -10,6 +10,14 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#endif
+
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -26,7 +34,8 @@ static int synth(int argc, char **argv)
 	const int seconds = argc > 3 ? std::atoi(argv[3]) : 8;
 	const int width = argc > 4 ? std::atoi(argv[4]) : 1280;
 	const int height = argc > 5 ? std::atoi(argv[5]) : 720;
-	const AVCodec *codec = avcodec_find_encoder_by_name("mjpeg");
+	const bool alpha = argc > 6 && std::string(argv[6]) == "alpha";
+	const AVCodec *codec = avcodec_find_encoder_by_name(alpha ? "png" : "mjpeg");
 	AVFormatContext *fmt = nullptr;
 	if (!codec || avformat_alloc_output_context2(&fmt, nullptr, nullptr, file) < 0) {
 		return 1;
@@ -35,11 +44,13 @@ static int synth(int argc, char **argv)
 	AVCodecContext *ctx = avcodec_alloc_context3(codec);
 	ctx->width = width;
 	ctx->height = height;
-	ctx->pix_fmt = AV_PIX_FMT_YUVJ420P;
+	ctx->pix_fmt = alpha ? AV_PIX_FMT_RGBA : AV_PIX_FMT_YUVJ420P;
 	ctx->time_base = {1, 30};
 	ctx->framerate = {30, 1};
-	ctx->flags |= AV_CODEC_FLAG_QSCALE;
-	ctx->global_quality = FF_QP2LAMBDA * 3;
+	if (!alpha) {
+		ctx->flags |= AV_CODEC_FLAG_QSCALE;
+		ctx->global_quality = FF_QP2LAMBDA * 3;
+	}
 	if (fmt->oformat->flags & AVFMT_GLOBALHEADER) {
 		ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
 	}
@@ -50,14 +61,14 @@ static int synth(int argc, char **argv)
 	stream->time_base = ctx->time_base;
 	avio_open(&fmt->pb, file, AVIO_FLAG_WRITE);
 	avformat_write_header(fmt, nullptr);
-	std::vector<uint8_t> rgb((size_t)width * height * 3);
+	std::vector<uint8_t> rgb((size_t)width * height * (alpha ? 4 : 3));
 	AVFrame *frame = av_frame_alloc();
 	frame->format = ctx->pix_fmt;
 	frame->width = width;
 	frame->height = height;
 	av_frame_get_buffer(frame, 0);
 	AVPacket *packet = av_packet_alloc();
-	SwsContext *sws = sws_getContext(width, height, AV_PIX_FMT_RGB24, width, height, ctx->pix_fmt, SWS_BILINEAR, nullptr,
+	SwsContext *sws = sws_getContext(width, height, alpha ? AV_PIX_FMT_RGBA : AV_PIX_FMT_RGB24, width, height, ctx->pix_fmt, SWS_BILINEAR, nullptr,
 					 nullptr, nullptr);
 	auto drain = [&] {
 		while (avcodec_receive_packet(ctx, packet) == 0) {
@@ -70,6 +81,15 @@ static int synth(int argc, char **argv)
 		const double flash = std::max(0.0, 1.0 - std::fmod(i / 30.0, 0.5) * 6.0);
 		for (int y = 0; y < height; ++y) {
 			for (int x = 0; x < width; ++x) {
+				if (alpha) {
+					// A red disc whose edge fades out (straight alpha, pure red under it).
+					const double dx = x - width / 2.0, dy = y - height / 2.0;
+					const double d = std::sqrt(dx * dx + dy * dy) / (height * 0.4);
+					uint8_t *q = &rgb[((size_t)y * width + x) * 4];
+					q[0] = 255, q[1] = 0, q[2] = 0;
+					q[3] = (uint8_t)(255.0 * std::clamp((1.0 - d) / 0.3, 0.0, 1.0));
+					continue;
+				}
 				uint8_t *p = &rgb[((size_t)y * width + x) * 3];
 				const double u = (double)x / width + i / 120.0;
 				const double bar = std::floor(std::fmod(u, 1.0) * 8.0);
@@ -79,7 +99,7 @@ static int synth(int argc, char **argv)
 			}
 		}
 		const uint8_t *src[1] = {rgb.data()};
-		const int stride[1] = {width * 3};
+		const int stride[1] = {width * (alpha ? 4 : 3)};
 		av_frame_make_writable(frame);
 		sws_scale(sws, src, stride, 0, height, frame->data, frame->linesize);
 		frame->pts = i;
@@ -93,17 +113,50 @@ static int synth(int argc, char **argv)
 	return 0;
 }
 
+static std::vector<std::string> utf8Args(int argc, char **argv)
+{
+	std::vector<std::string> args(argv, argv + argc);
+#ifdef _WIN32
+	// The narrow argv is in the ANSI code page; the converter takes UTF-8.
+	int count = 0;
+	if (wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &count)) {
+		args.clear();
+		for (int i = 0; i < count; ++i) {
+			const int n = WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, nullptr, 0, nullptr, nullptr);
+			std::string s((size_t)std::max(0, n - 1), '\0');
+			WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, s.data(), n, nullptr, nullptr);
+			args.push_back(s);
+		}
+		LocalFree(wide);
+	}
+#endif
+	return args;
+}
+
+static bool isDirectory(const std::string &utf8)
+{
+	std::error_code ec;
+	return std::filesystem::is_directory(
+		std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(utf8.data()), utf8.size())), ec);
+}
+
 int main(int argc, char **argv)
 {
-	if (argc >= 3 && std::string(argv[1]) == "--synth") {
-		return synth(argc, argv);
+	const std::vector<std::string> args = utf8Args(argc, argv);
+	argc = (int)args.size();
+	if (argc >= 3 && args[1] == "--synth") {
+		std::vector<char *> utf8Argv;
+		for (const std::string &a : args) {
+			utf8Argv.push_back(const_cast<char *>(a.c_str()));
+		}
+		return synth(argc, utf8Argv.data());
 	}
 	if (argc < 3) {
 		std::printf("usage: hap-convert hap|hap_alpha|hap_q <file or folder>...\n");
 		return 2;
 	}
 	ConvertOptions options;
-	options.kind = hapKindFromKey(argv[1], HapKind::Hap);
+	options.kind = hapKindFromKey(args[1], HapKind::Hap);
 	int failed = 0;
 	auto show = [&](const ConvertResult &r) {
 		if (r.ok) {
@@ -115,12 +168,12 @@ int main(int argc, char **argv)
 		}
 	};
 	for (int i = 2; i < argc; ++i) {
-		if (std::filesystem::is_directory(argv[i])) {
-			for (const ConvertResult &r : convertFolder(argv[i], true, options)) {
+		if (isDirectory(args[(size_t)i])) {
+			for (const ConvertResult &r : convertFolder(args[(size_t)i], true, options)) {
 				show(r);
 			}
 		} else {
-			show(convertToHap(argv[i], options, [](double f) {
+			show(convertToHap(args[(size_t)i], options, [](double f) {
 				std::printf("\r%3.0f%%", f * 100.0);
 				return true;
 			}));
