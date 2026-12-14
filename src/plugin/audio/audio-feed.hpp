@@ -96,7 +96,8 @@ private:
 	static constexpr size_t kRing = 64;
 	mutable std::mutex ringMutex_;
 	std::vector<SpectrumFrame> ring_;
-	uint64_t newest_ = 0; // index of the newest frame, 0 = none yet
+	uint64_t newest_ = 0; // sequence number of the newest frame, 0 = none yet; unlike
+			      // the analyzer's index it survives a sample rate change
 };
 
 } // namespace pm::audio

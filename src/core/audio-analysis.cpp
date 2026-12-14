@@ -174,6 +174,10 @@ BandRange bandRange(Band band, double lowCut, double highCut, BandRange custom)
 	case Band::Custom:
 		break;
 	}
+	// A range typed backwards is the same range, not an empty one.
+	if (custom.hiHz < custom.loHz) {
+		std::swap(custom.loHz, custom.hiHz);
+	}
 	custom.loHz = std::clamp(custom.loHz, kMinHz, kMaxHz);
 	custom.hiHz = std::clamp(custom.hiHz, custom.loHz, kMaxHz);
 	return custom;

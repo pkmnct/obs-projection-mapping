@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -59,11 +60,14 @@ struct Filter {
 	gs_eparam_t *zoomParam = nullptr;
 
 	Target target = Target::Opacity;
-	bool audioMode = false; // the modulator is an audio band, not the beat LFO
+	std::atomic<bool> audioMode{false}; // the modulator is an audio band, not the beat LFO
 	Lfo lfo;
 
 	// Audio modulator: a feed shared with every other consumer of the
 	// source, and this filter's own band, envelope and shaping.
+	// update() runs on the UI thread, tick() on the graphics thread:
+	// audioMutex guards the feed, the modulator and the shaper.
+	std::mutex audioMutex;
 	std::shared_ptr<pm::audio::Feed> feed;
 	std::string feedKey;
 	uint64_t cursor = 0;
@@ -97,19 +101,29 @@ void updateAudio(Filter *f, obs_data_t *settings)
 	m.envelope.gainDb = obs_data_get_double(settings, "audio_gain");
 	m.envelope.gate = obs_data_get_double(settings, "audio_gate") / 100.0;
 	m.onsetSensitivity = obs_data_get_double(settings, "audio_sensitivity") / 100.0;
-	f->audio.configure(m);
 
-	// The feed is only held while the filter uses audio.
+	// The feed is only held while the filter uses audio. Acquired and
+	// released outside the lock: starting or stopping one takes a while.
 	const std::string key = obs_data_get_string(settings, "audio_source");
-	if (!f->audioMode) {
-		f->feed.reset();
-		f->feedKey.clear();
-	} else if (!f->feed || key != f->feedKey) {
-		f->feed = Feed::acquire(key);
-		f->feedKey = key;
+	std::shared_ptr<Feed> acquired, released;
+	bool change = false;
+	{
+		std::lock_guard lock(f->audioMutex);
+		change = f->audioMode ? (!f->feed || key != f->feedKey) : (bool)f->feed;
+	}
+	if (change && f->audioMode) {
+		acquired = Feed::acquire(key);
+	}
+	std::lock_guard lock(f->audioMutex);
+	f->audio.configure(m);
+	if (change) {
+		released = std::move(f->feed);
+		f->feed = std::move(acquired);
+		f->feedKey = f->audioMode ? key : std::string();
 		f->cursor = 0;
 		f->audio.reset();
 	}
+	// `released` is dropped after the lock goes (declared before it).
 }
 
 void update(void *data, obs_data_t *settings)
@@ -121,7 +135,10 @@ void update(void *data, obs_data_t *settings)
 	shape.amount = obs_data_get_double(settings, "amount") / 100.0;
 	shape.curve = obs_data_get_double(settings, "curve");
 	shape.smoothingMs = obs_data_get_double(settings, "smoothing");
-	f->shaper.configure(shape);
+	{
+		std::lock_guard lock(f->audioMutex);
+		f->shaper.configure(shape);
+	}
 	f->target = targetFromKey(obs_data_get_string(settings, "target"));
 	f->lfo.shape = shapeFromKey(obs_data_get_string(settings, "shape")).value_or(Shape::Sine);
 	f->lfo.periodBeats = obs_data_get_double(settings, "rate");
@@ -227,17 +244,18 @@ void tick(void *data, float seconds)
 	if (f->audioMode) {
 		// Every analysis frame since the last tick steps the envelope,
 		// so a kick shorter than a video frame still registers.
+		std::lock_guard lock(f->audioMutex);
 		if (f->feed) {
 			const double dt = f->feed->frameSeconds();
 			f->feed->read(f->cursor, [&](const pm::audio::SpectrumFrame &frame) { f->audio.process(frame, dt); });
 		}
-		modulation = f->audio.value();
+		modulation = f->shaper.process(f->audio.value(), seconds);
 	} else {
 		Service *service = Service::instance();
 		const double beat = service ? service->snapshot().beat : 0.0;
-		modulation = lfoValue(f->lfo, beat);
+		std::lock_guard lock(f->audioMutex);
+		modulation = f->shaper.process(lfoValue(f->lfo, beat), seconds);
 	}
-	modulation = f->shaper.process(modulation, seconds);
 	f->value = f->low + (f->high - f->low) * modulation;
 	if (f->target == Target::Setting) {
 		writeSetting(f);
@@ -418,8 +436,13 @@ obs_properties_t *properties(void *data)
 	for (const auto &[sourceName, uuid] : pm::audio::Feed::sourceChoices()) {
 		obs_property_list_add_string(audioSource, sourceName.c_str(), uuid.c_str());
 	}
-	if (f->audioMode && f->feed) {
-		const std::string status = f->feed->statusText();
+	{
+		std::shared_ptr<pm::audio::Feed> feed;
+		{
+			std::lock_guard lock(f->audioMutex);
+			feed = f->feed;
+		}
+		const std::string status = feed ? feed->statusText() : "Listening starts once Audio is applied";
 		obs_properties_add_text(props, "audio_status", status.c_str(), OBS_TEXT_INFO);
 	}
 	obs_property_t *band = obs_properties_add_list(props, "audio_band", "Band", OBS_COMBO_TYPE_LIST,

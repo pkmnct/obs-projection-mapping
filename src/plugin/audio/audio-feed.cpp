@@ -79,6 +79,12 @@ Feed::~Feed()
 
 bool Feed::attach()
 {
+	// OBS's audio format can change (settings, profile): follow it.
+	obs_audio_info info = {};
+	if (obs_get_audio_info(&info)) {
+		sampleRate_ = info.samples_per_sec;
+		channels_ = get_audio_channels(info.speakers);
+	}
 	if (key_.empty()) {
 		std::lock_guard lock(sourceMutex_);
 		if (!mixAttached_) {
@@ -195,9 +201,11 @@ void Feed::work()
 	std::vector<float> samples;
 	auto sink = [this](const SpectrumFrame &frame) {
 		std::lock_guard lock(ringMutex_);
-		SpectrumFrame &slot = ring_[frame.index % kRing];
+		const uint64_t seq = newest_ + 1;
+		SpectrumFrame &slot = ring_[seq % kRing];
 		slot = frame;
-		newest_ = frame.index;
+		slot.index = seq;
+		newest_ = seq;
 	};
 	for (;;) {
 		attach();

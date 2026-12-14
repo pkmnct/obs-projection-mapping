@@ -147,6 +147,8 @@ static void testCrossovers()
 	CHECK(crossed.loHz == 5000.0 && crossed.hiHz == 5000.0);
 	const BandRange custom = bandRange(Band::Custom, 200.0, 2000.0, {500.0, 900.0});
 	CHECK(custom.loHz == 500.0 && custom.hiHz == 900.0);
+	const BandRange backwards = bandRange(Band::Custom, 200.0, 2000.0, {900.0, 500.0});
+	CHECK(backwards.loHz == 500.0 && backwards.hiHz == 900.0);
 
 	CHECK(bandFromKey("highs") == Band::Highs);
 	CHECK(bandFromKey("nonsense", Band::Mids) == Band::Mids);
