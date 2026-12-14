@@ -154,6 +154,7 @@ private:
 	std::atomic<size_t> channels_{2};
 	std::atomic<uint64_t> lastAudioNs_{0};
 	std::atomic<bool> pairAvailable_{true};
+	std::atomic<bool> heard_{false}; // first audio logged
 
 	mutable std::mutex configMutex_;
 	InputConfig config_;

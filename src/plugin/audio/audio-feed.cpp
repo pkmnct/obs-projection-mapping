@@ -384,6 +384,11 @@ void Feed::onAudio(const audio_data *audio)
 		ns = now > duration ? now - duration : 0;
 	}
 	lastAudioNs_ = now;
+	if (!heard_.exchange(true)) {
+		// Tells "the device delivers" from "the music is quiet".
+		blog(LOG_INFO, "[projection-mapping] audio: first audio from '%s' (%zu channels, %u Hz)",
+		     key_.empty() ? "master mix" : key_.c_str(), channels, rate);
+	}
 
 	InputConfig config;
 	{
