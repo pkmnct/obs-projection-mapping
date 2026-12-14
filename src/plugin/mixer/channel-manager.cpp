@@ -688,7 +688,8 @@ std::string ChannelManager::blendOf(int ch) const
 	}
 	OBSSourceAutoRelease compositor = compositorFilter();
 	const std::string shader = mixer::compositorBlend(compositor, channelSceneName(ch).c_str());
-	if (blend::isShader(shader)) {
+	// A mode set on the item itself wins, as in the compositor.
+	if (blend::isShader(shader) && obs_sceneitem_get_blending_mode(item) == OBS_BLEND_NORMAL) {
 		return shader;
 	}
 	return blendName(obs_sceneitem_get_blending_mode(item));

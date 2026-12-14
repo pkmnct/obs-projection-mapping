@@ -7,6 +7,7 @@
 #include <obs-module.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <mutex>
 #include <string>
@@ -64,6 +65,7 @@ struct Compositor {
 	std::unordered_map<std::string, int> modes; // channel scene name -> shader mode id
 	float threshold = 0.5f, softness = 0.1f;
 	bool gamma = true;
+	std::atomic<bool> hasModes{false};
 
 	gs_texrender_t *accum[2] = {nullptr, nullptr};
 	gs_texrender_t *layerTex = nullptr;
@@ -97,6 +99,7 @@ void update(void *data, obs_data_t *settings)
 		obs_data_release(blends);
 	}
 	std::lock_guard guard(c->lock);
+	c->hasModes = !modes.empty();
 	c->modes = std::move(modes);
 	c->threshold = (float)obs_data_get_double(settings, "key_threshold");
 	c->softness = (float)obs_data_get_double(settings, "key_softness");
@@ -147,6 +150,7 @@ struct Collect {
 	std::vector<Layer> *layers;
 	std::unordered_map<std::string, int> modes;
 	bool anyShader = false;
+	bool unsupported = false; // an item uses something only OBS's own scene render does
 };
 
 bool collectItem(obs_scene_t *, obs_sceneitem_t *item, void *param)
@@ -159,9 +163,21 @@ bool collectItem(obs_scene_t *, obs_sceneitem_t *item, void *param)
 	if (!source) {
 		return true;
 	}
+	// Crop, scale filters, the sRGB-off method and show/hide transitions are
+	// applied by OBS's scene render only: leave those scenes to it.
+	obs_sceneitem_crop crop{};
+	obs_sceneitem_get_crop(item, &crop);
+	if (crop.left || crop.right || crop.top || crop.bottom || obs_sceneitem_get_bounds_crop(item) ||
+	    obs_sceneitem_get_scale_filter(item) != OBS_SCALE_DISABLE ||
+	    obs_sceneitem_get_blending_method(item) != OBS_BLEND_METHOD_DEFAULT ||
+	    obs_sceneitem_get_transition(item, true) || obs_sceneitem_get_transition(item, false)) {
+		col->unsupported = true;
+	}
 	Layer layer;
 	const auto it = col->modes.find(obs_source_get_name(source));
-	if (it != col->modes.end()) {
+	// A mode set on the item itself (OBS's menu, obs-websocket) wins over a
+	// stored shader mode.
+	if (it != col->modes.end() && obs_sceneitem_get_blending_mode(item) == OBS_BLEND_NORMAL) {
 		layer.shaderMode = it->second;
 		col->anyShader = true;
 	} else {
@@ -235,8 +251,13 @@ void render(void *data, gs_effect_t *)
 		return;
 	}
 
+	if (!c->hasModes) {
+		obs_source_skip_video_filter(c->self);
+		return;
+	}
+
 	std::vector<Layer> layers;
-	Collect col{c, &layers, {}, false};
+	Collect col{c, &layers, {}, false, false};
 	float threshold, softness;
 	bool useGamma;
 	{
@@ -251,7 +272,7 @@ void render(void *data, gs_effect_t *)
 		obs_scene_enum_items(scene, collectItem, &col);
 	}
 	const uint32_t cx = obs_source_get_width(parent), cy = obs_source_get_height(parent);
-	if (!col.anyShader || !cx || !cy) {
+	if (!col.anyShader || col.unsupported || !cx || !cy) {
 		for (Layer &l : layers) {
 			obs_source_release(l.source);
 		}
@@ -280,10 +301,17 @@ void render(void *data, gs_effect_t *)
 		gs_texrender_end(c->accum[cur]);
 	}
 
-	for (const Layer &layer : layers) {
-		if (!ok) {
-			break;
+	if (!ok) {
+		gs_blend_state_pop();
+		gs_enable_framebuffer_srgb(framebufferSrgb);
+		for (Layer &l : layers) {
+			obs_source_release(l.source);
 		}
+		obs_source_skip_video_filter(c->self);
+		return;
+	}
+
+	for (const Layer &layer : layers) {
 		const uint32_t sw = obs_source_get_width(layer.source), sh = obs_source_get_height(layer.source);
 		if (!sw || !sh) {
 			continue;
@@ -404,10 +432,15 @@ void setCompositorBlend(obs_source_t *filter, const char *channel, const char *k
 	if (!filter || !channel) {
 		return;
 	}
-	obs_data_t *settings = obs_source_get_settings(filter);
-	obs_data_t *blends = obs_data_get_obj(settings, "blends");
-	if (!blends) {
-		blends = obs_data_create();
+	obs_data_t *live = obs_source_get_settings(filter);
+	// reset_settings clears the live object before applying, so work on a copy.
+	obs_data_t *settings = obs_data_create();
+	obs_data_apply(settings, live);
+	obs_data_release(live);
+	obs_data_t *blends = obs_data_create();
+	if (obs_data_t *old = obs_data_get_obj(settings, "blends")) {
+		obs_data_apply(blends, old);
+		obs_data_release(old);
 	}
 	if (key && *key) {
 		obs_data_set_string(blends, channel, key);
