@@ -12,7 +12,9 @@
 // carries over unchanged and is copied beside it.
 //
 // The functions block until done: call them from a thread of your own (the
-// clip library dock does) and cancel through the progress callback.
+// clip library dock does) and cancel through the progress callback. The
+// calling thread drops to background priority, and the work uses half the
+// cores, so a conversion does not starve a live OBS.
 
 #include "core/hap.hpp"
 

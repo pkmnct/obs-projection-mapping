@@ -9,11 +9,22 @@ extern "C" {
 
 #include <obs.h>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <memory>
 #include <set>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -22,6 +33,25 @@ namespace pm::clip {
 namespace {
 
 constexpr const char *kSidecarSuffix = ".vj.json";
+
+const std::set<std::string> kVideoExtensions = {".mov", ".mp4", ".m4v", ".mkv", ".webm",
+						".avi", ".mxf", ".mpg", ".mpeg", ".ts"};
+
+// A conversion should not starve OBS: it runs at background priority on
+// half the cores.
+void lowerThreadPriority()
+{
+#ifdef _WIN32
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__APPLE__)
+	pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+#endif
+}
+
+int workerThreads()
+{
+	return (int)std::max(1u, std::thread::hardware_concurrency() / 2);
+}
 
 fs::path toPath(const std::string &utf8)
 {
@@ -192,8 +222,18 @@ std::string convertedPath(const std::string &input, HapKind kind, const std::str
 {
 	const fs::path in = toPath(input);
 	const fs::path dir = outputDir.empty() ? in.parent_path() : toPath(outputDir);
-	return fromPath(dir / (in.stem().u8string() + std::u8string(reinterpret_cast<const char8_t *>(kindSuffix(kind))) +
-			       u8".mov"));
+	// "a.mov" and "a.mp4" side by side would both become "a.hap.mov": then
+	// each keeps its extension in the name ("a.mov.hap.mov").
+	std::u8string base = in.stem().u8string();
+	std::error_code ec;
+	for (const std::string &ext : kVideoExtensions) {
+		const fs::path other = in.parent_path() / (in.stem().u8string() + std::u8string(reinterpret_cast<const char8_t *>(ext.c_str())));
+		if (lower(ext) != lower(fromPath(in.extension())) && fs::exists(other, ec)) {
+			base = in.filename().u8string();
+			break;
+		}
+	}
+	return fromPath(dir / (base + std::u8string(reinterpret_cast<const char8_t *>(kindSuffix(kind))) + u8".mov"));
 }
 
 ConvertResult convertToHap(const std::string &input, const ConvertOptions &options, const ProgressFn &progress)
@@ -201,6 +241,7 @@ ConvertResult convertToHap(const std::string &input, const ConvertOptions &optio
 	ConvertResult result;
 	result.input = input;
 	result.output = convertedPath(input, options.kind, options.outputDir);
+	lowerThreadPriority();
 	auto fail = [&](const std::string &error) {
 		result.error = error;
 		return result;
@@ -243,7 +284,7 @@ ConvertResult convertToHap(const std::string &input, const ConvertOptions &optio
 	if (!c.decoder || avcodec_parameters_to_context(c.decoder, par) < 0) {
 		return fail("could not set up the decoder");
 	}
-	c.decoder->thread_count = 0;
+	c.decoder->thread_count = workerThreads();
 	c.decoder->pkt_timebase = inStream->time_base;
 	ret = avcodec_open2(c.decoder, codec, nullptr);
 	if (ret < 0) {
@@ -342,7 +383,8 @@ ConvertResult convertToHap(const std::string &input, const ConvertOptions &optio
 			return "could not convert a frame (" + errorText(r) + ")";
 		}
 		const std::vector<uint8_t> texture = pm::hap::compressTexture(
-			format, c.rgba->data[0], (uint32_t)in->width, (uint32_t)in->height, (size_t)c.rgba->linesize[0]);
+			format, c.rgba->data[0], (uint32_t)in->width, (uint32_t)in->height, (size_t)c.rgba->linesize[0],
+			workerThreads(), lowerThreadPriority);
 		const std::vector<uint8_t> data =
 			pm::hap::packFrame(format, texture.data(), texture.size(), true, options.chunks);
 		int64_t pts;
@@ -460,8 +502,7 @@ ConvertResult convertToHap(const std::string &input, const ConvertOptions &optio
 
 std::vector<std::string> findClips(const std::string &folder, bool recursive)
 {
-	static const std::set<std::string> extensions = {".mov", ".mp4", ".m4v", ".mkv", ".webm",
-							 ".avi", ".mxf", ".mpg", ".mpeg", ".ts"};
+	const std::set<std::string> &extensions = kVideoExtensions;
 	std::vector<std::string> clips;
 	std::error_code ec;
 	auto consider = [&](const fs::directory_entry &entry) {

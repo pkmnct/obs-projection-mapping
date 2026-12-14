@@ -315,6 +315,19 @@ static void testHap(const Codec &c)
 		std::remove(r.sidecar.c_str());
 	}
 	std::remove((std::string(c.file) + ".vj.json").c_str());
+
+	// "a.mov" next to "a.mp4": each gets its own output name.
+	{
+		std::filesystem::copy_file(c.file, "clip-test-same.mov", std::filesystem::copy_options::overwrite_existing);
+		std::filesystem::copy_file(c.file, "clip-test-same.mp4", std::filesystem::copy_options::overwrite_existing);
+		const std::string a = convertedPath("clip-test-same.mov", HapKind::Hap);
+		const std::string b = convertedPath("clip-test-same.mp4", HapKind::Hap);
+		CHECK(a != b);
+		CHECK(a == "clip-test-same.mov.hap.mov" && b == "clip-test-same.mp4.hap.mov");
+		std::remove("clip-test-same.mp4");
+		CHECK(convertedPath("clip-test-same.mov", HapKind::Hap) == "clip-test-same.hap.mov");
+		std::remove("clip-test-same.mov");
+	}
 }
 
 // Waits until the cache has the frame for `time`, up to `timeoutMs`.

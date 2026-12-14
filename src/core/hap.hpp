@@ -58,9 +58,10 @@ std::vector<uint8_t> packFrame(Format format, const uint8_t *texture, size_t siz
 
 // RGBA pixels (8 bits a channel, `stride` bytes a row) to blocks, at the
 // size rounded up to 4 (the edge pixels repeat). Hap drops alpha. `threads`
-// 0 = all cores.
+// 0 = all cores. `onThreadStart` runs first on each worker thread (and on
+// the caller's thread when it works alone): a place to lower priority.
 std::vector<uint8_t> compressTexture(Format format, const uint8_t *rgba, uint32_t width, uint32_t height,
-				     size_t stride, int threads = 0);
+				     size_t stride, int threads = 0, void (*onThreadStart)() = nullptr);
 
 // A whole frame: compressTexture then packFrame.
 std::vector<uint8_t> encodeFrame(Format format, const uint8_t *rgba, uint32_t width, uint32_t height, size_t stride,

@@ -392,7 +392,7 @@ void compressRows(Format format, const uint8_t *rgba, uint32_t width, uint32_t h
 } // namespace
 
 std::vector<uint8_t> compressTexture(Format format, const uint8_t *rgba, uint32_t width, uint32_t height, size_t stride,
-				     int threads)
+				     int threads, void (*onThreadStart)())
 {
 	std::vector<uint8_t> out(textureBytes(format, width, height));
 	const uint32_t blockRows = alignTo4(height) / 4;
@@ -401,6 +401,9 @@ std::vector<uint8_t> compressTexture(Format format, const uint8_t *rgba, uint32_
 	}
 	threads = (int)std::min<uint32_t>((uint32_t)threads, blockRows);
 	if (threads <= 1) {
+		if (onThreadStart) {
+			onThreadStart();
+		}
 		compressRows(format, rgba, width, height, stride, out.data(), 0, blockRows);
 		return out;
 	}
@@ -408,7 +411,12 @@ std::vector<uint8_t> compressTexture(Format format, const uint8_t *rgba, uint32_
 	for (int t = 0; t < threads; ++t) {
 		const uint32_t first = blockRows * (uint32_t)t / (uint32_t)threads;
 		const uint32_t last = blockRows * (uint32_t)(t + 1) / (uint32_t)threads;
-		pool.emplace_back([=, &out] { compressRows(format, rgba, width, height, stride, out.data(), first, last); });
+		pool.emplace_back([=, &out] {
+			if (onThreadStart) {
+				onThreadStart();
+			}
+			compressRows(format, rgba, width, height, stride, out.data(), first, last);
+		});
 	}
 	for (std::thread &t : pool) {
 		t.join();
