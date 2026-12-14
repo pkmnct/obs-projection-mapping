@@ -66,6 +66,7 @@ struct Compositor {
 	float threshold = 0.5f, softness = 0.1f;
 	bool gamma = true;
 	std::atomic<bool> hasModes{false};
+	int warned = 0; // fallback causes already logged (graphics thread)
 
 	gs_texrender_t *accum[2] = {nullptr, nullptr};
 	gs_texrender_t *layerTex = nullptr;
@@ -237,6 +238,16 @@ bool beginTarget(gs_texrender_t *t, uint32_t cx, uint32_t cy, gs_color_space spa
 	return true;
 }
 
+// Shader blends silently show as Normal when OBS renders the scene itself;
+// say why, once per cause until it clears.
+void warnOnce(Compositor *c, int cause, const char *why)
+{
+	if (!(c->warned & cause)) {
+		c->warned |= cause;
+		blog(LOG_WARNING, "[projection-mapping] VJ Compositor: shader blend modes show as Normal while %s", why);
+	}
+}
+
 void render(void *data, gs_effect_t *)
 {
 	auto *c = static_cast<Compositor *>(data);
@@ -244,17 +255,18 @@ void render(void *data, gs_effect_t *)
 	obs_scene_t *scene = parent ? obs_scene_from_source(parent) : nullptr;
 	const gs_color_space space = gs_get_color_space();
 	// HDR canvases and non-linear passes keep OBS's own rendering.
-	const bool supported = c->effect && scene && gs_get_linear_srgb() &&
-			       (space == GS_CS_SRGB || space == GS_CS_SRGB_16F);
-	if (!supported) {
-		obs_source_skip_video_filter(c->self);
-		return;
-	}
-
 	if (!c->hasModes) {
 		obs_source_skip_video_filter(c->self);
 		return;
 	}
+	const bool supported = c->effect && scene && gs_get_linear_srgb() &&
+			       (space == GS_CS_SRGB || space == GS_CS_SRGB_16F);
+	if (!supported) {
+		warnOnce(c, 1, "the canvas is HDR or the pass is not linear");
+		obs_source_skip_video_filter(c->self);
+		return;
+	}
+	c->warned &= ~1;
 
 	std::vector<Layer> layers;
 	Collect col{c, &layers, {}, false, false};
@@ -272,6 +284,11 @@ void render(void *data, gs_effect_t *)
 		obs_scene_enum_items(scene, collectItem, &col);
 	}
 	const uint32_t cx = obs_source_get_width(parent), cy = obs_source_get_height(parent);
+	if (col.anyShader && col.unsupported) {
+		warnOnce(c, 2, "a channel item has a crop, scale filter, transition or sRGB-off blend method");
+	} else {
+		c->warned &= ~2;
+	}
 	if (!col.anyShader || col.unsupported || !cx || !cy) {
 		for (Layer &l : layers) {
 			obs_source_release(l.source);
