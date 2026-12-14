@@ -68,6 +68,8 @@ std::unique_ptr<GlContext> GlContext::create(std::string &error)
 	return context;
 }
 
+void GlContext::pumpMessages() {}
+
 std::string GlContext::describeCurrent()
 {
 	auto text = [](GLenum name) {

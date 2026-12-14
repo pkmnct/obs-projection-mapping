@@ -47,6 +47,10 @@ public:
 		wc.lpszClassName = kWindowClass;
 		RegisterClassW(&wc); // fails harmlessly when registered already
 
+		// A hidden top-level window (a message-only one hangs context
+		// creation on some drivers). Its thread must call pumpMessages()
+		// regularly: a window that doesn't answer hangs anyone broadcasting
+		// to every window (SendMessage(HWND_BROADCAST, ...)).
 		window_ = CreateWindowExW(0, kWindowClass, L"", WS_POPUP, 0, 0, 16, 16, nullptr, nullptr, instance,
 					  nullptr);
 		if (!window_) {
@@ -135,6 +139,15 @@ std::unique_ptr<GlContext> GlContext::create(std::string &error)
 		return nullptr;
 	}
 	return context;
+}
+
+void GlContext::pumpMessages()
+{
+	MSG msg;
+	while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+		TranslateMessage(&msg);
+		DispatchMessageW(&msg);
+	}
 }
 
 std::string GlContext::describeCurrent()

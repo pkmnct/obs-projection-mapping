@@ -237,7 +237,15 @@ struct ProjectMRenderer::Shared {
 	std::string error;
 
 	std::atomic<uint64_t> heartbeat{0};
+	// When the current load started (os_gettime_ns), until its first frame
+	// is rendered; 0 otherwise.
+	std::atomic<uint64_t> loadingSince{0};
+	// When the OpenGL context was up (os_gettime_ns); 0 before.
+	std::atomic<uint64_t> startedAt{0};
 	bool abandoned = false;
+	bool cleanStop = false; // stopped by the destructor, not abandon()
+	bool exited = false; // run() returned
+	std::condition_variable done;
 
 	// Render thread only.
 	std::string loading; // the preset projectM is loading, for its callback
@@ -248,18 +256,60 @@ ProjectMRenderer::ProjectMRenderer(RendererConfig config, Events events) : share
 {
 	shared_->config = std::move(config);
 	shared_->events = std::move(events);
-	thread_ = std::thread(&ProjectMRenderer::run, shared_);
+	thread_ = std::thread([shared = shared_] {
+		run(shared);
+		std::lock_guard lock(shared->mutex);
+		shared->exited = true;
+		shared->done.notify_all();
+	});
 }
+
+namespace {
+
+// Waits on `wake` until `ready`, handling window messages meanwhile (see
+// GlContext::pumpMessages).
+template<typename Pred>
+void waitPumping(std::condition_variable &wake, std::unique_lock<std::mutex> &lock, Pred ready)
+{
+	while (!ready()) {
+		wake.wait_for(lock, std::chrono::milliseconds(100));
+		lock.unlock();
+		GlContext::pumpMessages();
+		lock.lock();
+	}
+}
+
+// Waits a little for a stopping thread; one stuck in a preset is let go
+// rather than waited on forever (its state lives on with the thread).
+template<typename SharedT>
+void stopThread(std::thread &thread, SharedT &shared, const char *what)
+{
+	if (!thread.joinable()) {
+		return;
+	}
+	std::unique_lock lock(shared.mutex);
+	shared.stopping = true;
+	shared.wake.notify_all();
+	const bool exited = shared.done.wait_for(lock, std::chrono::seconds(3), [&] { return shared.exited; });
+	lock.unlock();
+	if (exited) {
+		thread.join();
+	} else {
+		blog(LOG_WARNING, "%s the %s thread did not stop; leaving it behind", kLog, what);
+		thread.detach();
+	}
+}
+
+} // namespace
 
 ProjectMRenderer::~ProjectMRenderer()
 {
 	if (thread_.joinable()) {
 		{
 			std::lock_guard lock(shared_->mutex);
-			shared_->stopping = true;
+			shared_->cleanStop = true;
 		}
-		shared_->wake.notify_all();
-		thread_.join();
+		stopThread(thread_, *shared_, "render");
 	}
 }
 
@@ -327,6 +377,16 @@ uint64_t ProjectMRenderer::heartbeatNs() const
 	return shared_->heartbeat.load();
 }
 
+uint64_t ProjectMRenderer::startedNs() const
+{
+	return shared_->startedAt.load();
+}
+
+uint64_t ProjectMRenderer::loadingSinceNs() const
+{
+	return shared_->loadingSince.load();
+}
+
 std::string ProjectMRenderer::currentPreset() const
 {
 	std::lock_guard lock(shared_->mutex);
@@ -361,6 +421,7 @@ void ProjectMRenderer::run(std::shared_ptr<Shared> shared)
 	}
 	blog(LOG_INFO, "%s rendering %ux%u at %.2f fps with %s", kLog, config.width, config.height, config.fps,
 	     GlContext::describeCurrent().c_str());
+	shared->startedAt = os_gettime_ns();
 
 	Target target;
 	if (!target.create(config.width, config.height)) {
@@ -422,12 +483,13 @@ void ProjectMRenderer::run(std::shared_ptr<Shared> shared)
 	std::string current;
 
 	for (;;) {
+		GlContext::pumpMessages();
 		std::optional<std::pair<std::string, bool>> preset;
 		{
 			std::unique_lock lock(shared->mutex);
 			// One frame per OBS frame (requestFrame, from video_tick), so
 			// the renderer keeps OBS's pace without timers of its own.
-			shared->wake.wait(lock, [&] {
+			waitPumping(shared->wake, lock, [&] {
 				return shared->stopping || (shared->active && shared->frameRequests > 0);
 			});
 			if (shared->stopping) {
@@ -450,6 +512,11 @@ void ProjectMRenderer::run(std::shared_ptr<Shared> shared)
 			} else {
 				shared->loading = preset->first;
 				shared->loadFailed = false;
+				// On disk before projectM sees it (the crash journal).
+				if (shared->events.presetLoading) {
+					shared->events.presetLoading(preset->first);
+				}
+				shared->loadingSince = os_gettime_ns();
 				target.bind();
 				crash = guardedLoad(projectM, data.c_str(), preset->second);
 				if (crash) {
@@ -459,6 +526,7 @@ void ProjectMRenderer::run(std::shared_ptr<Shared> shared)
 						shared->events.presetCrashed(preset->first, crashText(crash));
 					}
 					projectM = makeProjectM(); // the old one is abandoned
+				shared->loadingSince = 0;
 				} else if (!shared->loadFailed) {
 					// Left before it settled, but without trouble.
 					if (!settled && shared->events.presetSettled) {
@@ -550,6 +618,7 @@ void ProjectMRenderer::run(std::shared_ptr<Shared> shared)
 		const uint64_t beat = os_gettime_ns();
 		statReadNs += beat - readStart;
 		shared->heartbeat = beat;
+		shared->loadingSince = 0;
 
 		++statFrames;
 		if (!statStart) {
@@ -571,7 +640,7 @@ void ProjectMRenderer::run(std::shared_ptr<Shared> shared)
 		bool abandoned;
 		{
 			std::lock_guard lock(shared->mutex);
-			abandoned = shared->abandoned;
+			abandoned = shared->abandoned || !shared->cleanStop;
 		}
 		if (!abandoned && shared->events.presetSettled) {
 			shared->events.presetSettled(current);
@@ -602,6 +671,8 @@ struct PreviewRenderer::Shared {
 	size_t next = 0;
 	bool stopping = false;
 	bool failed = false; // set by projectM's callback during a job
+	bool exited = false; // run() returned
+	std::condition_variable done;
 };
 
 PreviewRenderer::PreviewRenderer(std::vector<std::string> texturePaths, Events events)
@@ -609,19 +680,17 @@ PreviewRenderer::PreviewRenderer(std::vector<std::string> texturePaths, Events e
 {
 	shared_->texturePaths = std::move(texturePaths);
 	shared_->events = std::move(events);
-	thread_ = std::thread(&PreviewRenderer::run, shared_);
+	thread_ = std::thread([shared = shared_] {
+		run(shared);
+		std::lock_guard lock(shared->mutex);
+		shared->exited = true;
+		shared->done.notify_all();
+	});
 }
 
 PreviewRenderer::~PreviewRenderer()
 {
-	{
-		std::lock_guard lock(shared_->mutex);
-		shared_->stopping = true;
-	}
-	shared_->wake.notify_all();
-	if (thread_.joinable()) {
-		thread_.join();
-	}
+	stopThread(thread_, *shared_, "preview");
 }
 
 void PreviewRenderer::enqueue(std::vector<Job> jobs)
@@ -686,22 +755,27 @@ void PreviewRenderer::run(std::shared_ptr<Shared> shared)
 	}
 	const std::vector<float> pcm = cache::syntheticPcm();
 
+	bool worked = false; // jobs done since the last idle event
 	for (;;) {
 		Job job;
 		{
 			std::unique_lock lock(shared->mutex);
-			if (shared->next >= shared->queue.size() && shared->events.idle) {
+			if (worked && shared->next >= shared->queue.size() && shared->events.idle) {
+				worked = false;
 				auto idle = shared->events.idle;
 				lock.unlock();
 				idle();
 				lock.lock();
 			}
-			shared->wake.wait(lock, [&] { return shared->stopping || shared->next < shared->queue.size(); });
+			waitPumping(shared->wake, lock,
+				    [&] { return shared->stopping || shared->next < shared->queue.size(); });
 			if (shared->stopping) {
 				break;
 			}
 			job = shared->queue[shared->next++];
+			worked = true;
 		}
+		GlContext::pumpMessages();
 		if (shared->events.started) {
 			shared->events.started(job);
 		}
@@ -709,7 +783,7 @@ void PreviewRenderer::run(std::shared_ptr<Shared> shared)
 		std::string data;
 		if (!readFile(job.presetPath, data)) {
 			if (shared->events.finished) {
-				shared->events.finished(job, false, "the file can't be read");
+				shared->events.finished(job, false, false, "the file can't be read");
 			}
 			continue;
 		}
@@ -727,6 +801,7 @@ void PreviewRenderer::run(std::shared_ptr<Shared> shared)
 			 cache::kPreviewStride},
 		};
 		bool ok = true;
+		bool presetAtFault = false;
 		std::string why;
 		for (const Output &output : outputs) {
 			if (output.path->empty() || !ok) {
@@ -741,6 +816,7 @@ void PreviewRenderer::run(std::shared_ptr<Shared> shared)
 			if (!handle) {
 				ok = false;
 				why = crash ? crashText(crash) : "projectM could not start";
+				// Not this preset's doing: nothing of it has run yet.
 				target.destroy();
 				continue;
 			}
@@ -779,12 +855,14 @@ void PreviewRenderer::run(std::shared_ptr<Shared> shared)
 
 			if (crash) {
 				ok = false;
+				presetAtFault = true;
 				why = crashText(crash);
 				// Abandoned, like the live renderer's.
 			} else {
 				projectm_destroy(handle);
 				if (shared->failed) {
 					ok = false;
+					presetAtFault = true;
 					why = "projectM rejected the preset";
 				} else if (!writeAtomically(*output.path, bytes)) {
 					ok = false;
@@ -794,7 +872,7 @@ void PreviewRenderer::run(std::shared_ptr<Shared> shared)
 			target.destroy();
 		}
 		if (shared->events.finished) {
-			shared->events.finished(job, ok, why);
+			shared->events.finished(job, ok, presetAtFault, why);
 		}
 	}
 	gl->doneCurrent();

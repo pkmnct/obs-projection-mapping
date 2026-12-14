@@ -161,8 +161,8 @@ User requirement: a bad preset must not freeze or crash the show, as it did live
 |---|---|---|
 | projectM rejects the preset (parse error, unreadable file) | its switch-failed callback fires; the preset is blocked and the next one loads | done, verified (a corrupt `.milk` is "rejected: Unknown exception", blocked, skipped) |
 | A crash inside projectM (access violation, C++ exception escaping its C API) | Windows: the load/render call runs under SEH (`__try/__except`) on the render thread. The instance is abandoned (never touched again), a new one is made, and the preset is blocked. | Windows only; built, not yet triggered by a real crashing preset |
-| A hang (endless expression loop, pathological shader compile) | the render thread's heartbeat stops. After 5 s the source blocks the preset, abandons the thread (it keeps its own state; nothing waits on it) and starts a new renderer. OBS keeps running, showing the last frame meanwhile. | done, not yet triggered by a real hang |
-| A crash the guard can't catch (heap corruption found later, a stack overflow, macOS) | **crash journal:** before each load the preset's path is written to `milkdrop-presets.json` under `loading` (`QSaveFile`, committed to disk). It is removed once the preset has rendered 90 frames, or was left cleanly. A preset still listed at startup is blocked. | done, verified (a planted entry is blocked at startup; after a long run the journal is empty) |
+| A hang (endless expression loop, pathological shader compile) | the render thread's heartbeat stops. After 5 s without a frame (20 s while a preset loads, 30 s before a new renderer's first frame; no limit while the driver is still making the OpenGL context, see section 7) the source blocks the preset, abandons the thread (it keeps its own state; nothing waits on it) and starts a new renderer. OBS keeps running, showing the last frame meanwhile. Stopping a renderer (settings change, source removed, OBS exit) waits at most 3 s for its thread, then leaves it behind, and never while holding the lock OBS's graphics thread takes. | done, not yet triggered by a real hang |
+| A crash the guard can't catch (heap corruption found later, a stack overflow, macOS) | **crash journal:** before each load the render thread writes the preset's path to `milkdrop-presets.json` under `loading` (`QSaveFile`, committed to disk; off OBS's graphics thread). It is removed once the preset has rendered 90 frames, or was left cleanly. A preset still listed at startup is blocked. | done, verified (a planted entry is blocked at startup; after a long run the journal is empty) |
 | OpenDrop VJ's scan says failed/black/frozen | skipped (setting "Skip presets OpenDrop VJ's library scan found broken, black or frozen", on by default) | done, verified (807 skipped) |
 | A shader that fails to compile | projectM 4.1 falls back silently: no callback. The preset shows up black or frozen. | **not detected**; see the plan |
 
@@ -175,7 +175,7 @@ Limits:
 
 ### Previews
 
-`PreviewRenderer` renders missing thumbnails and animated previews on a background thread with its own context, using the same guard and journal. It is started from the source's "Render missing thumbnails and previews" button.
+`PreviewRenderer` renders missing thumbnails and animated previews on a background thread with its own context, using the same guard and journal. Only a preset projectM rejects or crashes on is blocked; disk or OpenGL trouble is logged instead. It is started from the source's "Render missing thumbnails and previews" button.
 - **Verified:** in the test, 3 good presets rendered, and the corrupt preset was blocked.
 - **Not done:** nothing shows the images yet. They're for the VJ Library dock, a preset browser and the mixer's previews.
 
@@ -190,7 +190,7 @@ Files:
   - OpenDrop VJ cache keys, formats, noise and verdicts.
 - `src/plugin/visualizer/`:
   - `audio-bus.*`: taps.
-  - `gl-context-windows.cpp`: WGL 3.3 core on a hidden window, GLEW.
+  - `gl-context-windows.cpp`: WGL 3.3 core on a hidden window, GLEW. The render threads handle its window messages every frame and while idle, so it never blocks window broadcasts (a message-only window would avoid that, but hung context creation on this AMD driver).
   - `gl-context-macos.cpp`: CGL core profile. **Written, not built or run.**
   - `projectm-renderer.*`:
     - `ProjectMRenderer`: thread, context, framebuffer, PBO readback, guards, heartbeat;
@@ -294,9 +294,10 @@ Windows 11, OBS 32.2.2, Direct3D 11, Radeon RX 580, AMD driver 27.20.1034.6 (202
    - The framebuffer patch and GLEW go away with the next release (GLAD-based loader, `render_frame_fbo`).
    - GLES/ANGLE support is still moving.
    - Pin and re-test each update against a preset set.
-5. **Build time:** the first configure builds projectM (~2 min here, ~5 min with GLEW). CI caches `build_x64/projectm` or uses a prebuilt artefact.
+5. **Build time:** the first configure builds projectM (~2 min here, ~5 min with GLEW), and with a multi-config MSVC generator a Debug copy too, for Debug builds of the plugin (`PM_PROJECTM_DEBUG`, on by default there). CI caches `build_x64/projectm` or uses a prebuilt artefact.
 6. **AMD's Windows OpenGL performance** (measured above) may make ANGLE (D3D11) the better path on AMD even with interop available. Measure on current drivers first.
 7. **Preset safety** is in-process and best effort (section 4).
+8. **No display, no OpenGL:** on this machine, while the Remote Desktop session is *disconnected*, AMD's driver blocks inside `wglCreateContext` until a display is back (seen in a stack dump). OBS (Direct3D 11) keeps running. The source logs a warning, blames no preset, and starts rendering once the driver answers. Readback and interop both need the context, so only ANGLE or a D3D backend would avoid this. Worth knowing for headless or remote streaming machines.
 
 ## 8. Plan to a shippable feature
 

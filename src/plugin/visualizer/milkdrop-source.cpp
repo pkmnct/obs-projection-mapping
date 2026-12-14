@@ -12,6 +12,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,10 @@ constexpr const char *kLog = "[projection-mapping] milkdrop:";
 constexpr uint64_t kSecondNs = 1'000'000'000ull;
 // A render thread silent this long (while it should be rendering) is stuck.
 constexpr uint64_t kHangNs = 5 * kSecondNs;
+// Allowances for slow but healthy work: a preset load (shader compiles) and
+// a renderer's first frame (projectM, first preset on a cold driver).
+constexpr uint64_t kLoadHangNs = 20 * kSecondNs;
+constexpr uint64_t kStartHangNs = 30 * kSecondNs;
 
 const char *kFolder = "preset_folder";
 const char *kAudio = "audio";
@@ -57,6 +62,8 @@ struct Milkdrop {
 	std::shared_ptr<Flags> flags = std::make_shared<Flags>();
 
 	// Settings.
+	std::string folderSetting; // as typed, to rescan only when it changes
+	bool scanned = false;
 	PresetFolder folder;
 	PresetPicker picker;
 	std::string audioKey;
@@ -75,6 +82,7 @@ struct Milkdrop {
 	std::unique_ptr<ProjectMRenderer> renderer;
 	bool showing = false;
 	uint64_t activeSinceNs = 0;
+	bool warnedNoContext = false;
 	double sinceSwitch = 0.0;
 	int barsSinceSwitch = 0;
 	double sinceAttach = 0.0;
@@ -99,23 +107,25 @@ void Milkdrop::applyBlocked()
 	std::set<std::string> blocked;
 	PresetLibrary &library = PresetLibrary::instance();
 	const std::set<std::string> paths = library.blockedPaths();
+	size_t failed = 0;
 	for (size_t i = 0; i < folder.paths.size(); ++i) {
 		if (paths.count(folder.paths[i])) {
 			blocked.insert(folder.names[i]);
+			++failed;
 		}
 	}
-	size_t scanned = 0;
+	size_t skipped = 0;
 	if (skipScanned) {
 		for (const auto &[index, verdict] : library.openDropVerdicts(folder)) {
 			if (verdict != cache::ScanVerdict::Good) {
 				blocked.insert(folder.names[index]);
-				++scanned;
+				++skipped;
 			}
 		}
 	}
 	picker.setBlocked(std::move(blocked));
 	blog(LOG_INFO, "%s '%s': %zu presets, %zu blocked after crashing or failing, %zu skipped by OpenDrop VJ's scan",
-	     kLog, obs_source_get_name(source), folder.names.size(), paths.size(), scanned);
+	     kLog, obs_source_get_name(source), folder.names.size(), failed, skipped);
 }
 
 void Milkdrop::makeRenderer()
@@ -144,9 +154,12 @@ void Milkdrop::makeRenderer()
 		f->reblock = true;
 		f->advance = true;
 	};
+	// Journal writes happen on the render thread, not OBS's graphics thread.
+	events.presetLoading = [](const std::string &path) { PresetLibrary::instance().beginLoad(path); };
 	events.presetSettled = [](const std::string &path) { PresetLibrary::instance().endLoad(path); };
 
 	renderer = std::make_unique<ProjectMRenderer>(config, std::move(events));
+	warnedNoContext = false;
 	renderer->setAudio(tap);
 	renderer->setActive(showing);
 	activeSinceNs = os_gettime_ns();
@@ -163,11 +176,9 @@ void Milkdrop::load(int index)
 	current = index;
 	sinceSwitch = 0.0;
 	barsSinceSwitch = 0;
-	const std::string &path = folder.paths[(size_t)index];
-	// On disk before projectM sees it: if it takes OBS down, it is blocked
-	// at the next start.
-	PresetLibrary::instance().beginLoad(path);
-	renderer->loadPreset(path, smooth);
+	// The renderer journals it (presetLoading) before projectM sees it: if
+	// it takes OBS down, it is blocked at the next start.
+	renderer->loadPreset(folder.paths[(size_t)index], smooth);
 	blog(LOG_INFO, "%s '%s' -> %s", kLog, obs_source_get_name(source), folder.names[(size_t)index].c_str());
 }
 
@@ -210,8 +221,28 @@ void Milkdrop::tick(float seconds)
 	// A render thread that stopped answering: leave it behind, block what
 	// it was loading or rendering, and start over.
 	const uint64_t now = os_gettime_ns();
-	const uint64_t last = std::max(renderer->heartbeatNs(), activeSinceNs);
-	if (renderer->error().empty() && now > last + kHangNs) {
+	const uint64_t started = renderer->startedNs();
+	const uint64_t heartbeat = renderer->heartbeatNs();
+	const uint64_t loadingSince = renderer->loadingSinceNs();
+	uint64_t deadline = UINT64_MAX;
+	if (started == 0) {
+		// Still making its OpenGL context: no preset has run, and a new
+		// renderer would block in the driver the same way. Wait for it.
+		if (!warnedNoContext && renderer->error().empty() && now > activeSinceNs + kStartHangNs) {
+			warnedNoContext = true;
+			blog(LOG_WARNING,
+			     "%s '%s': the graphics driver has not made an OpenGL context yet (is the Remote "
+			     "Desktop session disconnected?); still waiting",
+			     kLog, obs_source_get_name(source));
+		}
+	} else if (heartbeat == 0) {
+		deadline = std::max(started, activeSinceNs) + kStartHangNs;
+	} else if (loadingSince != 0) {
+		deadline = std::max(loadingSince, activeSinceNs) + kLoadHangNs;
+	} else {
+		deadline = std::max(heartbeat, activeSinceNs) + kHangNs;
+	}
+	if (renderer->error().empty() && now > deadline) {
 		const std::string stuck = renderer->currentPreset();
 		blog(LOG_ERROR, "%s '%s': the renderer stopped responding; starting a new one", kLog,
 		     obs_source_get_name(source));
@@ -316,6 +347,30 @@ void update(void *data, obs_data_t *settings)
 	const std::string root = obs_data_get_string(settings, kFolder);
 	const bool skipScanned = obs_data_get_bool(settings, kSkipScanned);
 
+	// Scanning a big folder (and counting its thumbnails) takes a while:
+	// done without the lock, which OBS's graphics thread takes every frame.
+	bool rescan;
+	{
+		std::lock_guard lock(m->mutex);
+		rescan = !m->scanned || root != m->folderSetting || skipScanned != m->skipScanned;
+	}
+	std::optional<PresetFolder> scannedFolder;
+	if (rescan) {
+		scannedFolder = PresetLibrary::scanFolder(root);
+		size_t thumbs = 0, fromOpenDrop = 0;
+		PresetLibrary &library = PresetLibrary::instance();
+		for (const std::string &name : scannedFolder->names) {
+			const std::string file = library.thumbnailFile(scannedFolder->root, name);
+			if (!file.empty()) {
+				++thumbs;
+				fromOpenDrop += file != library.ownThumbnailFile(scannedFolder->root, name);
+			}
+		}
+		blog(LOG_INFO, "%s %zu of %zu presets in '%s' have a thumbnail (%zu from OpenDrop VJ's cache)", kLog,
+		     thumbs, scannedFolder->names.size(), scannedFolder->root.c_str(), fromOpenDrop);
+	}
+
+	std::unique_ptr<ProjectMRenderer> old; // stopped after the lock is released
 	std::lock_guard lock(m->mutex);
 	m->switchMode = (Switch)std::clamp<long long>(obs_data_get_int(settings, kSwitch), 0, 2);
 	m->switchBars = (int)std::clamp<long long>(obs_data_get_int(settings, kSwitchBars), 1, 256);
@@ -329,13 +384,15 @@ void update(void *data, obs_data_t *settings)
 	m->height = height;
 	m->softCut = softCut;
 
-	if (root != m->folder.root || skipScanned != m->skipScanned || m->folder.paths.empty()) {
+	if (scannedFolder) {
+		m->scanned = true;
+		m->folderSetting = root;
 		m->skipScanned = skipScanned;
 		std::string last = obs_data_get_string(settings, kLastPreset);
 		if (m->current >= 0 && m->current < (int)m->folder.names.size()) {
 			last = m->folder.names[(size_t)m->current];
 		}
-		m->folder = PresetLibrary::scanFolder(root);
+		m->folder = std::move(*scannedFolder);
 		m->picker.setPresets(m->folder.names);
 		m->applyBlocked();
 		m->current = m->picker.indexOf(last);
@@ -343,18 +400,6 @@ void update(void *data, obs_data_t *settings)
 			m->current = -1;
 		}
 		rebuild = true;
-
-		size_t thumbs = 0, fromOpenDrop = 0;
-		PresetLibrary &library = PresetLibrary::instance();
-		for (const std::string &name : m->folder.names) {
-			const std::string file = library.thumbnailFile(m->folder.root, name);
-			if (!file.empty()) {
-				++thumbs;
-				fromOpenDrop += file != library.ownThumbnailFile(m->folder.root, name);
-			}
-		}
-		blog(LOG_INFO, "%s %zu of %zu presets in '%s' have a thumbnail (%zu from OpenDrop VJ's cache)", kLog,
-		     thumbs, m->folder.names.size(), m->folder.root.c_str(), fromOpenDrop);
 	}
 
 	const std::string audioKey = obs_data_get_string(settings, kAudio);
@@ -366,7 +411,7 @@ void update(void *data, obs_data_t *settings)
 		}
 	}
 	if (rebuild && m->renderer) {
-		m->renderer.reset(); // made again on the next tick
+		old = std::move(m->renderer); // made again on the next tick
 	}
 }
 
@@ -383,10 +428,12 @@ void destroy(void *data)
 {
 	auto *m = static_cast<Milkdrop *>(data);
 	signal_handler_disconnect(obs_get_signal_handler(), "pm_tempo_bar", onBar, m);
+	std::unique_ptr<ProjectMRenderer> renderer;
 	{
 		std::lock_guard lock(m->mutex);
-		m->renderer.reset();
+		renderer = std::move(m->renderer);
 	}
+	renderer.reset(); // not under the lock: it may wait for a stuck thread
 	obs_enter_graphics();
 	if (m->texture) {
 		gs_texture_destroy(m->texture);
@@ -447,14 +494,22 @@ uint32_t getHeight(void *data)
 
 // --- Properties --------------------------------------------------------------------
 
+// The buttons exist only in a source's own properties (see getProperties),
+// but check anyway: OBS can build properties without a source.
 bool onNext(obs_properties_t *, obs_property_t *, void *data)
 {
+	if (!data) {
+		return false;
+	}
 	static_cast<Milkdrop *>(data)->manual = 1;
 	return false;
 }
 
 bool onPrevious(obs_properties_t *, obs_property_t *, void *data)
 {
+	if (!data) {
+		return false;
+	}
 	static_cast<Milkdrop *>(data)->manual = -1;
 	return false;
 }
@@ -463,13 +518,18 @@ bool onUnblock(obs_properties_t *, obs_property_t *, void *data)
 {
 	auto *m = static_cast<Milkdrop *>(data);
 	PresetLibrary::instance().clearBlocked();
-	m->flags->reblock = true;
+	if (m) {
+		m->flags->reblock = true;
+	}
 	return false;
 }
 
 bool onRenderPreviews(obs_properties_t *, obs_property_t *, void *data)
 {
 	auto *m = static_cast<Milkdrop *>(data);
+	if (!m) {
+		return false;
+	}
 	std::lock_guard lock(m->mutex);
 	PresetLibrary &library = PresetLibrary::instance();
 	std::vector<PreviewRenderer::Job> jobs;
@@ -497,11 +557,16 @@ bool onRenderPreviews(obs_properties_t *, obs_property_t *, void *data)
 	if (!previews) {
 		PreviewRenderer::Events events;
 		events.started = [](const PreviewRenderer::Job &job) { PresetLibrary::instance().beginLoad(job.presetPath); };
-		events.finished = [](const PreviewRenderer::Job &job, bool ok, const std::string &why) {
-			if (ok) {
-				PresetLibrary::instance().endLoad(job.presetPath);
-			} else {
+		events.finished = [](const PreviewRenderer::Job &job, bool ok, bool presetAtFault,
+				     const std::string &why) {
+			if (presetAtFault) {
 				PresetLibrary::instance().block(job.presetPath, "rendering its preview: " + why);
+				return;
+			}
+			PresetLibrary::instance().endLoad(job.presetPath);
+			if (!ok) {
+				// Disk or OpenGL trouble: not the preset's fault.
+				blog(LOG_WARNING, "%s previews: '%s': %s", kLog, job.presetPath.c_str(), why.c_str());
 			}
 		};
 		events.idle = []() { blog(LOG_INFO, "%s previews: done", kLog); };
@@ -557,9 +622,12 @@ obs_properties_t *getProperties(void *data)
 	obs_properties_add_int(props, kWidth, "Width", 16, 7680, 1);
 	obs_properties_add_int(props, kHeight, "Height", 16, 4320, 1);
 
-	obs_properties_add_button2(props, "next", "Next preset", onNext, data);
-	obs_properties_add_button2(props, "previous", "Previous preset", onPrevious, data);
-	obs_properties_add_button2(props, "render_previews", "Render missing thumbnails and previews", onRenderPreviews, data);
+	if (m) {
+		obs_properties_add_button2(props, "next", "Next preset", onNext, data);
+		obs_properties_add_button2(props, "previous", "Previous preset", onPrevious, data);
+		obs_properties_add_button2(props, "render_previews", "Render missing thumbnails and previews",
+					   onRenderPreviews, data);
+	}
 	const std::string unblock =
 		"Unblock presets that crashed or failed (" + std::to_string(PresetLibrary::instance().blockedCount()) + ")";
 	obs_properties_add_button2(props, "unblock", unblock.c_str(), onUnblock, data);

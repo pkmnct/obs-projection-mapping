@@ -23,6 +23,9 @@ public:
 
 	virtual bool makeCurrent() = 0;
 	virtual void doneCurrent() = 0;
+	// Handles the context thread's window messages (Windows: its hidden
+	// window must answer broadcasts). Call often, also while idle.
+	static void pumpMessages();
 	// "vendor / renderer / version", for the log.
 	static std::string describeCurrent();
 };

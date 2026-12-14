@@ -56,7 +56,9 @@ public:
 	// Called on the render thread, also after abandon(): they must not
 	// refer to the owner.
 	struct Events {
-		// `path` is the preset file.
+		// `path` is the preset file. presetLoading comes just before
+		// projectM sees it.
+		std::function<void(const std::string &path)> presetLoading;
 		std::function<void(const std::string &path, const std::string &message)> presetFailed;
 		std::function<void(const std::string &path, const std::string &what)> presetCrashed;
 		// The preset rendered cleanly for a while after loading, or was
@@ -65,7 +67,8 @@ public:
 	};
 
 	ProjectMRenderer(RendererConfig config, Events events);
-	// Stops and joins the thread (see abandon for a stuck one).
+	// Stops the thread, waiting up to 3 s; a thread stuck in a preset is
+	// left behind (as abandon() does) rather than waited on.
 	~ProjectMRenderer();
 
 	void setAudio(std::shared_ptr<AudioTap> tap);
@@ -82,6 +85,13 @@ public:
 	// When the render thread last finished a frame (os_gettime_ns), or 0
 	// before the first; and the preset it is on.
 	uint64_t heartbeatNs() const;
+	// When the OpenGL context was made (os_gettime_ns), or 0 while the
+	// driver is still making it. Some drivers block here (AMD, while the
+	// Remote Desktop session is disconnected): that is no preset's fault.
+	uint64_t startedNs() const;
+	// When the preset being loaded started loading, until its first frame
+	// is out; 0 when not loading. Loads (shader compiles) take longer.
+	uint64_t loadingSinceNs() const;
 	std::string currentPreset() const;
 	// Set if the renderer could not start (no OpenGL 3.3, ...).
 	std::string error() const;
@@ -110,13 +120,17 @@ public:
 		std::string stripPath;  // where to write the .strip, or empty
 	};
 	struct Events {
-		// Before a preset is loaded and after it is done (ok = written).
+		// Before a preset is loaded and after it is done (ok = written;
+		// presetAtFault = projectM rejected or crashed on the preset, as
+		// opposed to I/O or OpenGL trouble).
 		std::function<void(const Job &job)> started;
-		std::function<void(const Job &job, bool ok, const std::string &why)> finished;
+		std::function<void(const Job &job, bool ok, bool presetAtFault, const std::string &why)> finished;
+		// The queue ran empty after doing work.
 		std::function<void()> idle;
 	};
 
 	PreviewRenderer(std::vector<std::string> texturePaths, Events events);
+	// Stops the thread, waiting up to 3 s, then leaves it behind.
 	~PreviewRenderer();
 
 	void enqueue(std::vector<Job> jobs);
