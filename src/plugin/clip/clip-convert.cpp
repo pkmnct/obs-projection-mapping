@@ -88,6 +88,7 @@ struct Closer {
 	AVFrame *rgba = nullptr;
 	AVPacket *packet = nullptr;
 	SwsContext *sws = nullptr;
+	std::string partial; // the unfinished output, removed unless cleared
 	~Closer()
 	{
 		sws_free_context(&sws);
@@ -101,6 +102,10 @@ struct Closer {
 				avio_closep(&out->pb);
 			}
 			avformat_free_context(out);
+		}
+		if (!partial.empty()) {
+			std::error_code ec;
+			fs::remove(toPath(partial), ec);
 		}
 	}
 };
@@ -272,6 +277,7 @@ ConvertResult convertToHap(const std::string &input, const ConvertOptions &optio
 	}
 
 	const std::string partial = result.output + ".partial";
+	c.partial = partial; // removed on any failure below
 	{
 		std::error_code mk;
 		fs::create_directories(toPath(result.output).parent_path(), mk);
@@ -431,10 +437,9 @@ ConvertResult convertToHap(const std::string &input, const ConvertOptions &optio
 	fs::remove(toPath(result.output), mv);
 	fs::rename(toPath(partial), toPath(result.output), mv);
 	if (mv) {
-		std::error_code rm;
-		fs::remove(toPath(partial), rm);
 		return fail("could not write " + result.output + " (" + mv.message() + ")");
 	}
+	c.partial.clear(); // renamed into place
 	result.outputBytes = (unsigned long long)fs::file_size(toPath(result.output), mv);
 
 	// The clip's BPM, loop and downbeat are times in the clip: they hold.

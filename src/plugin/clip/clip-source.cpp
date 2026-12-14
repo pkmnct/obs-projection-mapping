@@ -90,7 +90,7 @@ struct Clip {
 	gs_texture_t *texture = nullptr;
 	gs_color_format textureFormat = GS_UNKNOWN;
 	uint32_t textureWidth = 0, textureHeight = 0;
-	const DecodedFrame *uploaded = nullptr;
+	FramePtr uploaded; // the frame whose blocks are in `texture` (held, so its address cannot be reused)
 	std::atomic<bool> gpuFailed{false};
 	std::atomic<uint32_t> width{0}, height{0};
 
@@ -269,6 +269,7 @@ const char *kHapEffect = R"(
 uniform float4x4 ViewProj;
 uniform texture2d image;
 uniform float2 uv_scale;
+uniform float2 uv_max;
 
 sampler_state def_sampler {
 	Filter   = Linear;
@@ -291,17 +292,17 @@ VertInOut VSDefault(VertInOut vert_in)
 
 float4 PSRgb(VertInOut vert_in) : TARGET
 {
-	return float4(image.Sample(def_sampler, vert_in.uv).rgb, 1.0);
+	return float4(image.Sample(def_sampler, min(vert_in.uv, uv_max)).rgb, 1.0);
 }
 
 float4 PSRgba(VertInOut vert_in) : TARGET
 {
-	return image.Sample(def_sampler, vert_in.uv);
+	return image.Sample(def_sampler, min(vert_in.uv, uv_max));
 }
 
 float4 PSYCoCg(VertInOut vert_in) : TARGET
 {
-	float4 c = image.Sample(def_sampler, vert_in.uv);
+	float4 c = image.Sample(def_sampler, min(vert_in.uv, uv_max));
 	float scale = 1.0 / ((255.0 / 8.0) * c.z + 1.0);
 	float co = (c.x - 0.5019608) * scale;
 	float cg = (c.y - 0.5019608) * scale;
@@ -378,20 +379,25 @@ bool drawTexture(Clip *clip)
 			return false;
 		}
 	}
-	if (clip->uploaded != &f) {
+	if (clip->uploaded != clip->hapFrame) {
 		uint8_t *dst = nullptr;
 		uint32_t pitch = 0;
 		if (!gs_texture_map(clip->texture, &dst, &pitch)) {
 			return false;
 		}
-		// Rows of 4x4 blocks: the driver's pitch may be wider than ours.
+		// Rows of 4x4 blocks: the driver's pitch may be wider than ours, but
+		// not narrower (a backend that counts pitch in pixels would skew it).
 		const size_t row = pm::hap::rowBytes(f.hapFormat, f.width);
-		const size_t copy = std::min<size_t>(row, pitch);
+		if (pitch < row) {
+			gs_texture_unmap(clip->texture);
+			return false;
+		}
+		const size_t copy = row;
 		for (uint32_t r = 0; r < th / 4; ++r) {
 			std::memcpy(dst + (size_t)r * pitch, f.blocks.data() + r * row, copy);
 		}
 		gs_texture_unmap(clip->texture);
-		clip->uploaded = &f;
+		clip->uploaded = clip->hapFrame;
 	}
 	gs_effect_t *effect = hapEffect();
 	if (!effect) {
@@ -400,8 +406,12 @@ bool drawTexture(Clip *clip)
 	const char *technique = f.hapFormat == pm::hap::Format::Dxt1     ? "Rgb"
 				: f.hapFormat == pm::hap::Format::YCoCg5 ? "YCoCg"
 									 : "Rgba";
-	vec2 scale;
+	vec2 scale, limit;
 	vec2_set(&scale, (float)f.width / (float)tw, (float)f.height / (float)th);
+	// Never sample past the middle of the last picture texel, so the padding
+	// does not bleed in through filtering.
+	vec2_set(&limit, ((float)f.width - 0.5f) / (float)tw, ((float)f.height - 0.5f) / (float)th);
+	gs_effect_set_vec2(gs_effect_get_param_by_name(effect, "uv_max"), &limit);
 	gs_effect_set_texture(gs_effect_get_param_by_name(effect, "image"), clip->texture);
 	gs_effect_set_vec2(gs_effect_get_param_by_name(effect, "uv_scale"), &scale);
 	while (gs_effect_loop(effect, technique)) {

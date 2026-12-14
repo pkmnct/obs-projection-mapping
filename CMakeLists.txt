@@ -61,10 +61,17 @@ FetchContent_Declare(
   UPDATE_DISCONNECTED ON
   EXCLUDE_FROM_ALL
 )
-set(_pm_policy_min "${CMAKE_POLICY_VERSION_MINIMUM}")
+# Snappy declares an old minimum CMake version that CMake 4 refuses.
+if(DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+  set(_pm_policy_min "${CMAKE_POLICY_VERSION_MINIMUM}")
+endif()
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 FetchContent_MakeAvailable(snappy)
-set(CMAKE_POLICY_VERSION_MINIMUM "${_pm_policy_min}")
+if(DEFINED _pm_policy_min)
+  set(CMAKE_POLICY_VERSION_MINIMUM "${_pm_policy_min}")
+else()
+  unset(CMAKE_POLICY_VERSION_MINIMUM)
+endif()
 FetchContent_Declare(
   stb_dxt
   URL https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_dxt.h

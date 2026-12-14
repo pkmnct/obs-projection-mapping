@@ -300,6 +300,30 @@ bool Decoder::open(const std::string &path, std::string &error, bool allowCompre
 	info_.width = stream->codecpar->width;
 	info_.height = stream->codecpar->height;
 	if (hap) {
+		// A file whose first frame this cannot unpack (another HAP variant, a
+		// format that differs from its tag) is left to FFmpeg's decoder.
+		bool good = false;
+		while (av_read_frame(format_, packet_) >= 0) {
+			if (packet_->stream_index == stream_) {
+				pm::hap::Format f;
+				std::vector<uint8_t> blocks;
+				std::string why;
+				good = pm::hap::parseFrame(packet_->data, (size_t)packet_->size,
+							   pm::hap::textureBytes(info_.hapFormat, (uint32_t)info_.width,
+										 (uint32_t)info_.height),
+							   f, blocks, why) &&
+				       f == info_.hapFormat;
+				av_packet_unref(packet_);
+				break;
+			}
+			av_packet_unref(packet_);
+		}
+		if (!good) {
+			blog(LOG_INFO, "[projection-mapping] clip: %s: HAP frames not playable from the GPU; decoding on the CPU",
+			     path.c_str());
+			return open(path, error, false);
+		}
+		avformat_seek_file(format_, stream_, INT64_MIN, startPts_, startPts_, 0);
 		info_.codec = "hap";
 		info_.pixelFormat = pm::hap::formatName(info_.hapFormat);
 	} else {
