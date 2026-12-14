@@ -33,6 +33,10 @@
 
 namespace pm::viz {
 
+// Windows: where a caught crash's minidump goes (call once, at startup).
+// Its log line also names the faulting module and offset.
+void setCrashDumpFolder(const std::string &folder);
+
 struct RendererConfig {
 	uint32_t width = 1280;
 	uint32_t height = 720;
@@ -61,6 +65,8 @@ public:
 		std::function<void(const std::string &path)> presetLoading;
 		std::function<void(const std::string &path, const std::string &message)> presetFailed;
 		std::function<void(const std::string &path, const std::string &what)> presetCrashed;
+		// Not loaded: it would trip a known projectM bug (knownProjectMBug).
+		std::function<void(const std::string &path, const std::string &why)> presetRefused;
 		// The preset rendered cleanly for a while after loading, or was
 		// left (another preset, a clean stop) without trouble.
 		std::function<void(const std::string &path)> presetSettled;

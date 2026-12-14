@@ -254,4 +254,40 @@ void flipRows(uint8_t *pixels, size_t rowBytes, size_t rows)
 
 } // namespace cache
 
+std::string knownProjectMBug(std::string_view text)
+{
+	// Shader lines: warp_N=... and comp_N=... (the code after a backquote).
+	constexpr size_t kMaxIdentifier = 255;
+	size_t pos = 0;
+	while (pos < text.size()) {
+		size_t end = text.find('\n', pos);
+		if (end == std::string_view::npos) {
+			end = text.size();
+		}
+		std::string_view line = text.substr(pos, end - pos);
+		pos = end + 1;
+		const bool shader = line.rfind("warp_", 0) == 0 || line.rfind("comp_", 0) == 0;
+		const size_t eq = line.find('=');
+		if (!shader || eq == std::string_view::npos) {
+			continue;
+		}
+		size_t run = 0;
+		bool inIdentifier = false;
+		for (const char c : line.substr(eq + 1)) {
+			const bool alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+			const bool digit = c >= '0' && c <= '9';
+			if (alpha || (inIdentifier && digit)) {
+				inIdentifier = true;
+				if (++run > kMaxIdentifier) {
+					return "a shader identifier longer than 255 characters (projectM bug #1053)";
+				}
+			} else {
+				inIdentifier = false;
+				run = 0;
+			}
+		}
+	}
+	return {};
+}
+
 } // namespace pm::viz

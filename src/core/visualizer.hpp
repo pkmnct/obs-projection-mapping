@@ -141,4 +141,12 @@ void flipRows(uint8_t *pixels, size_t rowBytes, size_t rows);
 
 } // namespace cache
 
+// Preset text that trips a known projectM bug, checked before projectM
+// sees it; empty when none applies.
+//
+// projectM#1053 (open in 4.1.8): an identifier longer than 255 characters
+// in a warp or composite shader overruns a buffer in projectM's HLSL
+// tokenizer, silently corrupting memory.
+std::string knownProjectMBug(std::string_view presetText);
+
 } // namespace pm::viz

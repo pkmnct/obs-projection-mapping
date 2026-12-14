@@ -174,6 +174,16 @@ The source's properties have "Unblock presets that crashed or failed (N)".
   - The new projectM instance's next preset hung for 20 s and was wrongly blocked as the cause. A stack dump showed the thread spinning inside the Windows heap allocator: the crash had corrupted the heap.
   - A fresh renderer then failed to create an OpenGL context, so the source stayed on its last frame.
 - **Conclusion:** in-process recovery keeps the show from dying on the spot, but after a real crash the process is damaged, and only a restart of OBS (or rendering in another process) truly recovers.
+- **Debugging it (same day):** `173` is probably not the cause.
+  - It never crashed again: not alone, not after its predecessor in a soft cut (both builds), not replaying the session's exact 19-preset sequence in real time with the same audio, and not under AddressSanitizer (that sequence, then 100 alternations: no bad memory access in projectM's code).
+  - 155 loads of it inside OBS ran without a crash.
+  - Remaining explanations: a fault in the AMD driver, something random (presets use `rand()`), or an OBS-only condition. The guard didn't record where the crash happened, so this can't be settled from that crash.
+- **Evidence capture added:** a caught crash now logs the faulting module and offset (`atio6axx.dll+…` would point at the AMD driver, `obs-projection-mapping.dll+…` at projectM) and, for an access violation, the address read or written. It also writes a minidump to `plugin_config/obs-projection-mapping/milkdrop-crashes/`, which opens in WinDbg with a full symbolic stack (checked with a deliberate crash). The next real crash will say where it happened.
+- **Known projectM bugs:**
+  - projectM#1053 (open, affects 4.1.8) is an out-of-bounds write in the shader tokenizer, triggered by an identifier over 255 characters. That is the kind of bug that corrupts memory silently. None of the 10,269 presets here have one; the source now refuses such presets before projectM sees them (`knownProjectMBug`, tested).
+  - projectM#1028 (out-of-bounds read in custom waves) is fixed in 4.1.8.
+  - projectM#993 (shader preprocessor crash) is closed.
+- **Upstream:** not enough evidence to file a bug for this crash yet. A dump that lands in projectM's code would be. A standalone repro program (renders a preset or a playlist offscreen with projectM, no OBS) is in the session scratchpad.
 
 Limits:
 - The SEH guard is best effort. Memory projectM corrupted stays corrupted, which is why the journal exists.

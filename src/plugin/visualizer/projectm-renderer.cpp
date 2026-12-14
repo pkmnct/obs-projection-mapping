@@ -6,6 +6,8 @@
 #ifdef _WIN32
 #include <GL/glew.h>
 #include <windows.h>
+// After windows.h.
+#include <dbghelp.h>
 #else
 #include <OpenGL/gl3.h>
 #include <dlfcn.h>
@@ -45,9 +47,62 @@ constexpr uint64_t kSettleFrames = 90;
 // can't catch.
 
 #ifdef _WIN32
-int crashFilter(unsigned long code)
+// Evidence of a caught crash, so it can be traced (to projectM, or to the
+// graphics driver): where it happened, logged, and a minidump.
+using MiniDumpWriteDumpFn = BOOL(WINAPI *)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION,
+					   PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION);
+MiniDumpWriteDumpFn writeMiniDump = nullptr; // loaded up front: not in a crash
+std::wstring dumpDir;
+thread_local char crashWhere[512];
+
+void recordCrash(EXCEPTION_POINTERS *info)
 {
-	switch (code) {
+	// "module+offset": the plugin (projectM is linked in) or a driver.
+	const void *address = info->ExceptionRecord->ExceptionAddress;
+	HMODULE module = nullptr;
+	char name[MAX_PATH] = "?";
+	if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			       static_cast<LPCSTR>(address), &module) &&
+	    GetModuleFileNameA(module, name, sizeof name)) {
+		const char *slash = std::strrchr(name, '\\');
+		std::memmove(name, slash ? slash + 1 : name, std::strlen(slash ? slash + 1 : name) + 1);
+	}
+	const uintptr_t offset = reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(module);
+	int n = std::snprintf(crashWhere, sizeof crashWhere, " at %s+0x%llx", name, (unsigned long long)offset);
+	if (info->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+	    info->ExceptionRecord->NumberParameters >= 2 && n > 0 && n < (int)sizeof crashWhere) {
+		const ULONG_PTR *p = info->ExceptionRecord->ExceptionInformation;
+		n += std::snprintf(crashWhere + n, sizeof crashWhere - n, " (%s 0x%llx)",
+				   p[0] == 0 ? "reading" : p[0] == 1 ? "writing" : "executing",
+				   (unsigned long long)p[1]);
+	}
+
+	if (!writeMiniDump || dumpDir.empty()) {
+		return;
+	}
+	CreateDirectoryW(dumpDir.c_str(), nullptr);
+	SYSTEMTIME t;
+	GetLocalTime(&t);
+	wchar_t file[MAX_PATH];
+	swprintf(file, MAX_PATH, L"%ls\\milkdrop-%04u%02u%02u-%02u%02u%02u-%lu.dmp", dumpDir.c_str(), t.wYear,
+		 t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, GetCurrentThreadId());
+	HANDLE handle = CreateFileW(file, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (handle == INVALID_HANDLE_VALUE) {
+		return;
+	}
+	MINIDUMP_EXCEPTION_INFORMATION exception = {GetCurrentThreadId(), info, FALSE};
+	const auto type = static_cast<MINIDUMP_TYPE>(MiniDumpWithIndirectlyReferencedMemory | MiniDumpWithThreadInfo |
+						     MiniDumpWithUnloadedModules);
+	if (writeMiniDump(GetCurrentProcess(), GetCurrentProcessId(), handle, type, &exception, nullptr, nullptr) &&
+	    n > 0 && n < (int)sizeof crashWhere) {
+		std::snprintf(crashWhere + n, sizeof crashWhere - n, "; dump: %ls", file);
+	}
+	CloseHandle(handle);
+}
+
+int crashFilter(EXCEPTION_POINTERS *info)
+{
+	switch (info->ExceptionRecord->ExceptionCode) {
 	case EXCEPTION_ACCESS_VIOLATION:
 	case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
 	case EXCEPTION_DATATYPE_MISALIGNMENT:
@@ -61,6 +116,7 @@ int crashFilter(unsigned long code)
 	case EXCEPTION_INT_OVERFLOW:
 	case EXCEPTION_PRIV_INSTRUCTION:
 	case 0xE06D7363: // a C++ exception escaping projectM's C API
+		recordCrash(info);
 		return EXCEPTION_EXECUTE_HANDLER;
 	default:
 		return EXCEPTION_CONTINUE_SEARCH;
@@ -73,7 +129,7 @@ unsigned long guardedCreate(projectm_handle *out)
 	__try {
 		*out = projectm_create();
 		return 0;
-	} __except (crashFilter(GetExceptionCode())) {
+	} __except (crashFilter(GetExceptionInformation())) {
 		return GetExceptionCode();
 	}
 }
@@ -83,7 +139,7 @@ unsigned long guardedLoad(projectm_handle handle, const char *data, bool smooth)
 	__try {
 		projectm_load_preset_data(handle, data, smooth);
 		return 0;
-	} __except (crashFilter(GetExceptionCode())) {
+	} __except (crashFilter(GetExceptionInformation())) {
 		return GetExceptionCode();
 	}
 }
@@ -93,7 +149,7 @@ unsigned long guardedRender(projectm_handle handle)
 	__try {
 		projectm_opengl_render_frame(handle);
 		return 0;
-	} __except (crashFilter(GetExceptionCode())) {
+	} __except (crashFilter(GetExceptionInformation())) {
 		return GetExceptionCode();
 	}
 }
@@ -117,11 +173,16 @@ unsigned long guardedRender(projectm_handle handle)
 }
 #endif
 
+// Also says where, on Windows (the last crash on this thread).
 std::string crashText(unsigned long code)
 {
 	char text[64];
 	std::snprintf(text, sizeof text, "crashed inside projectM (exception 0x%08lX)", code);
+#ifdef _WIN32
+	return text + std::string(crashWhere);
+#else
 	return text;
+#endif
 }
 
 std::filesystem::path toPath(const std::string &utf8)
@@ -219,6 +280,18 @@ projectm_handle makeInstance(uint32_t width, uint32_t height, const std::vector<
 }
 
 } // namespace
+
+void setCrashDumpFolder(const std::string &folder)
+{
+#ifdef _WIN32
+	if (HMODULE dbghelp = LoadLibraryW(L"dbghelp.dll")) {
+		writeMiniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dbghelp, "MiniDumpWriteDump"));
+	}
+	dumpDir = toPath(folder).wstring();
+#else
+	(void)folder;
+#endif
+}
 
 // --- ProjectMRenderer ------------------------------------------------------------
 
@@ -551,10 +624,16 @@ void ProjectMRenderer::run(std::shared_ptr<Shared> shared)
 		}
 		if (preset) {
 			std::string data;
+			std::string bug;
 			if (!readFile(preset->first, data)) {
 				shared->loading = preset->first;
 				if (shared->events.presetFailed) {
 					shared->events.presetFailed(preset->first, "the file can't be read");
+				}
+			} else if (!(bug = knownProjectMBug(data)).empty()) {
+				// Refused before projectM sees it.
+				if (shared->events.presetRefused) {
+					shared->events.presetRefused(preset->first, bug);
 				}
 			} else {
 				shared->loading = preset->first;
@@ -835,6 +914,12 @@ void PreviewRenderer::run(std::shared_ptr<Shared> shared)
 		if (!readFile(job.presetPath, data)) {
 			if (shared->events.finished) {
 				shared->events.finished(job, false, false, "the file can't be read");
+			}
+			continue;
+		}
+		if (std::string bug = knownProjectMBug(data); !bug.empty()) {
+			if (shared->events.finished) {
+				shared->events.finished(job, false, true, bug);
 			}
 			continue;
 		}

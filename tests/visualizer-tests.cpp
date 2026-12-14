@@ -199,6 +199,20 @@ static void testFlipRows()
 	cache::flipRows(nullptr, 2, 0);
 }
 
+static void testKnownProjectMBug()
+{
+	CHECK(knownProjectMBug("").empty());
+	CHECK(knownProjectMBug("[preset00]\nwarp_1=`shader_body { ret = 0; }\n").empty());
+	const std::string ok(255, 'a'), bad(256, 'b');
+	CHECK(knownProjectMBug("comp_1=`float " + ok + " = 1;\n").empty());
+	CHECK(!knownProjectMBug("comp_1=`float " + bad + " = 1;\r\n").empty());
+	CHECK(!knownProjectMBug("warp_3=`" + bad).empty()); // last line, no newline
+	// Only shader code counts; digits don't start an identifier.
+	CHECK(knownProjectMBug("per_frame_1=" + bad + "=1;\n").empty());
+	CHECK(knownProjectMBug("comp_1=`" + std::string(300, '7') + "\n").empty());
+	CHECK(!knownProjectMBug("comp_1=`_" + std::string(300, '7') + "\n").empty());
+}
+
 int main()
 {
 	testRingMonoAndStereo();
@@ -210,6 +224,7 @@ int main()
 	testSyntheticPcm();
 	testScanVerdict();
 	testFlipRows();
+	testKnownProjectMBug();
 	if (failures) {
 		std::printf("%d check(s) failed\n", failures);
 		return 1;

@@ -1,10 +1,12 @@
 #include "plugin/visualizer/milkdrop-source.hpp"
 
 #include "core/visualizer.hpp"
+#include "plugin/module-paths.hpp"
 #include "plugin/visualizer/audio-bus.hpp"
 #include "plugin/visualizer/preset-library.hpp"
 #include "plugin/visualizer/projectm-renderer.hpp"
 
+#include <QFileInfo>
 #include <obs-module.h>
 #include <util/platform.h>
 
@@ -149,6 +151,11 @@ void Milkdrop::makeRenderer()
 	std::shared_ptr<Flags> f = flags;
 	events.presetFailed = [f](const std::string &path, const std::string &message) {
 		PresetLibrary::instance().block(path, "projectM rejected it: " + message);
+		f->reblock = true;
+		f->advance = true;
+	};
+	events.presetRefused = [f](const std::string &path, const std::string &why) {
+		PresetLibrary::instance().block(path, "not loaded: it has " + why);
 		f->reblock = true;
 		f->advance = true;
 	};
@@ -680,6 +687,7 @@ obs_properties_t *getProperties(void *data)
 
 void registerMilkdropSource()
 {
+	setCrashDumpFolder(QFileInfo(moduleConfigPath("milkdrop-crashes")).absoluteFilePath().toStdString());
 	obs_source_info info = {};
 	info.id = kId;
 	info.type = OBS_SOURCE_TYPE_INPUT;
