@@ -120,6 +120,10 @@ private:
 	void rebuildLibrary();
 	void rebuildLibraryNow();
 	bool libraryRebuildQueued_ = false;
+	// Library context menus open; a rebuild waits for them.
+	void execLibraryMenu(QMenu &menu, const QPoint &globalPos);
+	int libraryMenus_ = 0;
+	bool libraryRebuildWaiting_ = false;
 	void layoutLibrary(bool force);
 	void refreshLibraryBadges();
 	void refreshClipTiles();

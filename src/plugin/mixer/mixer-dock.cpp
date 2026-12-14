@@ -1984,7 +1984,8 @@ LibraryGroup groupOf(obs_source_t *source)
 	return classifyLibrarySource(id ? id : "", icon, scene);
 }
 
-#ifdef _WIN32
+// Windows and macOS file systems ignore case (by default, on macOS).
+#if defined(_WIN32) || defined(__APPLE__)
 QString pathKey(const QString &path)
 {
 	return path.toLower();
@@ -2015,6 +2016,10 @@ void MixerDock::rebuildLibrary()
 		this,
 		[this] {
 			libraryRebuildQueued_ = false;
+			if (libraryMenus_ > 0) {
+				libraryRebuildWaiting_ = true; // runs when the menu closes
+				return;
+			}
 			rebuildLibraryNow();
 			updatePreviewRequests();
 			updateShowing();
@@ -2048,7 +2053,12 @@ void MixerDock::rebuildLibraryNow()
 			tile->setShowing(false);
 		}
 		for (LibrarySection *section : lib->sections) {
-			delete section; // and its tiles
+			// Later, with its tiles: a rebuild can run inside a tile's or
+			// header's context menu (QMenu::exec's nested loop), which
+			// returns into that widget.
+			section->hide();
+			lib->sectionsLayout->removeWidget(section);
+			section->deleteLater();
 		}
 		lib->sections.clear();
 		lib->tiles.clear();
@@ -2167,8 +2177,9 @@ void MixerDock::rebuildLibraryNow()
 			init(section);
 		}
 		layoutLibrary(true);
-		refreshClipTiles();
 	}
+	// Tempos and thumbnails change without the list changing.
+	refreshClipTiles();
 	if (selectedClip_.isEmpty() &&
 	    std::none_of(lib->tiles.begin(), lib->tiles.end(), [this](LibraryTile *t) { return t->uuid() == selectedSource_; })) {
 		selectedSource_.clear();
@@ -2424,14 +2435,8 @@ void MixerDock::refreshControls()
 		updateLanePreviews(); // a pick that lost its source ends
 	}
 	refreshMidi();
-	// Badges follow assignments.
-	for (LibraryTile *tile : tiles()) {
-		QStringList channels;
-		for (int ch : mixer_->channelsWithSource(tile->uuid())) {
-			channels << QString::number(ch);
-		}
-		tile->setBadge(channels.isEmpty() ? QString() : "CH " + channels.join(","));
-	}
+	// Badges follow assignments (and keep loads still waiting).
+	refreshLibraryBadges();
 }
 
 void MixerDock::rebuildMaster()
@@ -2782,7 +2787,7 @@ void MixerDock::showSectionMenu(LibrarySection *section, const QPoint &globalPos
 	if (menu.isEmpty()) {
 		return;
 	}
-	menu.exec(globalPos);
+	execLibraryMenu(menu, globalPos);
 }
 
 void MixerDock::showClipMenu(const QString &path, const QPoint &globalPos)
@@ -2819,7 +2824,7 @@ void MixerDock::showClipMenu(const QString &path, const QPoint &globalPos)
 		menu.addSeparator();
 		menu.addAction("Remove Clip source from library...", this, [this, uuid] { removeFromLibrary(uuid); });
 	}
-	menu.exec(globalPos);
+	execLibraryMenu(menu, globalPos);
 }
 
 void MixerDock::updateLibraryButtons()
@@ -2964,7 +2969,20 @@ void MixerDock::showLibraryMenu(const std::string &uuid, const QPoint &globalPos
 	menu.addAction("Filters...", this, [this, uuid] { mixer_->openSourceFiltersByUuid(uuid); });
 	menu.addSeparator();
 	menu.addAction("Remove from library...", this, [this, uuid] { removeFromLibrary(uuid); });
+	execLibraryMenu(menu, globalPos);
+}
+
+void MixerDock::execLibraryMenu(QMenu &menu, const QPoint &globalPos)
+{
+	// The menu's tile or header is on the stack below exec's nested event
+	// loop: no rebuild may delete it until the menu is done.
+	++libraryMenus_;
 	menu.exec(globalPos);
+	--libraryMenus_;
+	if (libraryMenus_ == 0 && libraryRebuildWaiting_) {
+		libraryRebuildWaiting_ = false;
+		rebuildLibrary(); // queued: after the tile's event handler returns
+	}
 }
 
 

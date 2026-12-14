@@ -61,12 +61,15 @@ struct Clip {
 	FrameCache::Config cacheConfig;
 	bool changed = true;
 
-	// Graphics thread only: tick, show/hide, activate and the media
-	// actions all run there.
+	// Graphics thread only: tick, activate and the media actions run
+	// there.
 	Playhead playhead;
 	double duration = 0.0;
-	bool launchPending = true;
-	bool showing = false;
+	// Atomic: show/hide run on whichever thread changes the showing count
+	// (the UI thread for previews and pre-roll), and the media actions on
+	// theirs.
+	std::atomic<bool> launchPending{true};
+	std::atomic<bool> showing{false};
 	FramePtr shown;
 	double lastBeat = 0.0;
 
@@ -141,7 +144,8 @@ bool saveSidecar(obs_data_t *settings, std::string &written)
 	if (obs_data_get_int(settings, kLoopBeats) > 0) {
 		obs_data_set_int(data, kLoopBeats, obs_data_get_int(settings, kLoopBeats));
 	}
-	const bool ok = obs_data_save_json_pretty_safe(data, written.c_str(), "tmp", "bak");
+	// No backup file next to the media.
+	const bool ok = obs_data_save_json_pretty_safe(data, written.c_str(), "tmp", nullptr);
 	obs_data_release(data);
 	return ok;
 }
@@ -345,6 +349,8 @@ void hide(void *data)
 	// Frees the decoded frames; showing again decodes them again.
 	auto *clip = static_cast<Clip *>(data);
 	clip->showing = false;
+	// Shown again, it is ready only once the reopened cache has a frame out.
+	clip->hasFrame = false;
 	clip->cache.close();
 }
 

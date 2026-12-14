@@ -38,6 +38,8 @@ struct ClipFile {
 	double bpm = 0.0;
 	double multiplier = 1.0;
 	double downbeat = 0.0;
+	qint64 size = 0;     // with `modified`: a changed file needs a new thumbnail
+	qint64 modified = 0; // ms since the epoch
 
 	double effectiveBpm() const { return bpm * multiplier; }
 	bool operator==(const ClipFile &) const = default;
@@ -92,6 +94,9 @@ private:
 	void save() const;
 	void watchFolders();
 	void readSidecar(ClipFile &file) const;
+	// Drops the thumbnail if the file or its downbeat (the frame shown)
+	// changed since it was made.
+	void invalidateThumbnail(const ClipFile &before, const ClipFile &after);
 	void thumbnailWorker();
 	void analysisWorker();
 	void analysisFinished(const QString &path, bool ok, const QString &error);

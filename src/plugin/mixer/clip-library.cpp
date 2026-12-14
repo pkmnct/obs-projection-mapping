@@ -199,6 +199,8 @@ void ClipLibrary::rescan()
 			clip.root = root;
 			const QString dir = rootDir.relativeFilePath(info.absolutePath());
 			clip.subfolder = dir == "." ? QString() : QDir::fromNativeSeparators(dir);
+			clip.size = info.size();
+			clip.modified = info.lastModified().toMSecsSinceEpoch();
 			readSidecar(clip);
 			found.push_back(std::move(clip));
 		}
@@ -215,6 +217,15 @@ void ClipLibrary::rescan()
 		files.insert(files.end(), std::make_move_iterator(found.begin()), std::make_move_iterator(found.end()));
 	}
 	watchFolders();
+	QHash<QString, const ClipFile *> previous;
+	for (const ClipFile &before : files_) {
+		previous.insert(before.path, &before);
+	}
+	for (const ClipFile &after : files) {
+		if (const ClipFile *before = previous.value(after.path)) {
+			invalidateThumbnail(*before, after);
+		}
+	}
 	if (files != files_) {
 		files_ = std::move(files);
 		emit filesChanged();
@@ -243,6 +254,14 @@ void ClipLibrary::watchFolders()
 	}
 	if (!dirs.isEmpty()) {
 		watcher_->addPaths(dirs);
+	}
+}
+
+void ClipLibrary::invalidateThumbnail(const ClipFile &before, const ClipFile &after)
+{
+	if (before.size != after.size || before.modified != after.modified || before.downbeat != after.downbeat) {
+		thumbnails_.remove(after.path);
+		thumbnailsAsked_.remove(after.path);
 	}
 }
 
@@ -435,7 +454,9 @@ void ClipLibrary::analysisFinished(const QString &path, bool ok, const QString &
 	}
 	for (ClipFile &clip : files_) {
 		if (clip.path == path) {
+			const ClipFile before = clip;
 			readSidecar(clip);
+			invalidateThumbnail(before, clip);
 		}
 	}
 	bool idle;

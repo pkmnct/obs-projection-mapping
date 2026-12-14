@@ -144,7 +144,8 @@ bool writeAnalysisSidecar(const std::string &mediaPath, const FileAnalysis &anal
 	}
 	obs_data_set_double(data, "loop_start", s.loopStart);
 	obs_data_set_double(data, "loop_end", s.loopEnd);
-	const bool ok = obs_data_save_json_pretty_safe(data, written.c_str(), "tmp", "bak");
+	// No backup: it would sit next to the media, and analysis can redo it.
+	const bool ok = obs_data_save_json_pretty_safe(data, written.c_str(), "tmp", nullptr);
 	obs_data_release(data);
 	return ok;
 }

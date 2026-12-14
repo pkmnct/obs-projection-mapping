@@ -1280,9 +1280,10 @@ void ChannelManager::load(int ch, const std::string &uuid)
 	PendingLoad pending;
 	pending.uuid = uuid;
 	pending.dueNs = launch.ns ? launch.ns : os_gettime_ns();
-	if (source && isClipSource(source) && !obs_source_active(source)) {
+	if (source && isClipSource(source) && !obs_source_active(source) && channelsWithSource(uuid).empty()) {
 		// Showing opens the clip's frames now, so it is playing from the
-		// boundary on; on air elsewhere, it is left alone.
+		// boundary on. On air or in another channel (even one only in the
+		// studio preview), it is left alone: a relaunch would jump it there.
 		obs_source_inc_showing(source);
 		pending.preroll = source.Get();
 		if (tempo) {
@@ -1760,7 +1761,7 @@ QString ChannelManager::clipFile(obs_source_t *source)
 OBSSource ChannelManager::clipSourceFor(const QString &path) const
 {
 	const QString wanted = QFileInfo(path).absoluteFilePath();
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 	const Qt::CaseSensitivity cs = Qt::CaseInsensitive;
 #else
 	const Qt::CaseSensitivity cs = Qt::CaseSensitive;
