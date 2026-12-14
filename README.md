@@ -373,6 +373,9 @@ prints the beats of the player it would follow, with the same options.
 The tempo clock can follow the beat of any OBS audio source: a DJ mixer's
 line in, a microphone in the room, desktop audio, a media source. Choose
 it in the tempo settings under **Audio** (none by default, which is off).
+An input device can be chosen straight from the same list (**Line in /
+audio device**), with no OBS source needed: see
+[Line-in from a DJ mixer](docs/line-in.md).
 
 - The detector looks for onsets (weighted toward kicks and bass), finds
   the tempo between 70 and 180 BPM and tracks the beat's phase. It needs
@@ -387,6 +390,9 @@ it in the tempo settings under **Audio** (none by default, which is off).
 - The source is kept by its ID, so renaming it is fine; if it is deleted
   the input waits for it. It is analyzed whether or not it is muted in
   OBS.
+- The input's level meter, gain, channel pair, stereo/mono and visual
+  offset are under the source list. A negative offset makes the beat clock
+  lead, to make up for projector lag.
 
 ### Roadmap
 
@@ -462,10 +468,16 @@ sibling filter) follows a band of the sound. Kick to zoom, mids to a hue,
 highs to a shader's glitch amount: one filter each, all reading the same
 analysis.
 
-- **Audio source**: any OBS audio source, or the **Master mix** (everything
-  OBS outputs). It is kept by its ID, analyzed whether or not it is muted,
-  and picked up again if it appears later. Each source is analyzed once, no
-  matter how many filters use it.
+- **Audio source**: any OBS audio source, the **Master mix** (everything
+  OBS outputs), or an input device (**Line in: ...**, see
+  [Line-in from a DJ mixer](docs/line-in.md)): a capture of its own that
+  drives visuals only and is never in the stream or recording. A source is
+  kept by its ID, analyzed whether or not it is muted, and picked up again
+  if it appears later. Each input is captured and analyzed once, no matter
+  how many filters, beat detectors and visualizers use it.
+- **Input level, gain, channels and offset...**: the input's meter and its
+  shared settings (input gain, channel pair, stereo/mono, visual offset).
+  The filter's own **Gain** below is for this filter only.
 - **Band**: **Lows** (kick, bass), **Mids**, **Highs** (hats, cymbals),
   **Everything**, or a **Custom** frequency range. The crossovers (lows end
   at 200 Hz, highs start at 2 kHz by default) are set per filter, so one
@@ -487,9 +499,14 @@ have no modulator setting and stay on the beat, with amount 100%, curve 0
 and no smoothing.
 
 For code: the analysis is `core/audio-analysis.hpp` (no OBS: spectrum,
-envelope, onsets, shaping, with tests) and `plugin/audio/audio-feed.hpp`
-(`Feed::acquire(uuid)`, or `""` for the master mix, then `read(cursor, fn)`
-for the frames since the last call). The mixer's design for modulating its
+envelope, onsets, shaping, with tests), input conditioning is
+`core/audio-input.hpp` (channel pair, mono, gain, offset, the raw stereo
+ring, meter; tested), and the bus is `plugin/audio/audio-feed.hpp`:
+`Feed::acquire(key)` with a source UUID, `""` for the master mix,
+`"mix:<n>"` for another track or `"line:<device id>"` for an input device,
+then `read(cursor, fn)` for spectrum frames, `addBlockListener` for mono
+blocks with their time, or `readStereo(cursor, out, max)` for raw audio.
+`Feed::allChoices()` is the one source picker. The mixer's design for modulating its
 controls is in `docs/mixer-modulation.md`.
 
 ### For other plugins and scripts

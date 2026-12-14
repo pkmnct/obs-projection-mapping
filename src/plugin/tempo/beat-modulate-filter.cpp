@@ -3,10 +3,14 @@
 #include "core/audio-analysis.hpp"
 #include "core/tempo.hpp"
 #include "plugin/audio/audio-feed.hpp"
+#include "plugin/audio/audio-input-panel.hpp"
 #include "plugin/module-paths.hpp"
 #include "plugin/tempo/tempo-service.hpp"
 
+#include <obs-frontend-api.h>
 #include <obs-module.h>
+
+#include <QWidget>
 
 #include <algorithm>
 #include <cmath>
@@ -354,7 +358,7 @@ bool shapeModified(obs_properties_t *props, obs_property_t *, obs_data_t *settin
 	const pm::audio::Band band = pm::audio::bandFromKey(obs_data_get_string(settings, "audio_band"));
 	const bool peaks = std::strcmp(obs_data_get_string(settings, "audio_follow"), kFollowPeaks) == 0;
 	for (const char *name : {"audio_source", "audio_band", "audio_follow", "audio_attack", "audio_release",
-				 "audio_gain", "audio_gate", "audio_status"}) {
+				 "audio_gain", "audio_gate", "audio_status", "audio_input_setup"}) {
 		show(name, audio);
 	}
 	show("audio_low_cut", audio && (band == pm::audio::Band::Lows || band == pm::audio::Band::Mids));
@@ -371,6 +375,21 @@ bool ownerModified(void *data, obs_properties_t *props, obs_property_t *, obs_da
 	fillSettingList(static_cast<Filter *>(data), obs_properties_get(props, "setting_name"),
 			obs_data_get_string(settings, "setting_owner"));
 	return true;
+}
+
+
+// The chosen input's meter, gain, channels and visual offset, in a dialog.
+bool openInputSetup(obs_properties_t *, obs_property_t *, void *data)
+{
+	auto *f = static_cast<Filter *>(data);
+	obs_data_t *settings = obs_source_get_settings(f->self);
+	const std::string key = obs_data_get_string(settings, "audio_source");
+	obs_data_release(settings);
+	if (key == "\x01") {
+		return false;
+	}
+	pm::audio::openInputDialog(static_cast<QWidget *>(obs_frontend_get_main_window()), key);
+	return false;
 }
 
 obs_properties_t *properties(void *data)
@@ -432,10 +451,30 @@ obs_properties_t *properties(void *data)
 
 	obs_property_t *audioSource = obs_properties_add_list(props, "audio_source", "Audio source", OBS_COMBO_TYPE_LIST,
 							       OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(audioSource, "Master mix (everything OBS outputs)", "");
-	for (const auto &[sourceName, uuid] : pm::audio::Feed::sourceChoices()) {
-		obs_property_list_add_string(audioSource, sourceName.c_str(), uuid.c_str());
+	// Master mix, every source with audio, and input devices: choosing a
+	// device makes a capture of it that drives visuals only.
+	{
+		obs_data_t *current = obs_source_get_settings(f->self);
+		const std::string chosen = obs_data_get_string(current, "audio_source");
+		obs_data_release(current);
+		bool found = false;
+		for (const pm::audio::Feed::Choice &choice : pm::audio::Feed::allChoices()) {
+			const size_t i = obs_property_list_add_string(audioSource, choice.label.c_str(),
+								      choice.header ? "\x01" : choice.key.c_str());
+			if (choice.header) {
+				obs_property_list_item_disable(audioSource, i, true);
+			}
+			found = found || (!choice.header && choice.key == chosen);
+		}
+		if (!found) {
+			const bool lineIn = pm::audio::parseFeedKey(chosen).kind == pm::audio::KeyKind::LineIn;
+			obs_property_list_add_string(audioSource,
+						     lineIn ? "(audio device not connected)" : "(missing source)",
+						     chosen.c_str());
+		}
 	}
+	obs_properties_add_button2(props, "audio_input_setup", "Input level, gain, channels and offset...",
+				   openInputSetup, f);
 	{
 		std::shared_ptr<pm::audio::Feed> feed;
 		{
@@ -463,7 +502,7 @@ obs_properties_t *properties(void *data)
 	obs_properties_add_float(props, "audio_band_hi", "To (Hz)", 20.0, 20000.0, 100.0);
 	obs_properties_add_float_slider(props, "audio_attack", "Attack (ms)", 0.0, 500.0, 1.0);
 	obs_properties_add_float_slider(props, "audio_release", "Release / fade (ms)", 0.0, 2000.0, 5.0);
-	obs_properties_add_float_slider(props, "audio_gain", "Gain (dB)", -30.0, 40.0, 0.5);
+	obs_properties_add_float_slider(props, "audio_gain", "Gain (dB, this filter only)", -30.0, 40.0, 0.5);
 	obs_properties_add_float_slider(props, "audio_gate", "Gate / threshold (%)", 0.0, 95.0, 1.0);
 	obs_properties_add_float_slider(props, "audio_sensitivity", "Peak sensitivity (%)", 0.0, 100.0, 1.0);
 
