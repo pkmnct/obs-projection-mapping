@@ -75,7 +75,8 @@ struct Clip {
 	int quantizeBeats = kDefaultQuantizeBeats;
 	FrameCache::Config cacheConfig;
 	bool changed = true;
-	bool allowCompressed = true; // false once the GPU path failed here
+	bool allowCompressed = true; // false once the GPU path failed here (for this file)
+	bool cpuForced = false;      // PM_CLIP_CPU
 
 	// Graphics thread only: tick, show/hide, activate and the media
 	// actions all run there.
@@ -507,6 +508,11 @@ void update(void *data, obs_data_t *settings)
 	config.limitBytes = (size_t)std::max(0LL, obs_data_get_int(settings, kCacheMb)) << 20;
 
 	std::lock_guard lock(clip->mutex);
+	if (path != clip->cacheConfig.path && !clip->cpuForced) {
+		// A new file gets the GPU path again.
+		clip->allowCompressed = true;
+		clip->gpuFailed = false;
+	}
 	config.compressed = clip->allowCompressed;
 	clip->settings = s;
 	clip->quantize = quantizeFromKey(obs_data_get_string(settings, kQuantize)).value_or(Quantize::Bar);
@@ -530,7 +536,8 @@ void *create(obs_data_t *settings, obs_source_t *source)
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
-	clip->allowCompressed = !(cpuOnly && *cpuOnly && *cpuOnly != '0');
+	clip->cpuForced = cpuOnly && *cpuOnly && *cpuOnly != '0';
+	clip->allowCompressed = !clip->cpuForced;
 	clip->pictures = obs_source_create_private(kPicturesId, "clip pictures", nullptr);
 	obs_source_set_async_unbuffered(clip->pictures, true);
 	update(clip, settings);

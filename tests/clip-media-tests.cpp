@@ -276,6 +276,15 @@ static void testHap(const Codec &c)
 			CHECK(f && std::abs(textureGrey(*f) - expectedGrey(target)) < 8.0);
 		}
 
+		// The analyzer works on decoded pictures, so HAP goes through FFmpeg's decoder.
+		{
+			std::atomic<bool> cancel{false};
+			FileAnalysis a;
+			std::string analyzeError;
+			CHECK(analyzeFile(r.output, cancel, a, analyzeError));
+			CHECK(a.frames == (size_t)kFrames);
+		}
+
 		// FFmpeg's own HAP decoder agrees (and is what the CPU path uses).
 		Decoder cpu;
 		CHECK(cpu.open(r.output, error, false));
