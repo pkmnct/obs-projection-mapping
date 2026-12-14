@@ -470,6 +470,7 @@ void Feed::detach()
 			std::lock_guard channels(channelsMutex_);
 			appliedTo_ = nullptr;
 		}
+		channelsKnown_ = true; // nothing to check without a source
 		// Once removed, no callback is running or will run.
 		obs_source_remove_audio_capture_callback(owned, onSourceAudio, this);
 		obs_source_release(owned);
@@ -620,37 +621,11 @@ size_t Feed::read(uint64_t &cursor, const std::function<void(const SpectrumFrame
 {
 	const size_t holdBack = holdBackItems(config().offsetMs, frameSeconds());
 	std::lock_guard lock(ringMutex_);
-	const uint64_t visible = newest_ > holdBack ? newest_ - holdBack : 0;
-	if (holdBack < lastHoldBack_ && visible > 1) {
-		// The offset dropped: everything it held back is due at once.
-		// Skip to the latest rather than fire every peak in it together.
-		skipFloor_ = std::max(skipFloor_, visible - 1);
-	}
-	lastHoldBack_ = holdBack;
-	if (cursor > newest_) {
-		// Not a cursor of this feed's: start again from the latest.
-		cursor = 0;
-	}
-	if (cursor != 0 && cursor < skipFloor_) {
-		cursor = skipFloor_;
-	}
-	// A cursor past `visible` (the offset just grew) waits for the audio
-	// to catch up: a short pause, rather than replaying frames (and
-	// firing peaks) a second time.
-	if (visible == 0 || cursor >= visible) {
-		return 0;
-	}
-	uint64_t first = cursor + 1;
-	if (cursor == 0) {
-		first = visible;
-	} else if (newest_ - cursor >= kRing) {
-		first = newest_ - kRing + 1;
-	}
+	const ReadWindow window = nextReadWindow(cursor, newest_, holdBack, kRing, readState_);
 	size_t delivered = 0;
-	for (uint64_t i = first; i <= visible; ++i, ++delivered) {
+	for (uint64_t i = window.first; i <= window.last; ++i, ++delivered) {
 		fn(ring_[i % kRing]);
 	}
-	cursor = visible;
 	return delivered;
 }
 

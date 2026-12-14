@@ -208,6 +208,32 @@ size_t holdBackItems(double offsetMs, double itemSeconds)
 	return (size_t)std::llround(offsetMs / 1000.0 / itemSeconds);
 }
 
+ReadWindow nextReadWindow(uint64_t &cursor, uint64_t newest, size_t holdBack, size_t ringSize, ReadState &state)
+{
+	const uint64_t visible = newest > holdBack ? newest - holdBack : 0;
+	if (holdBack < state.lastHoldBack && visible > 1) {
+		state.skipFloor = std::max(state.skipFloor, visible - 1);
+	}
+	state.lastHoldBack = holdBack;
+	if (cursor > newest) {
+		cursor = 0;
+	}
+	if (cursor != 0 && cursor < state.skipFloor) {
+		cursor = state.skipFloor;
+	}
+	if (visible == 0 || cursor >= visible) {
+		return {};
+	}
+	uint64_t first = cursor + 1;
+	if (cursor == 0) {
+		first = visible;
+	} else if (ringSize > 0 && newest - cursor >= ringSize) {
+		first = std::min(newest - ringSize + 1, visible);
+	}
+	cursor = visible;
+	return {first, visible};
+}
+
 int64_t beatShiftNs(double offsetMs)
 {
 	if (!std::isfinite(offsetMs)) {

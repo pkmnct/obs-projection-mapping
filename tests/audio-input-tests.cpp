@@ -213,6 +213,55 @@ static void testRing()
 	CHECK(out[2] == 24 && stray == 22);
 }
 
+static void testReadWindow()
+{
+	using pm::audio::nextReadWindow;
+	using pm::audio::ReadState;
+	ReadState state;
+
+	// A new reader gets the latest visible frame only.
+	uint64_t cursor = 0;
+	auto w = nextReadWindow(cursor, 10, 0, 128, state);
+	CHECK(w.first == 10 && w.last == 10 && cursor == 10);
+	w = nextReadWindow(cursor, 13, 0, 128, state);
+	CHECK(w.first == 11 && w.last == 13 && cursor == 13);
+
+	// The hold-back grows: a pause, then on from the next frame.
+	w = nextReadWindow(cursor, 14, 3, 128, state);
+	CHECK(w.empty() && cursor == 13);
+	w = nextReadWindow(cursor, 16, 3, 128, state);
+	CHECK(w.empty() && cursor == 13);
+	w = nextReadWindow(cursor, 17, 3, 128, state);
+	CHECK(w.first == 14 && w.last == 14 && cursor == 14);
+
+	// It drops: skip to the latest, not every held-back frame at once.
+	w = nextReadWindow(cursor, 18, 0, 128, state);
+	CHECK(w.first == 18 && w.last == 18 && cursor == 18);
+	// Another reader of the same ring, still behind, skips too.
+	uint64_t other = 12;
+	w = nextReadWindow(other, 18, 0, 128, state);
+	CHECK(w.first == 18 && w.last == 18);
+	// And then reading carries on normally.
+	w = nextReadWindow(cursor, 20, 0, 128, state);
+	CHECK(w.first == 19 && w.last == 20);
+
+	// A reader more than a ring behind gets what is kept.
+	ReadState fresh;
+	uint64_t lagging = 5;
+	w = nextReadWindow(lagging, 300, 0, 128, fresh);
+	CHECK(w.first == 173 && w.last == 300 && lagging == 300);
+
+	// A cursor from another ring starts again from the latest.
+	uint64_t stray = 1000;
+	w = nextReadWindow(stray, 300, 0, 128, fresh);
+	CHECK(w.first == 300 && w.last == 300 && stray == 300);
+
+	// Nothing yet.
+	ReadState none;
+	uint64_t early = 0;
+	CHECK(nextReadWindow(early, 2, 5, 128, none).empty() && early == 0);
+}
+
 static void testMeter()
 {
 	MeterBallistics m;
@@ -276,6 +325,7 @@ int main()
 	testConfig();
 	testOffset();
 	testRing();
+	testReadWindow();
 	testMeter();
 	testKeys();
 	if (failures) {

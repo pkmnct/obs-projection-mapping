@@ -214,10 +214,7 @@ private:
 
 	static constexpr size_t kRing = 128; // > the largest hold-back (500 ms)
 	mutable std::mutex ringMutex_;
-	// Under ringMutex_: the hold-back of the last read, and the frame a
-	// lagging reader jumps to once the offset dropped (read()).
-	mutable size_t lastHoldBack_ = 0;
-	mutable uint64_t skipFloor_ = 0;
+	mutable ReadState readState_; // under ringMutex_ (nextReadWindow)
 	std::vector<SpectrumFrame> ring_;
 	uint64_t newest_ = 0; // sequence number of the newest frame, 0 = none yet; unlike
 			      // the analyzer's index it survives a sample rate change

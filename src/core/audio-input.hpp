@@ -104,6 +104,27 @@ int64_t beatShiftNs(double offsetMs);
 
 // Interleaved stereo float frames. One writer, any number of readers,
 // each with its own cursor. Thread safe.
+// Which numbered frames (1, 2, ...) of a ring a reader gets next, given
+// the newest frame and the hold-back (the visual offset in frames):
+// - a new reader (cursor 0) gets the latest visible frame only;
+// - a reader that fell more than `ringSize` behind gets what is still kept;
+// - a cursor past what is visible (the hold-back just grew) waits: a pause,
+//   not a replay;
+// - once the hold-back drops, a reader behind the new latest skips to it,
+//   rather than taking all the held-back frames at once;
+// - a cursor past the newest frame (from another ring) starts again.
+// `state` belongs to the ring, shared by its readers. Moves `cursor` to the
+// last frame returned; the window is empty when first > last.
+struct ReadWindow {
+	uint64_t first = 1, last = 0;
+	bool empty() const { return first > last; }
+};
+struct ReadState {
+	size_t lastHoldBack = 0;
+	uint64_t skipFloor = 0;
+};
+ReadWindow nextReadWindow(uint64_t &cursor, uint64_t newest, size_t holdBack, size_t ringSize, ReadState &state);
+
 class StereoRing {
 public:
 	explicit StereoRing(size_t capacityFrames = 96000);
