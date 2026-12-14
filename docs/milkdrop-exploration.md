@@ -315,6 +315,8 @@ Windows 11, OBS 32.2.2, Direct3D 11, Radeon RX 580, AMD driver 27.20.1034.6 (202
 6. **AMD's Windows OpenGL performance** (measured above) may make ANGLE (D3D11) the better path on AMD even with interop available. Measure on current drivers first.
 7. **Preset safety** is in-process and best effort (section 4).
 8. **No display, no OpenGL:** on this machine, while the Remote Desktop session is *disconnected*, AMD's driver blocks inside `wglCreateContext` until a display is back (seen in a stack dump). OBS (Direct3D 11) keeps running. The source logs a warning, blames no preset, and starts rendering once the driver answers. Readback and interop both need the context, so only ANGLE or a D3D backend would avoid this. Worth knowing for headless or remote streaming machines.
+   - A disconnect *while rendering* behaves differently: the frame in progress stalls, and a new context can then fail outright (`wglCreateContext failed`). A 2 h 40 min soak test hit this. The watchdog blamed and blocked the preset on screen, and the source gave up and stayed frozen after the session reconnected.
+   - Fixed. A renderer that can't start is retried, after 5 s and then backing off to every 60 s, and picks up where it was. A preset the renderer hung on is blocked only once its replacement renders. If the replacement can't start either, the driver stopped, not the preset, and nothing is blocked. Both cases were checked in the dev OBS with a simulated driver stall.
 
 ## 8. Plan to a shippable feature
 

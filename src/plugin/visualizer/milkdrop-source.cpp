@@ -31,6 +31,11 @@ constexpr uint64_t kHangNs = 5 * kSecondNs;
 // a renderer's first frame (projectM, first preset on a cold driver).
 constexpr uint64_t kLoadHangNs = 20 * kSecondNs;
 constexpr uint64_t kStartHangNs = 30 * kSecondNs;
+// A renderer that could not start (no OpenGL context, ...) is tried again
+// after this, doubling up to kRetryMaxNs: the driver may come back (a
+// Remote Desktop session reconnects, a driver reset ends).
+constexpr uint64_t kRetryNs = 5 * kSecondNs;
+constexpr uint64_t kRetryMaxNs = 60 * kSecondNs;
 
 const char *kFolder = "preset_folder";
 const char *kAudio = "audio";
@@ -88,6 +93,14 @@ struct Milkdrop {
 	bool showing = false;
 	uint64_t activeSinceNs = 0;
 	bool warnedNoContext = false;
+	// Retrying a renderer that could not start (see kRetryNs); 0 when not.
+	uint64_t retryAtNs = 0;
+	uint64_t retryDelayNs = 0;
+	// The preset a renderer hung on. Blocked only once its replacement
+	// renders: when the driver itself stopped (a Remote Desktop session
+	// disconnecting stalls AMD's), the replacement can't start either, and
+	// the preset is not to blame.
+	std::string suspect;
 	double sinceSwitch = 0.0;
 	int barsSinceSwitch = 0;
 	double sinceAttach = 0.0;
@@ -233,6 +246,28 @@ void Milkdrop::tick(float seconds)
 		}
 	}
 
+	// One that could not start: try again later, with what it was showing.
+	if (!renderer->error().empty()) {
+		const uint64_t now = os_gettime_ns();
+		if (!suspect.empty()) {
+			blog(LOG_WARNING, "%s '%s': not blocking '%s': the renderer after it could not start either, so the driver had stopped, not the preset",
+			     kLog, obs_source_get_name(source), suspect.c_str());
+			PresetLibrary::instance().endLoad(suspect);
+			suspect.clear();
+		}
+		if (retryAtNs == 0) {
+			retryDelayNs = retryDelayNs ? std::min(retryDelayNs * 2, kRetryMaxNs) : kRetryNs;
+			retryAtNs = now + retryDelayNs;
+			blog(LOG_WARNING, "%s '%s': trying again in %llu s", kLog, obs_source_get_name(source),
+			     (unsigned long long)(retryDelayNs / kSecondNs));
+		} else if (now >= retryAtNs) {
+			retryAtNs = 0;
+			renderer.reset(); // its thread has ended
+			makeRenderer();
+		}
+		return;
+	}
+
 	renderer->requestFrame();
 
 	// A render thread that stopped answering: leave it behind, block what
@@ -266,12 +301,11 @@ void Milkdrop::tick(float seconds)
 		if (path.empty() && current >= 0) {
 			path = folder.paths[(size_t)current];
 		}
-		blog(LOG_ERROR, "%s '%s': the renderer stopped responding; starting a new one", kLog,
-		     obs_source_get_name(source));
-		PresetLibrary::instance().block(path, "projectM hung on it");
+		blog(LOG_ERROR, "%s '%s': the renderer stopped responding on '%s'; starting a new one", kLog,
+		     obs_source_get_name(source), path.c_str());
 		renderer->abandon();
 		renderer.reset();
-		applyBlocked();
+		suspect = path; // blocked once the new one renders (see suspect)
 		const int next = picker.next(current);
 		current = -1;
 		makeRenderer();
@@ -279,6 +313,14 @@ void Milkdrop::tick(float seconds)
 		return;
 	}
 
+	if (heartbeat != 0) {
+		retryDelayNs = 0; // rendering again
+		if (!suspect.empty()) {
+			PresetLibrary::instance().block(suspect, "projectM hung on it");
+			suspect.clear();
+			flags->reblock = true;
+		}
+	}
 	if (flags->reblock.exchange(false)) {
 		applyBlocked();
 	}
