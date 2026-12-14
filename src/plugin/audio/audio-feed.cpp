@@ -3,6 +3,16 @@
 #include <obs-module.h>
 #include <util/platform.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <objbase.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <utility>
@@ -30,6 +40,27 @@ std::map<std::string, std::weak_ptr<Feed>> &registry()
 	static std::map<std::string, std::weak_ptr<Feed>> r;
 	return r;
 }
+
+// Set at exit: no feed attaches (or makes a capture source) any more.
+std::atomic<bool> &shuttingDown()
+{
+	static std::atomic<bool> down{false};
+	return down;
+}
+
+// The worker makes capture sources and lists devices: WASAPI wants COM on
+// the calling thread (WASAPISource's constructor, the device enumerator).
+struct ComScope {
+#ifdef _WIN32
+	HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+	~ComScope()
+	{
+		if (SUCCEEDED(hr)) {
+			CoUninitialize();
+		}
+	}
+#endif
+};
 
 // --- Input settings (audio-inputs.json) ----------------------------------------
 //
@@ -164,6 +195,11 @@ Feed::~Feed()
 			registry().erase(it);
 		}
 	}
+	stop();
+}
+
+void Feed::stop()
+{
 	{
 		std::lock_guard lock(queueMutex_);
 		stopping_ = true;
@@ -175,6 +211,24 @@ Feed::~Feed()
 	}
 	// The worker may have attached again while we were stopping it.
 	detach();
+}
+
+void Feed::shutdownAll()
+{
+	shuttingDown() = true;
+	std::vector<std::shared_ptr<Feed>> live;
+	{
+		std::lock_guard lock(registryMutex());
+		for (auto &[key, weak] : registry()) {
+			if (auto feed = weak.lock()) {
+				live.push_back(std::move(feed));
+			}
+		}
+	}
+	// Consumers may still hold them; they just go quiet.
+	for (const auto &feed : live) {
+		feed->stop();
+	}
 }
 
 void Feed::refreshFormat()
@@ -192,6 +246,9 @@ void Feed::refreshFormat()
 
 bool Feed::attach()
 {
+	if (shuttingDown()) {
+		return false;
+	}
 	refreshFormat();
 	if (parsed_.kind == KeyKind::Mix) {
 		std::lock_guard lock(sourceMutex_);
@@ -304,18 +361,45 @@ void Feed::applyLineInChannels()
 		return;
 	}
 	const InputConfig config = this->config();
-	const bool map = config.channelPair >= 0 && parsed_.id != "default";
-	obs_data_t *settings = obs_data_create();
-	obs_data_set_string(settings, kDeviceIdKey, parsed_.id.c_str());
-	obs_data_set_bool(settings, "enable_downmix", !map);
+	const int first = config.channelPair * 2 + 1; // 1-based device channel
+	auto apply = [&](bool map, int right) {
+		obs_data_t *settings = obs_data_create();
+		obs_data_set_string(settings, kDeviceIdKey, parsed_.id.c_str());
+		obs_data_set_bool(settings, "enable_downmix", !map);
+		if (map) {
+			obs_data_set_int(settings, coreAudioChannelSetting(parsed_.id, 1).c_str(), first);
+			obs_data_set_int(settings, coreAudioChannelSetting(parsed_.id, 2).c_str(), right);
+		}
+		obs_source_update(source, settings);
+		obs_data_release(settings);
+	};
+	bool map = config.channelPair >= 0 && parsed_.id != "default";
 	if (map) {
-		for (int out = 1; out <= 2; ++out) {
-			obs_data_set_int(settings, coreAudioChannelSetting(parsed_.id, out).c_str(),
-					 config.channelPair * 2 + out);
+		apply(true, first + 1);
+		// With the map on, the source lists the device's channels for
+		// each output: count them. A channel past the device's last is
+		// muted by CoreAudio, so a pair it lacks would be silence.
+		int deviceChannels = 0;
+		if (obs_properties_t *props = obs_source_properties(source)) {
+			const std::string name = coreAudioChannelSetting(parsed_.id, 1);
+			if (obs_property_t *list = obs_properties_get(props, name.c_str())) {
+				for (size_t i = 0, n = obs_property_list_item_count(list); i < n; ++i) {
+					if (obs_property_list_item_int(list, i) > 0) {
+						++deviceChannels;
+					}
+				}
+			}
+			obs_properties_destroy(props);
+		}
+		if (deviceChannels > 0 && first > deviceChannels) {
+			map = false; // back to 1/2; the panel says the pair is missing
+		} else if (deviceChannels > 0 && first + 1 > deviceChannels) {
+			apply(true, first); // an odd last channel on both sides
 		}
 	}
-	obs_source_update(source, settings);
-	obs_data_release(settings);
+	if (!map) {
+		apply(false, 0);
+	}
 	obs_source_release(source);
 	std::lock_guard lock(configMutex_);
 	devicePair_ = map;
@@ -411,10 +495,12 @@ void Feed::onAudio(const audio_data *audio)
 	raw_.write(left_.data(), right_.data(), frames);
 	{
 		std::lock_guard lock(levelsMutex_);
-		levels_.peakLeft = std::max(levels_.peakLeft, levels.peakLeft);
-		levels_.peakRight = std::max(levels_.peakRight, levels.peakRight);
-		levels_.rmsLeft = std::max(levels_.rmsLeft, levels.rmsLeft);
-		levels_.rmsRight = std::max(levels_.rmsRight, levels.rmsRight);
+		for (auto &[id, meter] : meters_) {
+			meter.peakLeft = std::max(meter.peakLeft, levels.peakLeft);
+			meter.peakRight = std::max(meter.peakRight, levels.peakRight);
+			meter.rmsLeft = std::max(meter.rmsLeft, levels.rmsLeft);
+			meter.rmsRight = std::max(meter.rmsRight, levels.rmsRight);
+		}
 	}
 	{
 		std::lock_guard lock(queueMutex_);
@@ -431,6 +517,7 @@ void Feed::onAudio(const audio_data *audio)
 
 void Feed::work()
 {
+	const ComScope com;
 	SpectrumAnalyzer analyzer((double)sampleRate_.load());
 	frameSeconds_ = analyzer.frameSeconds();
 	std::vector<float> samples;
@@ -465,12 +552,14 @@ void Feed::work()
 			frameSeconds_ = analyzer.frameSeconds();
 		}
 		const int64_t shift = beatShiftNs(config().offsetMs);
-		std::lock_guard listeners(listenersMutex_);
 		for (size_t i = 0; i < marks.size(); ++i) {
 			const size_t end = i + 1 < marks.size() ? marks[i + 1].offset : samples.size();
 			const float *block = samples.data() + marks[i].offset;
 			const size_t count = end - marks[i].offset;
 			analyzer.process(block, count, sink);
+			// Locked per block, so removeBlockListener waits for one
+			// block at most, not a whole backlog.
+			std::lock_guard listeners(listenersMutex_);
 			if (listeners_.empty()) {
 				continue;
 			}
@@ -492,7 +581,13 @@ size_t Feed::read(uint64_t &cursor, const std::function<void(const SpectrumFrame
 	const size_t holdBack = holdBackItems(config().offsetMs, frameSeconds());
 	std::lock_guard lock(ringMutex_);
 	const uint64_t visible = newest_ > holdBack ? newest_ - holdBack : 0;
-	if (visible == 0 || cursor >= visible) {
+	if (cursor > visible) {
+		// The offset grew: step back and replay, rather than stall
+		// until the audio catches up with the cursor.
+		cursor = visible;
+		return 0;
+	}
+	if (visible == 0 || cursor == visible) {
 		return 0;
 	}
 	uint64_t first = cursor + 1;
@@ -529,13 +624,18 @@ size_t Feed::readStereo(uint64_t &cursor, float *out, size_t maxFrames) const
 	return raw_.readSince(cursor, out, maxFrames, holdBackItems(config().offsetMs, 1.0 / rate));
 }
 
+void Feed::save()
+{
+	saveConfig(key_, config());
+}
+
 InputConfig Feed::config() const
 {
 	std::lock_guard lock(configMutex_);
 	return config_;
 }
 
-void Feed::setConfig(const InputConfig &config)
+void Feed::setConfig(const InputConfig &config, bool persist)
 {
 	const InputConfig next = clamped(config);
 	bool pairChanged;
@@ -547,16 +647,33 @@ void Feed::setConfig(const InputConfig &config)
 		pairChanged = next.channelPair != config_.channelPair;
 		config_ = next;
 	}
-	saveConfig(key_, next);
+	if (persist) {
+		saveConfig(key_, next);
+	}
 	if (pairChanged && parsed_.kind == KeyKind::LineIn) {
 		applyLineInChannels();
 	}
 }
 
-BlockLevels Feed::takeLevels()
+uint64_t Feed::openMeter()
 {
 	std::lock_guard lock(levelsMutex_);
-	return std::exchange(levels_, BlockLevels{});
+	const uint64_t id = nextMeter_++;
+	meters_.emplace(id, BlockLevels{});
+	return id;
+}
+
+BlockLevels Feed::takeLevels(uint64_t meter)
+{
+	std::lock_guard lock(levelsMutex_);
+	auto it = meters_.find(meter);
+	return it == meters_.end() ? BlockLevels{} : std::exchange(it->second, BlockLevels{});
+}
+
+void Feed::closeMeter(uint64_t meter)
+{
+	std::lock_guard lock(levelsMutex_);
+	meters_.erase(meter);
 }
 
 bool Feed::hasAudio() const

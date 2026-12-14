@@ -58,9 +58,12 @@ public:
 private:
 	void load();
 	void store();
+	void flushSave();
 	void tick();
+	void release();
 
 	std::shared_ptr<Feed> feed_;
+	uint64_t meterId_ = 0;
 	LevelMeter *meter_ = nullptr;
 	QLabel *status_ = nullptr;
 	QSlider *gain_ = nullptr;
@@ -70,6 +73,7 @@ private:
 	QLabel *pairNote_ = nullptr;
 	QComboBox *mode_ = nullptr;
 	QTimer *timer_ = nullptr;
+	QTimer *saveTimer_ = nullptr; // saves a moment after the last change
 	bool loading_ = false;
 };
 

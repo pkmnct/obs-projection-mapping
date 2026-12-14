@@ -1,3 +1,4 @@
+#include "plugin/audio/audio-feed.hpp"
 #include "plugin/control-dock.hpp"
 #include "plugin/dock-layouts.hpp"
 #include "plugin/layout-store.hpp"
@@ -254,6 +255,8 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 			mixer->shutdown();
 		}
 		pm::tempo::Service::shutdown();
+		// Line-in capture sources go while libobs still has its sources.
+		pm::audio::Feed::shutdownAll();
 		pm::render::shutdown();
 		obs_frontend_remove_save_callback(onSave, nullptr);
 		for (Hotkey &hotkey : hotkeys) {
@@ -366,6 +369,7 @@ void obs_module_unload(void)
 	// Normally already done on OBS_FRONTEND_EVENT_EXIT; harmless if not
 	// (render::shutdown is idempotent and a no-op without graphics).
 	pm::tempo::Service::shutdown();
+	pm::audio::Feed::shutdownAll();
 	pm::render::shutdown();
 	pm::clip::shutdownSources();
 }

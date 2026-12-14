@@ -63,6 +63,10 @@ public:
 	// thread.
 	static std::shared_ptr<Feed> acquire(const std::string &key);
 	~Feed();
+	// At exit, before libobs frees its sources: stops every feed and lets
+	// go of the capture sources line-ins own. Feeds acquired afterwards
+	// stay silent. UI thread.
+	static void shutdownAll();
 	Feed(const Feed &) = delete;
 	Feed &operator=(const Feed &) = delete;
 
@@ -98,11 +102,15 @@ public:
 
 	// --- Settings and state
 	InputConfig config() const;
-	// Applies at once and is saved. Any thread.
-	void setConfig(const InputConfig &config);
-	// The loudest sample and RMS since the last call (after gain). For one
-	// meter: two meters on one feed would share the reading.
-	BlockLevels takeLevels();
+	// Applies at once and, with `persist`, is saved. Any thread.
+	void setConfig(const InputConfig &config, bool persist = true);
+	// Saves the current config (after setConfig(..., false)).
+	void save();
+	// A level meter: each reads the loudest sample and RMS (after gain)
+	// since its own last read, so several meters can watch one input.
+	uint64_t openMeter();
+	BlockLevels takeLevels(uint64_t meter);
+	void closeMeter(uint64_t meter);
 	// Whether the chosen channel pair exists on this input. False when the
 	// input has fewer channels (then 1/2 is used).
 	bool pairAvailable() const { return pairAvailable_.load(); }
@@ -138,6 +146,7 @@ public:
 private:
 	explicit Feed(std::string key);
 	void work();
+	void stop();
 	bool attach();
 	void detach();
 	bool createLineIn();
@@ -182,7 +191,8 @@ private:
 	std::thread worker_;
 
 	std::mutex levelsMutex_;
-	BlockLevels levels_;
+	std::map<uint64_t, BlockLevels> meters_;
+	uint64_t nextMeter_ = 1;
 
 	std::mutex listenersMutex_;
 	std::map<uint64_t, BlockListener> listeners_;

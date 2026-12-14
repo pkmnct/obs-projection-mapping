@@ -203,15 +203,50 @@ InputPanel::InputPanel(QWidget *parent) : QWidget(parent)
 	timer_ = new QTimer(this);
 	timer_->setInterval(1000 / kMeterHz);
 	connect(timer_, &QTimer::timeout, this, [this]() { tick(); });
+
+	// A slider drag applies every step at once but writes the file once.
+	saveTimer_ = new QTimer(this);
+	saveTimer_->setSingleShot(true);
+	saveTimer_->setInterval(500);
+	connect(saveTimer_, &QTimer::timeout, this, [this]() {
+		if (feed_) {
+			feed_->save();
+		}
+	});
 }
 
-InputPanel::~InputPanel() = default;
+InputPanel::~InputPanel()
+{
+	release();
+}
+
+void InputPanel::release()
+{
+	flushSave();
+	if (feed_) {
+		feed_->closeMeter(meterId_);
+	}
+	meterId_ = 0;
+	feed_.reset();
+}
+
+void InputPanel::flushSave()
+{
+	if (saveTimer_ && saveTimer_->isActive()) {
+		saveTimer_->stop();
+		if (feed_) {
+			feed_->save();
+		}
+	}
+}
 
 void InputPanel::setKey(const std::string &key)
 {
 	// Keeps the feed running while the panel is shown: the meter moves
 	// even before anything else uses the input.
+	release();
 	feed_ = Feed::acquire(key);
+	meterId_ = feed_->openMeter();
 	load();
 	timer_->start();
 }
@@ -219,7 +254,7 @@ void InputPanel::setKey(const std::string &key)
 void InputPanel::clear()
 {
 	timer_->stop();
-	feed_.reset();
+	release();
 }
 
 void InputPanel::load()
@@ -245,7 +280,8 @@ void InputPanel::store()
 	config.offsetMs = offset_->value();
 	config.channelPair = pair_->currentData().toInt();
 	config.mode = channelModeFromKey(mode_->currentData().toString().toUtf8().constData());
-	feed_->setConfig(config);
+	feed_->setConfig(config, false);
+	saveTimer_->start();
 }
 
 void InputPanel::tick()
@@ -253,7 +289,7 @@ void InputPanel::tick()
 	if (!feed_) {
 		return;
 	}
-	meter_->push(feed_->takeLevels(), 1.0 / kMeterHz);
+	meter_->push(feed_->takeLevels(meterId_), 1.0 / kMeterHz);
 	status_->setText(QString::fromStdString(feed_->statusText()));
 	const int pair = pair_->currentData().toInt();
 	QString note;

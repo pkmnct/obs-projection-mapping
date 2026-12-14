@@ -245,7 +245,12 @@ size_t StereoRing::readSince(uint64_t &cursor, float *out, size_t maxFrames, siz
 		return 0;
 	}
 	const uint64_t head = written_ - holdBack;
-	if (cursor >= head) {
+	if (cursor > head) {
+		// The hold-back grew: step back and replay rather than stall.
+		cursor = head;
+		return 0;
+	}
+	if (cursor == head) {
 		return 0;
 	}
 	uint64_t start = cursor;

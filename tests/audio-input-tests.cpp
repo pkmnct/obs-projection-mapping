@@ -196,6 +196,15 @@ static void testRing()
 	uint64_t held = 0;
 	CHECK(ring.readSince(held, out.data(), 16, 100) == 1);
 	CHECK(out[0] == 12);
+
+	// A growing hold-back steps the cursor back instead of stalling.
+	uint64_t live = 17;
+	CHECK(ring.readSince(live, out.data(), 16, 4) == 0);
+	CHECK(live == 13);
+	const float l4[1] = {20};
+	ring.write(l4, l4, 1);
+	CHECK(ring.readSince(live, out.data(), 16, 4) == 1);
+	CHECK(out[0] == 16); // frame 13: replayed, then on
 }
 
 static void testMeter()
