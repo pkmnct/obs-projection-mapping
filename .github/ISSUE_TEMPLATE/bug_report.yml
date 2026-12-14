@@ -1,0 +1,54 @@
+name: Bug report
+description: Something does not work the way the guides say
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please check [Troubleshooting](https://github.com/pkmnct/obs-projection-mapping/blob/main/docs/troubleshooting.md) first. You do not need technical knowledge: just describe what you did.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Open ...\n2. Click ...\n3. ..."
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows 11, Windows 10, macOS 13 or newer (Apple Silicon), Other]
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Plugin and OBS versions
+      description: Plugin version is in the release name or the log line "[projection-mapping] loaded (version ...)".
+      placeholder: "plugin 0.1.0, OBS 32.2.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install it?
+      options: [Windows installer (.exe), macOS installer (.pkg), Zip file, Built from source]
+  - type: input
+    id: setup
+    attributes:
+      label: DJ software / hardware, MIDI controller, displays
+      description: Anything that matters, e.g. "rekordbox 6 with LINK, Akai MPD24, two projectors".
+  - type: textarea
+    id: log
+    attributes:
+      label: OBS log
+      description: In OBS choose Help > Log Files > Upload Current Log File, and paste the link. Or drag the log file in here.
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or anything else

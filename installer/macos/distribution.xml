@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>OBS Projection Mapping</title>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <license file="LICENSE" mime-type="text/plain"/>
+    <!-- Apple Silicon OBS reads plugins only from the user's own
+         ~/Library/Application Support/obs-studio/plugins, so this installs
+         into the home folder of whoever runs it. -->
+    <domains enable_anywhere="false" enable_localSystem="false" enable_currentUserHome="true"/>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
+    <allowed-os-versions>
+        <os-version min="13.0"/>
+    </allowed-os-versions>
+    <choices-outline>
+        <line choice="default"/>
+    </choices-outline>
+    <choice id="default" title="OBS Projection Mapping" description="The plugin: projection mapping, VJ Mixer, beat clock and clips.">
+        <pkg-ref id="com.pkmnct.obs-projection-mapping.pkg"/>
+    </choice>
+    <pkg-ref id="com.pkmnct.obs-projection-mapping.pkg" version="@VERSION@" onConclusion="none">plugin.pkg</pkg-ref>
+</installer-gui-script>

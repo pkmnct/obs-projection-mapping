@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest something that would help you VJ
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: Before asking, have a look at the [roadmap](https://github.com/pkmnct/obs-projection-mapping/blob/main/docs/reference/roadmap.md); it may already be planned. Adding your use case there still helps.
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: Describe the show or situation, not just the feature.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like it to do?
+  - type: textarea
+    id: today
+    attributes:
+      label: What do you do today instead? (Resolume, another plugin, ...)
+  - type: input
+    id: gear
+    attributes:
+      label: Your gear, if it matters
+      placeholder: "CDJ-3000s, Launchpad, 3 projectors..."

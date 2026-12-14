@@ -1,5 +1,18 @@
 # Contributing
 
+Thanks for helping. You can contribute without writing code:
+
+- **Try it and report what confused you.** Use the [issue templates](https://github.com/pkmnct/obs-projection-mapping/issues/new/choose).
+  The audience is VJs who do not know OBS, so "I could not find X" is a real bug.
+- **Improve the docs** in [`docs/`](docs/README.md): guides are plain-language and say where to click; details go under
+  `docs/reference/`. Real screenshots are wanted: see [docs/images/README.md](docs/images/README.md).
+- **Share a controller profile** (see [docs/reference/midi.md](docs/reference/midi.md)).
+
+For code changes, open an issue first for anything big, branch from `main`, keep a pull request to one topic, and run the
+tests (below). A new feature needs a guide page, reference details and a troubleshooting entry (see "Adding a feature to
+these docs" in [docs/README.md](docs/README.md)), and a new first-run choice belongs in the setup wizard.
+
+
 ## Layout
 
 - `src/core/` - geometry and data models (mapping, VJ mixer, MIDI), no OBS
@@ -9,10 +22,14 @@
 - `src/plugin/tempo/` - the tempo service and its inputs (Pro DJ Link)
 - `src/plugin/midi/` - MIDI input (libremidi), routing to the mixer, the
   MIDI dialog, profiles and import from obs-midi-mg
+- `src/plugin/onboarding/` - the first-run setup wizard (reuses `ChannelManager::setUp`, the tempo service and the dock layout code)
 - `src/plugin/clip/` - the Clip source: FFmpeg decoding (OBS's own
   libraries), the frame cache and clip analysis
 - `data/effects/projection.effect` - slice mapping shader
 - `data/midi-profiles/` - built-in controller profiles
+- `data/shaders/` - grid and distort shaders for the mixer (used through obs-shaderfilter)
+- `installer/` - the Windows installer (Inno Setup) and macOS `.pkg` scripts
+- `docs/` - user guides and reference
 - `tests/` - core tests, and save/load tests (layout, mixer, MIDI) against
   libobs
 - `tools/` - `midi-probe` (lists MIDI ports and prints messages, no OBS
@@ -133,8 +150,8 @@ installed OBS.
 `main`. A quick job builds and tests the core with the `ci-core` preset on
 Windows and Linux. The main job builds the OBS SDK (cached until
 `buildspec.json` or the setup script changes), builds the plugin with
-warnings as errors, runs all the tests, and uploads the release zip as a
-workflow artifact, so any PR build can be downloaded and tried.
+warnings as errors, runs all the tests, and builds the installer, and uploads the release zip and installer as
+workflow artifacts, so any PR build can be downloaded and tried.
 
 ## Releasing
 
@@ -148,9 +165,22 @@ workflow artifact, so any PR build can be downloaded and tried.
    ```
 
 The workflow checks that the tag matches the CMake version, builds, and
-publishes a GitHub release with the plugin zip, a debug symbols zip, and
-notes generated from the merged pull requests. A tag with a suffix, such as
-`v0.2.0-beta.1`, is published as a prerelease.
+publishes a GitHub release with the Windows installer and zip, the macOS
+`.pkg` and zip, a debug symbols zip, and notes generated from the merged
+pull requests. A tag with a suffix, such as `v0.2.0-beta.1`, is published
+as a prerelease. Code signing and notarization are optional and driven by
+repository secrets: see [docs/maintainers/releasing.md](docs/maintainers/releasing.md).
+
+## Building the installers
+
+CI builds them on every pull request (unsigned) and uploads them as workflow artifacts.
+
+- **Windows:** install [Inno Setup 6](https://jrsoftware.org/isinfo.php), install the plugin with
+  `cmake --install build_x64 --config RelWithDebInfo --prefix release/obs-projection-mapping` (configure with
+  `-DPM_PACKAGE_LAYOUT=ON`), then
+  `iscc /DAppVersion=0.1.0 /DPluginDir=%CD%\release\obs-projection-mapping installer\windows\obs-projection-mapping.iss`.
+  Add `/DShaderFilterDir=<folder>` (with `bin\64bit` and `data`) to include the optional obs-shaderfilter component.
+- **macOS:** `installer/macos/build-pkg.sh <version> <installed obs-projection-mapping.plugin> out.pkg`.
 
 ## Updating OBS
 

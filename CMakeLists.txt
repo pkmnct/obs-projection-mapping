@@ -287,6 +287,8 @@ target_sources(
     src/plugin/tempo/prodj-input.hpp
     src/plugin/clip/clip-source.cpp
     src/plugin/clip/clip-source.hpp
+    src/plugin/onboarding/setup-wizard.cpp
+    src/plugin/onboarding/setup-wizard.hpp
 )
 set_target_properties(obs-projection-mapping PROPERTIES AUTOMOC ON PREFIX "")
 target_compile_definitions(obs-projection-mapping PRIVATE PM_VERSION="${PROJECT_VERSION}")

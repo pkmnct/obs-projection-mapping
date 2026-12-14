@@ -1,0 +1,8 @@
+Installed.
+
+1. Start (or restart) OBS Studio.
+2. The Quick Setup wizard opens by itself the first time. You can open it again any time from
+   Tools > Projection Mapping Setup Wizard...
+3. Using rekordbox on this computer? In rekordbox turn on LINK, and press LINK on each deck you play.
+
+Guides: https://github.com/pkmnct/obs-projection-mapping/tree/main/docs

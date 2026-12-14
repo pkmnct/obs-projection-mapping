@@ -43,6 +43,10 @@ jobs:
   build:
     name: Build (Windows x64)
     runs-on: windows-2025-vs2026
+    env:
+      # Optional: a code-signing certificate (PFX, base64) and its password.
+      WINDOWS_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+      WINDOWS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -86,22 +90,69 @@ jobs:
           }
           "version=$version" >> $env:GITHUB_OUTPUT
 
+      - name: Install
+        run: cmake --install build_x64 --config RelWithDebInfo --prefix release/obs-projection-mapping
+
+      # Optional code signing (Authenticode). Skipped, and the installer is
+      # built unsigned, when the secrets are not set (pull requests from
+      # forks, or before a certificate exists). See docs/maintainers/releasing.md.
+      - name: Sign the plugin
+        if: env.WINDOWS_SIGN_PFX_BASE64 != ''
+        run: ./installer/windows/sign.ps1 -Files release/obs-projection-mapping/bin/64bit/obs-projection-mapping.dll
+
       - name: Package
         run: |
           $name = 'obs-projection-mapping-${{ steps.version.outputs.version }}-windows-x64'
-          cmake --install build_x64 --config RelWithDebInfo --prefix release/obs-projection-mapping
           Compress-Archive -Path release/obs-projection-mapping -DestinationPath "release/$name.zip"
           Compress-Archive -Path build_x64/RelWithDebInfo/obs-projection-mapping.pdb -DestinationPath "release/$name-pdb.zip"
+
+      # The installer offers obs-shaderfilter (GPL-2.0, by Exeldro) for the
+      # mixer's Grid and Distort effects. The exact release is pinned by hash.
+      - name: Fetch obs-shaderfilter
+        run: |
+          $version = '2.6.1'
+          $sha256 = 'bdb5af0c8d6afb9b488a0dd4235a26786c221fb01d9082786e51aceb0deae37d'
+          Invoke-WebRequest "https://github.com/exeldro/obs-shaderfilter/releases/download/$version/obs-shaderfilter-$version-windows.zip" -OutFile shaderfilter.zip
+          if ((Get-FileHash shaderfilter.zip -Algorithm SHA256).Hash -ne $sha256.ToUpper()) { throw 'obs-shaderfilter download does not match its pinned hash' }
+          Expand-Archive shaderfilter.zip shaderfilter-extract
+          New-Item -ItemType Directory -Force release/shaderfilter/bin/64bit, release/shaderfilter/data | Out-Null
+          Copy-Item shaderfilter-extract/obs-plugins/64bit/obs-shaderfilter.dll release/shaderfilter/bin/64bit/
+          Copy-Item shaderfilter-extract/data/obs-plugins/obs-shaderfilter/* release/shaderfilter/data -Recurse
+
+      - name: Build the installer
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" "/DPluginDir=$PWD\release\obs-projection-mapping" "/DShaderFilterDir=$PWD\release\shaderfilter" "/DOutputDir=$PWD\release" installer/windows/obs-projection-mapping.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
+
+      - name: Sign the installer
+        if: env.WINDOWS_SIGN_PFX_BASE64 != ''
+        run: ./installer/windows/sign.ps1 -Files (Get-ChildItem release/*-setup.exe).FullName
 
       - uses: actions/upload-artifact@v7
         with:
           name: obs-projection-mapping-${{ steps.version.outputs.version }}-windows-x64
-          path: release/*.zip
+          path: |
+            release/*.zip
+            release/*-setup.exe
           if-no-files-found: error
 
   build-macos:
     name: Build (macOS arm64)
     runs-on: macos-latest
+    env:
+      # Optional: Developer ID certificates (one .p12 holding the Application
+      # and Installer certificates), their password, and notarization login.
+      APPLE_CERTIFICATES_P12_BASE64: ${{ secrets.APPLE_CERTIFICATES_P12_BASE64 }}
+      APPLE_CERTIFICATES_PASSWORD: ${{ secrets.APPLE_CERTIFICATES_PASSWORD }}
+      KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+      APPLE_APPLICATION_IDENTITY: ${{ secrets.APPLE_APPLICATION_IDENTITY }}
+      APPLE_INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
     steps:
       - uses: actions/checkout@v7
 
@@ -146,11 +197,33 @@ jobs:
           cmake --install build_macos --config RelWithDebInfo --prefix release/stage
           ditto -c -k --keepParent release/stage/obs-projection-mapping.plugin "release/$name.zip"
           echo "name=$name" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_ENV"
+
+      # Optional Developer ID signing and notarization: when the secrets are
+      # not set this builds an unsigned .pkg (a dry run that still checks the
+      # installer works). See docs/maintainers/releasing.md.
+      - name: Import signing certificates
+        if: env.APPLE_CERTIFICATES_P12_BASE64 != ''
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          echo "$APPLE_CERTIFICATES_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/certs.p12"
+          security import "$RUNNER_TEMP/certs.p12" -P "$APPLE_CERTIFICATES_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$keychain"
+          security list-keychains -d user -s "$keychain" login.keychain
+          rm "$RUNNER_TEMP/certs.p12"
+
+      - name: Build the installer
+        run: installer/macos/build-pkg.sh "$version" release/stage/obs-projection-mapping.plugin "release/$name.pkg"
 
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.name }}
-          path: release/*.zip
+          path: |
+            release/*.zip
+            release/*.pkg
           if-no-files-found: error
 
   release:
@@ -173,9 +246,7 @@ jobs:
         run: |
           prerelease=()
           [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)
-          windows_dir='C:\ProgramData\obs-studio\plugins\'
-          macos_dir='~/Library/Application Support/obs-studio/plugins/'
-          notes="Install: on Windows extract the windows-x64 zip into \`$windows_dir\`; on macOS extract the macos-arm64 zip into \`$macos_dir\`. Then restart OBS. See the README for details."
-          gh release create "$GITHUB_REF_NAME" release/*.zip \
+          notes="**Easiest install:** download the \`-setup.exe\` (Windows) or the \`.pkg\` (macOS), run it, then start OBS: a Quick Setup window opens by itself. The \`.zip\` files are for manual installs (the \`-pdb.zip\` is only for developers). Step by step, with screenshots: https://github.com/$GITHUB_REPOSITORY/blob/main/docs/install.md"
+          gh release create "$GITHUB_REF_NAME" release/*.zip release/*.exe release/*.pkg \
             --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --verify-tag \
             --generate-notes --notes "$notes" "${prerelease[@]}"

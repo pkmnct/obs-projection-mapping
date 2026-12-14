@@ -11,6 +11,7 @@
 #include "plugin/tempo/tempo-dock.hpp"
 #include "plugin/tempo/tempo-service.hpp"
 #include "plugin/clip/clip-source.hpp"
+#include "plugin/onboarding/setup-wizard.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-hotkey.h>
@@ -235,6 +236,7 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 	switch (event) {
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
 		pm::showSplitDocksOnce(static_cast<QMainWindow *>(obs_frontend_get_main_window()));
+		pm::onboarding::showSetupWizardOnce(mixer, static_cast<QMainWindow *>(obs_frontend_get_main_window()));
 		break;
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
 		controller->resetForCollectionChange();
@@ -339,6 +341,13 @@ bool obs_module_load(void)
 	QObject::connect(action, &QAction::triggered, [mainWindow] {
 		if (controller) {
 			pm::showEditorWindow(controller, mainWindow);
+		}
+	});
+
+	auto *wizardAction = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("Projection Mapping Setup Wizard..."));
+	QObject::connect(wizardAction, &QAction::triggered, [mainWindow] {
+		if (mixer) {
+			pm::onboarding::showSetupWizard(mixer, mainWindow);
 		}
 	});
 
