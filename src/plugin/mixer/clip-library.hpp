@@ -10,6 +10,7 @@
 // clip-library.json): the media lives on the computer. Thumbnails are
 // cached in clip-thumbnails/ next to it.
 
+#include <QDateTime>
 #include <QHash>
 #include <QImage>
 #include <QObject>
@@ -104,7 +105,8 @@ private:
 	static double thumbnailTime(const ClipFile &clip);
 	static QString thumbnailName(const QString &path, qint64 size, qint64 modified, double time);
 	// Deletes cached thumbnails no listed clip uses (worker thread).
-	void pruneThumbnails(const std::vector<ClipFile> &files) const;
+	// Ones saved after scanStarted stay, for the next scan to judge.
+	void pruneThumbnails(const std::vector<ClipFile> &files, const QDateTime &scanStarted) const;
 	// Drops the thumbnail if the file or its downbeat (the frame shown)
 	// changed since it was made.
 	void invalidateThumbnail(const ClipFile &before, const ClipFile &after);

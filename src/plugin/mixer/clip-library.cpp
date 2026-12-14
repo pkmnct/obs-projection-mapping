@@ -252,13 +252,14 @@ void ClipLibrary::scanWorker()
 			scanRequested_ = false;
 			folders = scanFolders_;
 		}
+		const QDateTime started = QDateTime::currentDateTimeUtc();
 		QStringList dirs;
 		std::vector<ClipFile> files = scanFolders(folders, dirs);
 		// Thumbnails of clips no longer listed (or of an old downbeat or
 		// file version) go, unless a folder is missing: an unplugged drive's
 		// clips keep theirs.
 		if (std::all_of(folders.begin(), folders.end(), [](const QString &f) { return QFileInfo(f).isDir(); })) {
-			pruneThumbnails(files);
+			pruneThumbnails(files, started);
 		}
 		QMetaObject::invokeMethod(
 			this,
@@ -314,7 +315,7 @@ QString ClipLibrary::thumbnailName(const QString &path, qint64 size, qint64 modi
 	return QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex() + ".jpg";
 }
 
-void ClipLibrary::pruneThumbnails(const std::vector<ClipFile> &files) const
+void ClipLibrary::pruneThumbnails(const std::vector<ClipFile> &files, const QDateTime &scanStarted) const
 {
 	if (thumbnailDir_.isEmpty()) {
 		return;
@@ -324,9 +325,11 @@ void ClipLibrary::pruneThumbnails(const std::vector<ClipFile> &files) const
 		keep.insert(thumbnailName(clip.path, clip.size, clip.modified, thumbnailTime(clip)));
 	}
 	QDir dir(thumbnailDir_);
-	for (const QString &name : dir.entryList({"*.jpg"}, QDir::Files)) {
-		if (!keep.contains(name)) {
-			dir.remove(name);
+	for (const QFileInfo &info : dir.entryInfoList({"*.jpg"}, QDir::Files)) {
+		// One saved since the scan began may be for a sidecar it read
+		// before an analysis rewrote it: the next scan decides.
+		if (!keep.contains(info.fileName()) && info.lastModified().toUTC() < scanStarted) {
+			dir.remove(info.fileName());
 		}
 	}
 }
