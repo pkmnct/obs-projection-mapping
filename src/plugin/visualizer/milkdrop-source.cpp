@@ -31,10 +31,11 @@ constexpr uint64_t kHangNs = 5 * kSecondNs;
 // a renderer's first frame (projectM, first preset on a cold driver).
 constexpr uint64_t kLoadHangNs = 20 * kSecondNs;
 constexpr uint64_t kStartHangNs = 30 * kSecondNs;
-// A renderer that could not start (no OpenGL context, ...) is tried again
-// after this, doubling up to kRetryMaxNs: the driver may come back (a
-// Remote Desktop session reconnects, a driver reset ends).
-constexpr uint64_t kRetryNs = 5 * kSecondNs;
+// A renderer that could not start or stopped (no OpenGL context, its
+// helper crashed) is tried again after this, doubling up to kRetryMaxNs:
+// the driver may come back (a Remote Desktop session reconnects, a driver
+// reset ends).
+constexpr uint64_t kRetryNs = 1 * kSecondNs;
 constexpr uint64_t kRetryMaxNs = 60 * kSecondNs;
 
 const char *kFolder = "preset_folder";
@@ -262,7 +263,14 @@ void Milkdrop::tick(float seconds)
 			     (unsigned long long)(retryDelayNs / kSecondNs));
 		} else if (now >= retryAtNs) {
 			retryAtNs = 0;
-			renderer.reset(); // its thread has ended
+			renderer.reset();
+			// Not again with a preset that just crashed it.
+			if (flags->reblock.exchange(false)) {
+				applyBlocked();
+			}
+			if (flags->advance.exchange(false)) {
+				current = picker.next(current);
+			}
 			makeRenderer();
 		}
 		return;

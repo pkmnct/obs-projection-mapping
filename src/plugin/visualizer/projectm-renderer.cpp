@@ -1,1017 +1,893 @@
 #include "plugin/visualizer/projectm-renderer.hpp"
 
-#include "core/visualizer.hpp"
-#include "plugin/visualizer/gl-context.hpp"
-
-#ifdef _WIN32
-#include <GL/glew.h>
-#include <windows.h>
-// After windows.h.
-#include <dbghelp.h>
-#else
-#include <OpenGL/gl3.h>
-#include <dlfcn.h>
-#endif
-
-#include <projectM-4/projectM.h>
-
 #include <obs-module.h>
 #include <util/platform.h>
-#include <util/threading.h>
 
-#include <algorithm>
-#include <chrono>
-#include <cmath>
-#include <cstring>
+#ifdef _WIN32
+
+#include "plugin/visualizer/helper-protocol.hpp"
+
+#include <windows.h>
+
+#include <atomic>
+#include <condition_variable>
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
+#include <cstring>
+#include <deque>
+#include <iterator>
+#include <mutex>
+#include <optional>
+#include <thread>
 
 namespace pm::viz {
+
+namespace hp = helper;
 
 namespace {
 
 constexpr const char *kLog = "[projection-mapping] milkdrop:";
-// Frames a preset renders cleanly after loading before it counts as good.
-constexpr uint64_t kSettleFrames = 90;
 
-// --- Guarded projectM calls ------------------------------------------------------
-//
-// projectM runs preset code (expressions, generated shaders) from files we
-// don't control. On Windows a crash inside it is turned into an error code
-// on this thread instead of taking OBS down. The instance it happened in is
-// then abandoned, never touched again (not even destroyed): its state can't
-// be trusted. This is best effort: memory it corrupted stays corrupted. The
-// crash journal (see milkdrop-source.cpp) is the backstop for what this
-// can't catch.
+std::mutex dumpMutex;
+std::string dumpFolder;
 
-#ifdef _WIN32
-// Evidence of a caught crash, so it can be traced (to projectM, or to the
-// graphics driver): where it happened, logged, and a minidump.
-using MiniDumpWriteDumpFn = BOOL(WINAPI *)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION,
-					   PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION);
-MiniDumpWriteDumpFn writeMiniDump = nullptr; // loaded up front: not in a crash
-std::wstring dumpDir;
-thread_local char crashWhere[512];
-
-void recordCrash(EXCEPTION_POINTERS *info)
+std::string exitText(DWORD code)
 {
-	// "module+offset": the plugin (projectM is linked in) or a driver.
-	const void *address = info->ExceptionRecord->ExceptionAddress;
-	HMODULE module = nullptr;
-	char name[MAX_PATH] = "?";
-	if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-			       static_cast<LPCSTR>(address), &module) &&
-	    GetModuleFileNameA(module, name, sizeof name)) {
-		const char *slash = std::strrchr(name, '\\');
-		std::memmove(name, slash ? slash + 1 : name, std::strlen(slash ? slash + 1 : name) + 1);
-	}
-	const uintptr_t offset = reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(module);
-	int n = std::snprintf(crashWhere, sizeof crashWhere, " at %s+0x%llx", name, (unsigned long long)offset);
-	if (info->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
-	    info->ExceptionRecord->NumberParameters >= 2 && n > 0 && n < (int)sizeof crashWhere) {
-		const ULONG_PTR *p = info->ExceptionRecord->ExceptionInformation;
-		n += std::snprintf(crashWhere + n, sizeof crashWhere - n, " (%s 0x%llx)",
-				   p[0] == 0 ? "reading" : p[0] == 1 ? "writing" : "executing",
-				   (unsigned long long)p[1]);
-	}
-
-	if (!writeMiniDump || dumpDir.empty()) {
-		return;
-	}
-	CreateDirectoryW(dumpDir.c_str(), nullptr);
-	SYSTEMTIME t;
-	GetLocalTime(&t);
-	wchar_t file[MAX_PATH];
-	swprintf(file, MAX_PATH, L"%ls\\milkdrop-%04u%02u%02u-%02u%02u%02u-%lu.dmp", dumpDir.c_str(), t.wYear,
-		 t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, GetCurrentThreadId());
-	HANDLE handle = CreateFileW(file, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (handle == INVALID_HANDLE_VALUE) {
-		return;
-	}
-	MINIDUMP_EXCEPTION_INFORMATION exception = {GetCurrentThreadId(), info, FALSE};
-	const auto type = static_cast<MINIDUMP_TYPE>(MiniDumpWithIndirectlyReferencedMemory | MiniDumpWithThreadInfo |
-						     MiniDumpWithUnloadedModules);
-	if (writeMiniDump(GetCurrentProcess(), GetCurrentProcessId(), handle, type, &exception, nullptr, nullptr) &&
-	    n > 0 && n < (int)sizeof crashWhere) {
-		std::snprintf(crashWhere + n, sizeof crashWhere - n, "; dump: %ls", file);
-	}
-	CloseHandle(handle);
-}
-
-int crashFilter(EXCEPTION_POINTERS *info)
-{
-	switch (info->ExceptionRecord->ExceptionCode) {
-	case EXCEPTION_ACCESS_VIOLATION:
-	case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
-	case EXCEPTION_DATATYPE_MISALIGNMENT:
-	case EXCEPTION_FLT_DIVIDE_BY_ZERO:
-	case EXCEPTION_FLT_INVALID_OPERATION:
-	case EXCEPTION_FLT_OVERFLOW:
-	case EXCEPTION_FLT_STACK_CHECK:
-	case EXCEPTION_ILLEGAL_INSTRUCTION:
-	case EXCEPTION_IN_PAGE_ERROR:
-	case EXCEPTION_INT_DIVIDE_BY_ZERO:
-	case EXCEPTION_INT_OVERFLOW:
-	case EXCEPTION_PRIV_INSTRUCTION:
-	case 0xE06D7363: // a C++ exception escaping projectM's C API
-		recordCrash(info);
-		return EXCEPTION_EXECUTE_HANDLER;
-	default:
-		return EXCEPTION_CONTINUE_SEARCH;
-	}
-}
-
-// No C++ objects with destructors in these: __try needs plain frames.
-unsigned long guardedCreate(projectm_handle *out)
-{
-	__try {
-		*out = projectm_create();
-		return 0;
-	} __except (crashFilter(GetExceptionInformation())) {
-		return GetExceptionCode();
-	}
-}
-
-unsigned long guardedLoad(projectm_handle handle, const char *data, bool smooth)
-{
-	__try {
-		projectm_load_preset_data(handle, data, smooth);
-		return 0;
-	} __except (crashFilter(GetExceptionInformation())) {
-		return GetExceptionCode();
-	}
-}
-
-unsigned long guardedRender(projectm_handle handle)
-{
-	__try {
-		projectm_opengl_render_frame(handle);
-		return 0;
-	} __except (crashFilter(GetExceptionInformation())) {
-		return GetExceptionCode();
-	}
-}
-#else
-unsigned long guardedCreate(projectm_handle *out)
-{
-	*out = projectm_create();
-	return 0;
-}
-
-unsigned long guardedLoad(projectm_handle handle, const char *data, bool smooth)
-{
-	projectm_load_preset_data(handle, data, smooth);
-	return 0;
-}
-
-unsigned long guardedRender(projectm_handle handle)
-{
-	projectm_opengl_render_frame(handle);
-	return 0;
-}
-#endif
-
-// Also says where, on Windows (the last crash on this thread).
-std::string crashText(unsigned long code)
-{
-	char text[64];
-	std::snprintf(text, sizeof text, "crashed inside projectM (exception 0x%08lX)", code);
-#ifdef _WIN32
-	return text + std::string(crashWhere);
-#else
+	char text[32];
+	std::snprintf(text, sizeof text, "0x%08lX", code);
 	return text;
-#endif
 }
 
-std::filesystem::path toPath(const std::string &utf8)
+// Exit codes of a helper that ended without a crash: a clean stop, or one
+// it reported itself (it can't start, a broken stream).
+bool expectedExit(DWORD code)
 {
-	return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
+	return code == 0 || code == 1 || code == 2 || code == hp::kExitAfterCrash;
 }
 
-// Preset files are read here, not by projectM: it opens files with the
-// ANSI code page on Windows, which can't open every path.
-bool readFile(const std::string &path, std::string &data)
+std::wstring helperPath()
 {
-	std::ifstream in(toPath(path), std::ios::binary);
-	if (!in) {
-		return false;
-	}
-	std::ostringstream text;
-	text << in.rdbuf();
-	data = text.str();
-	return true;
+	HMODULE module = nullptr;
+	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			   reinterpret_cast<LPCWSTR>(&helperPath), &module);
+	wchar_t path[MAX_PATH * 2] = {};
+	const DWORD n = GetModuleFileNameW(module, path, (DWORD)std::size(path));
+	std::wstring dir(path, n);
+	dir.erase(dir.find_last_of(L"\\/") + 1);
+	return dir + L"pm-milkdrop-helper.exe";
 }
 
-// A colour texture and framebuffer to render into.
-struct Target {
-	GLuint texture = 0;
-	GLuint framebuffer = 0;
-	uint32_t width = 0;
-	uint32_t height = 0;
-
-	bool create(uint32_t w, uint32_t h)
-	{
-		width = w;
-		height = h;
-		glGenTextures(1, &texture);
-		glBindTexture(GL_TEXTURE_2D, texture);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		glBindTexture(GL_TEXTURE_2D, 0);
-		glGenFramebuffers(1, &framebuffer);
-		glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
-		const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-		glClearColor(0, 0, 0, 1);
-		glClear(GL_COLOR_BUFFER_BIT);
-		glBindFramebuffer(GL_FRAMEBUFFER, 0);
-		return complete;
-	}
-
-	void destroy()
-	{
-		if (framebuffer) {
-			glDeleteFramebuffers(1, &framebuffer);
+// Helpers die with OBS, however OBS ends.
+HANDLE helperJob()
+{
+	static HANDLE job = [] {
+		HANDLE h = CreateJobObjectW(nullptr, nullptr);
+		JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+		limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+		if (h) {
+			SetInformationJobObject(h, JobObjectExtendedLimitInformation, &limits, sizeof limits);
 		}
-		if (texture) {
-			glDeleteTextures(1, &texture);
-		}
-		framebuffer = texture = 0;
-	}
+		return h;
+	}();
+	return job;
+}
 
-	// Binds for projectM: it draws its final image into the framebuffer
-	// bound when it's called (patched, see cmake/patch-projectm.cmake).
-	void bind() const { glBindFramebuffer(GL_FRAMEBUFFER, framebuffer); }
+// One helper process: two pipes, a thread writing to it (so a helper that
+// stops reading never blocks OBS), one reading from it.
+class Helper {
+public:
+	using OnMessage = std::function<void(hp::Msg type, hp::Reader &payload)>;
+	using OnExit = std::function<void(DWORD code)>;
+	// Appended to a frame request: the audio since the last one.
+	using AudioHook = std::function<void(hp::Writer &)>;
 
-	void bindForRead() const
+	~Helper() { stop(); }
+
+	bool start(const std::vector<uint8_t> &config, OnMessage onMessage, OnExit onExit, AudioHook audio,
+		   std::string &error)
 	{
-		glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
-		glReadBuffer(GL_COLOR_ATTACHMENT0);
-		glPixelStorei(GL_PACK_ALIGNMENT, 4);
-		glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+		onMessage_ = std::move(onMessage);
+		onExit_ = std::move(onExit);
+		audio_ = std::move(audio);
+
+		SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+		HANDLE childIn = nullptr, childOut = nullptr;
+		if (!CreatePipe(&childIn, &toHelper_, &sa, 1 << 20) ||
+		    !CreatePipe(&fromHelper_, &childOut, &sa, 1 << 20)) {
+			error = "can't make pipes (error " + std::to_string(GetLastError()) + ")";
+			closeAll(childIn, childOut);
+			return false;
+		}
+		SetHandleInformation(toHelper_, HANDLE_FLAG_INHERIT, 0);
+		SetHandleInformation(fromHelper_, HANDLE_FLAG_INHERIT, 0);
+
+		// Only the two pipe ends are inherited, none of OBS's handles.
+		SIZE_T size = 0;
+		InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+		std::vector<uint8_t> attributes(size);
+		auto *list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
+		HANDLE inherit[2] = {childIn, childOut};
+		STARTUPINFOEXW si = {};
+		si.StartupInfo.cb = sizeof si;
+		const std::wstring exe = helperPath();
+		std::wstring cmd = L"\"" + exe + L"\" --in " + std::to_wstring((uintptr_t)childIn) + L" --out " +
+				   std::to_wstring((uintptr_t)childOut);
+		PROCESS_INFORMATION pi = {};
+		const bool made = InitializeProcThreadAttributeList(list, 1, 0, &size) &&
+				  UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit,
+							    sizeof inherit, nullptr, nullptr);
+		si.lpAttributeList = list;
+		const bool started =
+			made && CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
+					       EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_SUSPENDED,
+					       nullptr, nullptr, &si.StartupInfo, &pi);
+		const DWORD startError = GetLastError();
+		if (made) {
+			DeleteProcThreadAttributeList(list);
+		}
+		CloseHandle(childIn);
+		CloseHandle(childOut);
+		if (!started) {
+			error = "can't start " + std::string(hp::kExeName) + " (error " + std::to_string(startError) +
+				")";
+			closeAll(nullptr, nullptr);
+			return false;
+		}
+		process_ = pi.hProcess;
+		if (HANDLE job = helperJob()) {
+			AssignProcessToJobObject(job, process_);
+		}
+		ResumeThread(pi.hThread);
+		CloseHandle(pi.hThread);
+
+		queue_.push_back(config);
+		writer_ = std::thread([this] { writeLoop(); });
+		reader_ = std::thread([this] { readLoop(); });
+		return true;
 	}
+
+	void post(std::vector<uint8_t> message)
+	{
+		{
+			std::lock_guard lock(mutex_);
+			queue_.push_back(std::move(message));
+		}
+		wake_.notify_all();
+	}
+
+	void postFrame()
+	{
+		{
+			std::lock_guard lock(mutex_);
+			frameWanted_ = true;
+		}
+		wake_.notify_all();
+	}
+
+	// At once, with no exit report.
+	void kill()
+	{
+		quiet_ = true;
+		if (process_) {
+			TerminateProcess(process_, 1);
+		}
+	}
+
+	// Asks it to quit, waits up to `waitMs`, then kills it; no exit report.
+	void stop(DWORD waitMs = 3000)
+	{
+		quiet_ = true;
+		{
+			std::lock_guard lock(mutex_);
+			if (!closing_ && process_) {
+				queue_.push_back(hp::Writer(hp::Msg::Quit).finish());
+			}
+			closing_ = true;
+		}
+		wake_.notify_all();
+		if (process_ && WaitForSingleObject(process_, waitMs) != WAIT_OBJECT_0) {
+			TerminateProcess(process_, 1);
+			WaitForSingleObject(process_, 5000);
+		}
+		if (writer_.joinable()) {
+			writer_.join();
+		}
+		if (reader_.joinable()) {
+			reader_.join();
+		}
+		closeAll(nullptr, nullptr);
+	}
+
+private:
+	void closeAll(HANDLE a, HANDLE b)
+	{
+		for (HANDLE *h : {&toHelper_, &fromHelper_, &process_}) {
+			if (*h) {
+				CloseHandle(*h);
+				*h = nullptr;
+			}
+		}
+		for (HANDLE h : {a, b}) {
+			if (h) {
+				CloseHandle(h);
+			}
+		}
+	}
+
+	bool write(const std::vector<uint8_t> &bytes)
+	{
+		size_t done = 0;
+		while (done < bytes.size()) {
+			DWORD wrote = 0;
+			if (!WriteFile(toHelper_, bytes.data() + done, (DWORD)(bytes.size() - done), &wrote, nullptr)) {
+				return false;
+			}
+			done += wrote;
+		}
+		return true;
+	}
+
+	void writeLoop()
+	{
+		for (;;) {
+			std::deque<std::vector<uint8_t>> batch;
+			bool frame = false, closing = false;
+			{
+				std::unique_lock lock(mutex_);
+				wake_.wait(lock, [&] { return closing_ || frameWanted_ || !queue_.empty(); });
+				batch.swap(queue_);
+				frame = std::exchange(frameWanted_, false);
+				closing = closing_;
+			}
+			for (const auto &message : batch) {
+				if (!write(message)) {
+					return;
+				}
+			}
+			if (frame && !closing) {
+				if (audio_) {
+					hp::Writer audio(hp::Msg::Audio);
+					audio_(audio);
+					if (!write(audio.finish())) {
+						return;
+					}
+				}
+				if (!write(hp::Writer(hp::Msg::Frame).finish())) {
+					return;
+				}
+			}
+			if (closing) {
+				return;
+			}
+		}
+	}
+
+	bool readExact(void *data, size_t size)
+	{
+		auto *p = static_cast<uint8_t *>(data);
+		while (size) {
+			DWORD got = 0;
+			if (!ReadFile(fromHelper_, p, (DWORD)std::min<size_t>(size, 1u << 20), &got, nullptr) || !got) {
+				return false;
+			}
+			p += got;
+			size -= got;
+		}
+		return true;
+	}
+
+	void readLoop()
+	{
+		std::vector<uint8_t> payload;
+		for (;;) {
+			hp::Header header{};
+			if (!readExact(&header, sizeof header) || header.size > hp::kMaxMessage) {
+				break;
+			}
+			payload.resize(header.size);
+			if (!readExact(payload.data(), payload.size())) {
+				break;
+			}
+			hp::Reader r(payload.data(), payload.size());
+			onMessage_((hp::Msg)header.type, r);
+		}
+		DWORD code = STILL_ACTIVE;
+		if (WaitForSingleObject(process_, 5000) == WAIT_OBJECT_0) {
+			GetExitCodeProcess(process_, &code);
+		}
+		if (!quiet_ && onExit_) {
+			onExit_(code);
+		}
+	}
+
+	OnMessage onMessage_;
+	OnExit onExit_;
+	AudioHook audio_;
+	HANDLE process_ = nullptr;
+	HANDLE toHelper_ = nullptr;
+	HANDLE fromHelper_ = nullptr;
+	std::thread writer_, reader_;
+	std::mutex mutex_;
+	std::condition_variable wake_;
+	std::deque<std::vector<uint8_t>> queue_;
+	bool frameWanted_ = false;
+	bool closing_ = false;
+	std::atomic<bool> quiet_{false};
 };
 
-projectm_handle makeInstance(uint32_t width, uint32_t height, const std::vector<std::string> &texturePaths,
-			     unsigned long &crash)
+void logFromHelper(hp::Reader &r)
 {
-	projectm_handle handle = nullptr;
-	crash = guardedCreate(&handle);
-	if (!handle) {
-		return nullptr;
+	const int level = (int)r.u32();
+	const std::string text = r.str();
+	if (r.ok()) {
+		blog(level, "%s", text.c_str());
 	}
-	projectm_set_window_size(handle, width, height);
-	// We choose the presets: projectM never switches on its own.
-	projectm_set_preset_locked(handle, true);
-	projectm_set_preset_duration(handle, 1.0e9);
-	projectm_set_hard_cut_enabled(handle, false);
-	projectm_set_aspect_correction(handle, true);
-	std::vector<const char *> paths;
-	for (const std::string &p : texturePaths) {
-		paths.push_back(p.c_str());
-	}
-	if (!paths.empty()) {
-		projectm_set_texture_search_paths(handle, paths.data(), paths.size());
-	}
-	return handle;
 }
 
 } // namespace
 
 void setCrashDumpFolder(const std::string &folder)
 {
-#ifdef _WIN32
-	if (HMODULE dbghelp = LoadLibraryW(L"dbghelp.dll")) {
-		writeMiniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dbghelp, "MiniDumpWriteDump"));
-	}
-	dumpDir = toPath(folder).wstring();
-#else
-	(void)folder;
-#endif
+	std::lock_guard lock(dumpMutex);
+	dumpFolder = folder;
 }
 
 // --- ProjectMRenderer ------------------------------------------------------------
 
-struct ProjectMRenderer::Shared {
+struct ProjectMRenderer::Impl {
 	RendererConfig config;
 	Events events;
+	Helper helper;
+	HANDLE mapping = nullptr;
+	uint8_t *memory = nullptr;
+	long reading = 2; // the frame slot this side owns (helper-protocol.hpp)
 
 	mutable std::mutex mutex;
-	std::condition_variable wake;
-	bool stopping = false;
-	bool active = true;
-	int frameRequests = 0;
-	std::optional<std::pair<std::string, bool>> pendingPreset;
+	hp::Status status;
+	std::string error; // ours: the helper can't start, or stopped
 	std::shared_ptr<AudioTap> tap;
-	RendererFrame front;
-	std::string current;
-	std::string error;
+	bool tapChanged = false;
+	uint64_t audioCursor = 0;
+	std::vector<float> audio;
+	bool sawCrash = false;
+	std::atomic<bool> silent{false}; // abandoned or released: no events
 
-	std::atomic<uint64_t> heartbeat{0};
-	// When the current load started (os_gettime_ns), until its first frame
-	// is rendered; 0 otherwise.
-	std::atomic<uint64_t> loadingSince{0};
-	// When the OpenGL context was up (os_gettime_ns); 0 before.
-	std::atomic<uint64_t> startedAt{0};
-	std::string loadingPath; // what loadingSince is about (under mutex)
-	bool abandoned = false;
-	bool cleanStop = false; // stopped by the destructor, not abandon()
-	bool exited = false; // run() returned
-	std::condition_variable done;
+	void fail(const std::string &what)
+	{
+		blog(LOG_WARNING, "%s %s", kLog, what.c_str());
+		std::lock_guard lock(mutex);
+		error = what;
+	}
 
-	// Render thread only.
-	std::string loading; // the preset projectM is loading, for its callback
-	bool loadFailed = false;
+	void onMessage(hp::Msg type, hp::Reader &r)
+	{
+		if (type == hp::Msg::Log) {
+			logFromHelper(r);
+		} else if (type == hp::Msg::Status) {
+			hp::Status s;
+			if (s.read(r)) {
+				std::lock_guard lock(mutex);
+				status = std::move(s);
+			}
+		} else if (type == hp::Msg::Event && !silent) {
+			const auto kind = (hp::EventKind)r.u8();
+			const std::string path = r.str();
+			const std::string text = r.str();
+			if (!r.ok()) {
+				return;
+			}
+			switch (kind) {
+			case hp::EventKind::Loading:
+				if (events.presetLoading) {
+					events.presetLoading(path);
+				}
+				break;
+			case hp::EventKind::Failed:
+				if (events.presetFailed) {
+					events.presetFailed(path, text);
+				}
+				break;
+			case hp::EventKind::Crashed: {
+				std::lock_guard lock(mutex);
+				sawCrash = true;
+			}
+				if (events.presetCrashed) {
+					events.presetCrashed(path, text);
+				}
+				break;
+			case hp::EventKind::Refused:
+				if (events.presetRefused) {
+					events.presetRefused(path, text);
+				}
+				break;
+			case hp::EventKind::Settled:
+				if (events.presetSettled) {
+					events.presetSettled(path);
+				}
+				break;
+			}
+		}
+	}
+
+	void onExit(DWORD code)
+	{
+		if (silent) {
+			return;
+		}
+		std::string active;
+		bool crashed;
+		{
+			std::lock_guard lock(mutex);
+			active = status.active;
+			crashed = sawCrash;
+		}
+		if (crashed && code == hp::kExitAfterCrash) {
+			fail("the helper stopped after the crash; a new one takes over");
+			return;
+		}
+		if (!expectedExit(code) && !active.empty() && events.presetCrashed) {
+			events.presetCrashed(active, "crashed the MilkDrop helper (exit code " + exitText(code) + ")");
+		}
+		fail("the MilkDrop helper stopped (exit code " + exitText(code) + ")");
+	}
+
+	// On the helper's writer thread, before each frame request.
+	void addAudio(hp::Writer &w)
+	{
+		std::shared_ptr<AudioTap> t;
+		{
+			std::lock_guard lock(mutex);
+			t = tap;
+			if (tapChanged) {
+				tapChanged = false;
+				audioCursor = t ? t->ring().written() : 0;
+			}
+		}
+		if (!t) {
+			return;
+		}
+		constexpr size_t kMaxFrames = 4800; // 100 ms at 48 kHz
+		audio.resize(kMaxFrames * 2);
+		const size_t frames = t->ring().readSince(audioCursor, audio.data(), kMaxFrames);
+		w.raw(audio.data(), frames * 2 * sizeof(float));
+	}
 };
 
-ProjectMRenderer::ProjectMRenderer(RendererConfig config, Events events) : shared_(std::make_shared<Shared>())
+ProjectMRenderer::ProjectMRenderer(RendererConfig config, Events events) : impl_(std::make_unique<Impl>())
 {
-	shared_->config = std::move(config);
-	shared_->events = std::move(events);
-	thread_ = std::thread([shared = shared_] {
-		run(shared);
-		std::lock_guard lock(shared->mutex);
-		shared->exited = true;
-		shared->done.notify_all();
-	});
-}
+	Impl &m = *impl_;
+	m.config = std::move(config);
+	m.events = std::move(events);
 
-namespace {
-
-// A thread we stop waiting for may still run this plugin's code later, so
-// the plugin must not be unloaded under it: keep it loaded until the
-// process ends (once is enough).
-void pinModule()
-{
-	static std::once_flag once;
-	std::call_once(once, [] {
-#ifdef _WIN32
-		HMODULE module = nullptr;
-		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-				   reinterpret_cast<LPCWSTR>(&pinModule), &module);
-#else
-		Dl_info info = {};
-		if (dladdr(reinterpret_cast<void *>(&pinModule), &info) && info.dli_fname) {
-			dlopen(info.dli_fname, RTLD_NOW | RTLD_NODELETE);
-		}
-#endif
-	});
-}
-
-// Lets go of a thread without waiting for it.
-void detachThread(std::thread &thread)
-{
-	if (thread.joinable()) {
-		pinModule();
-		thread.detach();
-	}
-}
-
-// Waits on `wake` until `ready`, handling window messages meanwhile (see
-// GlContext::pumpMessages).
-template<typename Pred>
-void waitPumping(std::condition_variable &wake, std::unique_lock<std::mutex> &lock, Pred ready)
-{
-	while (!ready()) {
-		wake.wait_for(lock, std::chrono::milliseconds(100));
-		lock.unlock();
-		GlContext::pumpMessages();
-		lock.lock();
-	}
-}
-
-// Waits a little for a stopping thread; one stuck in a preset is let go
-// rather than waited on forever (its state lives on with the thread).
-template<typename SharedT>
-void stopThread(std::thread &thread, SharedT &shared, const char *what)
-{
-	if (!thread.joinable()) {
+	static std::atomic<uint32_t> counter{0};
+	const std::string name = "Local\\pm-milkdrop-" + std::to_string(GetCurrentProcessId()) + "-" +
+				 std::to_string(++counter);
+	const size_t size = hp::frameMemorySize(m.config.width, m.config.height);
+	m.mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, (DWORD)(uint64_t(size) >> 32),
+				       (DWORD)size, name.c_str());
+	m.memory = m.mapping ? static_cast<uint8_t *>(MapViewOfFile(m.mapping, FILE_MAP_ALL_ACCESS, 0, 0, size))
+			     : nullptr;
+	if (!m.memory) {
+		m.fail("no memory for frames (error " + std::to_string(GetLastError()) + ")");
 		return;
 	}
-	std::unique_lock lock(shared.mutex);
-	shared.stopping = true;
-	shared.wake.notify_all();
-	const bool exited = shared.done.wait_for(lock, std::chrono::seconds(3), [&] { return shared.exited; });
-	lock.unlock();
-	if (exited) {
-		thread.join();
-	} else {
-		blog(LOG_WARNING, "%s the %s thread did not stop; leaving it behind", kLog, what);
-		detachThread(thread);
+	auto *header = reinterpret_cast<hp::FrameHeader *>(m.memory);
+	header->width = m.config.width;
+	header->height = m.config.height;
+	header->latest = 1; // the helper owns slot 0, this side slot 2
+
+	hp::Config c;
+	c.width = m.config.width;
+	c.height = m.config.height;
+	c.meshWidth = m.config.meshWidth;
+	c.meshHeight = m.config.meshHeight;
+	c.fps = m.config.fps;
+	c.softCutSeconds = m.config.softCutSeconds;
+	c.beatSensitivity = m.config.beatSensitivity;
+	c.texturePaths = m.config.texturePaths;
+	c.frameMemory = name;
+	{
+		std::lock_guard lock(dumpMutex);
+		c.dumpFolder = dumpFolder;
+	}
+	std::string error;
+	if (!m.helper.start(
+		    c.write(), [&m](hp::Msg type, hp::Reader &r) { m.onMessage(type, r); },
+		    [&m](DWORD code) { m.onExit(code); }, [&m](hp::Writer &w) { m.addAudio(w); }, error)) {
+		m.fail(error);
 	}
 }
-
-} // namespace
 
 ProjectMRenderer::~ProjectMRenderer()
 {
-	if (thread_.joinable()) {
-		{
-			std::lock_guard lock(shared_->mutex);
-			shared_->cleanStop = true;
-		}
-		stopThread(thread_, *shared_, "render");
+	impl_->helper.stop();
+	if (impl_->memory) {
+		UnmapViewOfFile(impl_->memory);
 	}
-}
-
-void ProjectMRenderer::abandon()
-{
-	{
-		std::lock_guard lock(shared_->mutex);
-		shared_->stopping = true;
-		shared_->abandoned = true;
-		shared_->tap.reset();
+	if (impl_->mapping) {
+		CloseHandle(impl_->mapping);
 	}
-	shared_->wake.notify_all();
-	detachThread(thread_);
-}
-
-void ProjectMRenderer::release()
-{
-	{
-		std::lock_guard lock(shared_->mutex);
-		shared_->stopping = true;
-		shared_->cleanStop = true;
-		shared_->tap.reset();
-	}
-	shared_->wake.notify_all();
-	detachThread(thread_);
-}
-
-std::string ProjectMRenderer::activePreset() const
-{
-	std::lock_guard lock(shared_->mutex);
-	return shared_->loadingSince.load() ? shared_->loadingPath : shared_->current;
 }
 
 void ProjectMRenderer::setAudio(std::shared_ptr<AudioTap> tap)
 {
-	std::lock_guard lock(shared_->mutex);
-	shared_->tap = std::move(tap);
+	std::lock_guard lock(impl_->mutex);
+	impl_->tap = std::move(tap);
+	impl_->tapChanged = true;
 }
 
 void ProjectMRenderer::loadPreset(const std::string &path, bool smooth)
 {
-	{
-		std::lock_guard lock(shared_->mutex);
-		shared_->pendingPreset = std::make_pair(path, smooth);
-	}
-	shared_->wake.notify_all();
-}
-
-void ProjectMRenderer::requestFrame()
-{
-	{
-		std::lock_guard lock(shared_->mutex);
-		++shared_->frameRequests;
-	}
-	shared_->wake.notify_all();
+	impl_->helper.post(hp::Writer(hp::Msg::Load).u8(smooth).str(path).finish());
 }
 
 void ProjectMRenderer::setActive(bool active)
 {
-	{
-		std::lock_guard lock(shared_->mutex);
-		shared_->active = active;
-	}
-	shared_->wake.notify_all();
+	impl_->helper.post(hp::Writer(hp::Msg::Active).u8(active).finish());
+}
+
+void ProjectMRenderer::requestFrame()
+{
+	impl_->helper.postFrame();
 }
 
 bool ProjectMRenderer::takeFrame(RendererFrame &frame)
 {
-	std::lock_guard lock(shared_->mutex);
-	if (shared_->front.serial == 0 || shared_->front.serial == frame.serial) {
+	Impl &m = *impl_;
+	if (!m.memory) {
 		return false;
 	}
-	std::swap(frame, shared_->front);
-	// The old buffer goes back to be reused; mark it as not a frame.
-	shared_->front.serial = frame.serial;
+	auto *header = reinterpret_cast<hp::FrameHeader *>(m.memory);
+	if (header->latest & hp::kFresh) {
+		m.reading = InterlockedExchange(&header->latest, m.reading) & 3;
+	}
+	const uint64_t serial = header->serial[m.reading];
+	if (serial == 0 || serial == frame.serial) {
+		return false;
+	}
+	const size_t bytes = hp::frameBytes(m.config.width, m.config.height);
+	frame.pixels.resize(bytes);
+	std::memcpy(frame.pixels.data(), m.memory + hp::kFrameHeaderSize + size_t(m.reading) * bytes, bytes);
+	frame.width = m.config.width;
+	frame.height = m.config.height;
+	frame.serial = serial;
 	return true;
 }
 
 uint64_t ProjectMRenderer::heartbeatNs() const
 {
-	return shared_->heartbeat.load();
+	std::lock_guard lock(impl_->mutex);
+	return impl_->status.heartbeatNs;
 }
 
 uint64_t ProjectMRenderer::startedNs() const
 {
-	return shared_->startedAt.load();
+	std::lock_guard lock(impl_->mutex);
+	return impl_->status.startedNs;
 }
 
 uint64_t ProjectMRenderer::loadingSinceNs() const
 {
-	return shared_->loadingSince.load();
+	std::lock_guard lock(impl_->mutex);
+	return impl_->status.loadingSinceNs;
 }
 
 std::string ProjectMRenderer::currentPreset() const
 {
-	std::lock_guard lock(shared_->mutex);
-	return shared_->current;
+	std::lock_guard lock(impl_->mutex);
+	return impl_->status.current;
 }
 
 std::string ProjectMRenderer::error() const
 {
-	std::lock_guard lock(shared_->mutex);
-	return shared_->error;
+	std::lock_guard lock(impl_->mutex);
+	return impl_->error.empty() ? impl_->status.error : impl_->error;
 }
 
-void ProjectMRenderer::run(std::shared_ptr<Shared> shared)
+std::string ProjectMRenderer::activePreset() const
 {
-	os_set_thread_name("pm-milkdrop-render");
-	RendererConfig config;
-	{
-		std::lock_guard lock(shared->mutex);
-		config = shared->config;
-	}
-	auto fail = [&](const std::string &what) {
-		blog(LOG_WARNING, "%s %s", kLog, what.c_str());
-		std::lock_guard lock(shared->mutex);
-		shared->error = what;
-	};
+	std::lock_guard lock(impl_->mutex);
+	return impl_->status.active;
+}
 
-	std::string error;
-	std::unique_ptr<GlContext> gl = GlContext::create(error);
-	if (!gl) {
-		fail("no OpenGL context: " + error);
-		return;
-	}
-	blog(LOG_INFO, "%s rendering %ux%u at %.2f fps with %s", kLog, config.width, config.height, config.fps,
-	     GlContext::describeCurrent().c_str());
-	shared->startedAt = os_gettime_ns();
+void ProjectMRenderer::abandon()
+{
+	impl_->silent = true;
+	impl_->helper.kill();
+}
 
-	Target target;
-	if (!target.create(config.width, config.height)) {
-		fail("the render target is not complete");
-		return;
-	}
-
-	unsigned long crash = 0;
-	auto makeProjectM = [&]() {
-		projectm_handle handle = makeInstance(config.width, config.height, config.texturePaths, crash);
-		if (handle) {
-			projectm_set_mesh_size(handle, config.meshWidth, config.meshHeight);
-			projectm_set_fps(handle, (int32_t)std::lround(config.fps));
-			projectm_set_soft_cut_duration(handle, config.softCutSeconds);
-			projectm_set_beat_sensitivity(handle, config.beatSensitivity);
-			projectm_set_preset_switch_failed_event_callback(
-				handle,
-				[](const char *, const char *message, void *data) {
-					auto *s = static_cast<Shared *>(data);
-					s->loadFailed = true;
-					if (s->events.presetFailed) {
-						s->events.presetFailed(s->loading, message ? message : "");
-					}
-				},
-				shared.get());
-		}
-		return handle;
-	};
-	projectm_handle projectM = makeProjectM();
-	if (!projectM) {
-		fail(crash ? crashText(crash) : "projectM could not start (OpenGL 3.3 missing?)");
-		return;
-	}
-
-	// Readback: three pixel buffers in turn, each read once its fence says
-	// the copy is done, so the render thread never waits on the GPU.
-	constexpr int kSlots = 3;
-	const size_t frameBytes = size_t(config.width) * config.height * 4;
-	GLuint pbos[kSlots] = {};
-	GLsync fences[kSlots] = {};
-	glGenBuffers(kSlots, pbos);
-	for (GLuint pbo : pbos) {
-		glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
-		glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)frameBytes, nullptr, GL_STREAM_READ);
-	}
-	glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-	int slot = 0;
-
-	const unsigned int maxPcm = std::max(1u, projectm_pcm_get_max_samples());
-	std::vector<float> pcm(size_t(maxPcm) * 2);
-	uint64_t audioCursor = 0;
-	std::shared_ptr<AudioTap> tap;
-
-	RendererFrame back;
-	uint64_t serial = 0;
-	uint64_t statStart = 0, statFrames = 0, statRenderNs = 0, statReadNs = 0, statSlowest = 0;
-	uint64_t framesSinceLoad = 0;
-	bool settled = true;
-	std::string current;
-
-	for (;;) {
-		GlContext::pumpMessages();
-		std::optional<std::pair<std::string, bool>> preset;
-		{
-			std::unique_lock lock(shared->mutex);
-			// One frame per OBS frame (requestFrame, from video_tick), so
-			// the renderer keeps OBS's pace without timers of its own.
-			waitPumping(shared->wake, lock, [&] {
-				return shared->stopping || (shared->active && shared->frameRequests > 0);
-			});
-			if (shared->stopping) {
-				break;
-			}
-			shared->frameRequests = 0;
-			preset.swap(shared->pendingPreset);
-			if (tap != shared->tap) {
-				tap = shared->tap;
-				audioCursor = tap ? tap->ring().written() : 0;
-			}
-		}
-		if (preset) {
-			std::string data;
-			std::string bug;
-			if (!readFile(preset->first, data)) {
-				shared->loading = preset->first;
-				if (shared->events.presetFailed) {
-					shared->events.presetFailed(preset->first, "the file can't be read");
-				}
-			} else if (!(bug = knownProjectMBug(data)).empty()) {
-				// Refused before projectM sees it.
-				if (shared->events.presetRefused) {
-					shared->events.presetRefused(preset->first, bug);
-				}
-			} else {
-				shared->loading = preset->first;
-				shared->loadFailed = false;
-				// On disk before projectM sees it (the crash journal).
-				if (shared->events.presetLoading) {
-					shared->events.presetLoading(preset->first);
-				}
-				{
-					std::lock_guard lock(shared->mutex);
-					shared->loadingPath = preset->first;
-					shared->loadingSince = os_gettime_ns();
-				}
-				target.bind();
-				crash = guardedLoad(projectM, data.c_str(), preset->second);
-				if (crash) {
-					blog(LOG_ERROR, "%s '%s' %s; starting over", kLog, preset->first.c_str(),
-					     crashText(crash).c_str());
-					if (shared->events.presetCrashed) {
-						shared->events.presetCrashed(preset->first, crashText(crash));
-					}
-					projectM = makeProjectM(); // the old one is abandoned
-					shared->loadingSince = 0;
-				} else if (!shared->loadFailed) {
-					// Left before it settled, but without trouble.
-					if (!settled && shared->events.presetSettled) {
-						shared->events.presetSettled(current);
-					}
-					current = preset->first;
-					framesSinceLoad = 0;
-					settled = false;
-					std::lock_guard lock(shared->mutex);
-					shared->current = current;
-				}
-			}
-			if (!projectM) {
-				fail("projectM could not restart after a crash");
-				break;
-			}
-		}
-
-		// Audio since the last frame (the newest, if more piled up).
-		if (tap) {
-			const size_t frames = tap->ring().readSince(audioCursor, pcm.data(), maxPcm);
-			if (frames) {
-				projectm_pcm_add_float(projectM, pcm.data(), (unsigned int)frames, PROJECTM_STEREO);
-			}
-		}
-
-		target.bind();
-		const uint64_t renderStart = os_gettime_ns();
-		crash = guardedRender(projectM);
-		const uint64_t renderNs = os_gettime_ns() - renderStart;
-		statRenderNs += renderNs;
-		statSlowest = std::max(statSlowest, renderNs);
-		if (crash) {
-			blog(LOG_ERROR, "%s '%s' %s while rendering; starting over", kLog, current.c_str(),
-			     crashText(crash).c_str());
-			if (shared->events.presetCrashed) {
-				shared->events.presetCrashed(current, crashText(crash));
-			}
-			projectM = makeProjectM();
-			if (!projectM) {
-				fail("projectM could not restart after a crash");
-				break;
-			}
-			current.clear();
-			settled = true;
-			continue;
-		}
-		if (!settled && ++framesSinceLoad >= kSettleFrames) {
-			settled = true;
-			if (shared->events.presetSettled) {
-				shared->events.presetSettled(current);
-			}
-		}
-
-		// Start this frame's copy; collect the oldest finished one.
-		const uint64_t readStart = os_gettime_ns();
-		target.bindForRead();
-		glBindBuffer(GL_PIXEL_PACK_BUFFER, pbos[slot]);
-		glReadPixels(0, 0, (GLsizei)config.width, (GLsizei)config.height, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-		if (fences[slot]) {
-			glDeleteSync(fences[slot]);
-		}
-		fences[slot] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-		glFlush();
-
-		const int oldest = (slot + 1) % kSlots;
-		if (fences[oldest]) {
-			const GLenum state = glClientWaitSync(fences[oldest], 0, 0);
-			if (state == GL_ALREADY_SIGNALED || state == GL_CONDITION_SATISFIED) {
-				glDeleteSync(fences[oldest]);
-				fences[oldest] = nullptr;
-				glBindBuffer(GL_PIXEL_PACK_BUFFER, pbos[oldest]);
-				const void *mapped =
-					glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, (GLsizeiptr)frameBytes, GL_MAP_READ_BIT);
-				if (mapped) {
-					back.pixels.resize(frameBytes);
-					std::memcpy(back.pixels.data(), mapped, frameBytes);
-					glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-					back.width = config.width;
-					back.height = config.height;
-					back.serial = ++serial;
-					std::lock_guard lock(shared->mutex);
-					std::swap(back, shared->front);
-				}
-			}
-		}
-		glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-		slot = (slot + 1) % kSlots;
-		const uint64_t beat = os_gettime_ns();
-		statReadNs += beat - readStart;
-		shared->heartbeat = beat;
-		shared->loadingSince = 0;
-
-		++statFrames;
-		if (!statStart) {
-			statStart = beat;
-		} else if (beat - statStart >= 30'000'000'000ull) {
-			blog(LOG_INFO,
-			     "%s %ux%u: %.1f fps over the last 30 s (OBS runs at %.2f); projectM %.2f ms a frame (slowest "
-			     "%.0f ms), readback %.2f ms",
-			     kLog, config.width, config.height, (double)statFrames * 1e9 / (double)(beat - statStart),
-			     config.fps, (double)statRenderNs / 1e6 / (double)statFrames, (double)statSlowest / 1e6,
-			     (double)statReadNs / 1e6 / (double)statFrames);
-			statStart = beat;
-			statFrames = statRenderNs = statReadNs = statSlowest = 0;
-		}
-	}
-
-	// Stopped cleanly: the preset on screen did nothing wrong.
-	if (!settled && !current.empty()) {
-		bool abandoned;
-		{
-			std::lock_guard lock(shared->mutex);
-			abandoned = shared->abandoned || !shared->cleanStop;
-		}
-		if (!abandoned && shared->events.presetSettled) {
-			shared->events.presetSettled(current);
-		}
-	}
-
-	for (GLsync fence : fences) {
-		if (fence) {
-			glDeleteSync(fence);
-		}
-	}
-	glDeleteBuffers(kSlots, pbos);
-	if (projectM) {
-		projectm_destroy(projectM);
-	}
-	target.destroy();
-	gl->doneCurrent();
+void ProjectMRenderer::release()
+{
+	impl_->silent = true;
+	impl_->helper.kill();
 }
 
 // --- PreviewRenderer -------------------------------------------------------------
 
-struct PreviewRenderer::Shared {
+struct PreviewRenderer::Impl {
 	std::vector<std::string> texturePaths;
 	Events events;
+
 	mutable std::mutex mutex;
 	std::condition_variable wake;
-	std::vector<Job> queue; // taken from the front
-	size_t next = 0;
+	std::unique_ptr<Helper> helper;
+	std::deque<Job> outstanding; // sent, not finished
+	std::optional<Job> inFlight;
+	bool restart = false;
 	bool stopping = false;
-	bool failed = false; // set by projectM's callback during a job
-	bool exited = false; // run() returned
-	std::condition_variable done;
+	int fruitless = 0; // helpers in a row that ended without finishing a job
+	std::thread supervisor;
+
+	static bool same(const Job &a, const Job &b)
+	{
+		return a.presetPath == b.presetPath && a.thumbPath == b.thumbPath && a.stripPath == b.stripPath;
+	}
+
+	static std::vector<uint8_t> jobMessage(const Job &job)
+	{
+		return hp::Writer(hp::Msg::Job).str(job.presetPath).str(job.thumbPath).str(job.stripPath).finish();
+	}
+
+	static Job readJob(hp::Reader &r)
+	{
+		Job job;
+		job.presetPath = r.str();
+		job.thumbPath = r.str();
+		job.stripPath = r.str();
+		return job;
+	}
+
+	// Under `mutex`.
+	void startHelper()
+	{
+		hp::Config c;
+		c.texturePaths = texturePaths;
+		{
+			std::lock_guard lock(dumpMutex);
+			c.dumpFolder = dumpFolder;
+		}
+		helper = std::make_unique<Helper>();
+		std::string error;
+		if (!helper->start(
+			    c.write(), [this](hp::Msg type, hp::Reader &r) { onMessage(type, r); },
+			    [this](DWORD code) { onExit(code); }, nullptr, error)) {
+			blog(LOG_WARNING, "%s previews: %s", kLog, error.c_str());
+			helper.reset();
+			outstanding.clear();
+			return;
+		}
+		for (const Job &job : outstanding) {
+			helper->post(jobMessage(job));
+		}
+	}
+
+	void onMessage(hp::Msg type, hp::Reader &r)
+	{
+		if (type == hp::Msg::Log) {
+			logFromHelper(r);
+		} else if (type == hp::Msg::Started) {
+			Job job = readJob(r);
+			{
+				std::lock_guard lock(mutex);
+				inFlight = job;
+			}
+			if (events.started) {
+				events.started(job);
+			}
+		} else if (type == hp::Msg::Finished) {
+			Job job = readJob(r);
+			const bool ok = r.u8() != 0;
+			const bool atFault = r.u8() != 0;
+			const std::string why = r.str();
+			finish(job, ok, atFault, why);
+		} else if (type == hp::Msg::Idle && events.idle) {
+			events.idle();
+		}
+	}
+
+	void finish(const Job &job, bool ok, bool atFault, const std::string &why)
+	{
+		{
+			std::lock_guard lock(mutex);
+			inFlight.reset();
+			fruitless = 0;
+			for (auto it = outstanding.begin(); it != outstanding.end(); ++it) {
+				if (same(*it, job)) {
+					outstanding.erase(it);
+					break;
+				}
+			}
+		}
+		if (events.finished) {
+			events.finished(job, ok, atFault, why);
+		}
+	}
+
+	void onExit(DWORD code)
+	{
+		std::optional<Job> job;
+		{
+			std::lock_guard lock(mutex);
+			job.swap(inFlight);
+		}
+		if (job && !expectedExit(code)) {
+			finish(*job, false, true, "crashed the MilkDrop helper (exit code " + exitText(code) + ")");
+		}
+		std::lock_guard lock(mutex);
+		if (!job && ++fruitless >= 3) {
+			blog(LOG_WARNING, "%s previews: the helper keeps stopping (exit code %s); giving up for now", kLog,
+			     exitText(code).c_str());
+			outstanding.clear();
+			fruitless = 0;
+		}
+		restart = true;
+		wake.notify_all();
+	}
+
+	// Replaces helpers that stopped (not on their own reader thread, which
+	// a replaced helper joins).
+	void supervise()
+	{
+		std::unique_lock lock(mutex);
+		for (;;) {
+			wake.wait(lock, [&] { return stopping || restart; });
+			if (stopping) {
+				return;
+			}
+			restart = false;
+			std::unique_ptr<Helper> old = std::move(helper);
+			lock.unlock();
+			old.reset(); // already ended: no wait
+			lock.lock();
+			if (!outstanding.empty() && !stopping) {
+				startHelper();
+			}
+		}
+	}
 };
 
 PreviewRenderer::PreviewRenderer(std::vector<std::string> texturePaths, Events events)
-	: shared_(std::make_shared<Shared>())
+	: impl_(std::make_unique<Impl>())
 {
-	shared_->texturePaths = std::move(texturePaths);
-	shared_->events = std::move(events);
-	thread_ = std::thread([shared = shared_] {
-		run(shared);
-		std::lock_guard lock(shared->mutex);
-		shared->exited = true;
-		shared->done.notify_all();
-	});
+	impl_->texturePaths = std::move(texturePaths);
+	impl_->events = std::move(events);
+	impl_->supervisor = std::thread([m = impl_.get()] { m->supervise(); });
 }
 
 PreviewRenderer::~PreviewRenderer()
 {
-	stopThread(thread_, *shared_, "preview");
+	std::unique_ptr<Helper> helper;
+	{
+		std::lock_guard lock(impl_->mutex);
+		impl_->stopping = true;
+		helper = std::move(impl_->helper);
+	}
+	impl_->wake.notify_all();
+	impl_->supervisor.join();
+	helper.reset(); // waits up to 3 s, then kills it
 }
 
 void PreviewRenderer::enqueue(std::vector<Job> jobs)
 {
-	{
-		std::lock_guard lock(shared_->mutex);
-		shared_->queue.erase(shared_->queue.begin(), shared_->queue.begin() + (ptrdiff_t)shared_->next);
-		shared_->next = 0;
-		for (Job &job : jobs) {
-			shared_->queue.push_back(std::move(job));
+	std::lock_guard lock(impl_->mutex);
+	for (Job &job : jobs) {
+		impl_->outstanding.push_back(job);
+		if (impl_->helper) {
+			impl_->helper->post(Impl::jobMessage(job));
 		}
 	}
-	shared_->wake.notify_all();
+	if (!impl_->helper && !impl_->outstanding.empty()) {
+		impl_->startHelper();
+	}
 }
 
 void PreviewRenderer::cancel()
 {
-	std::lock_guard lock(shared_->mutex);
-	shared_->queue.clear();
-	shared_->next = 0;
+	std::lock_guard lock(impl_->mutex);
+	impl_->outstanding.clear();
+	if (impl_->helper) {
+		impl_->helper->post(hp::Writer(hp::Msg::Cancel).finish());
+	}
 }
 
 size_t PreviewRenderer::pending() const
 {
-	std::lock_guard lock(shared_->mutex);
-	return shared_->queue.size() - shared_->next;
-}
-
-namespace {
-
-bool writeAtomically(const std::string &path, const std::vector<uint8_t> &bytes)
-{
-	std::error_code ec;
-	const std::filesystem::path target = toPath(path);
-	std::filesystem::create_directories(target.parent_path(), ec);
-	std::filesystem::path temp = target;
-	temp += ".tmp";
-	{
-		std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-		if (!out) {
-			return false;
-		}
-		out.write(reinterpret_cast<const char *>(bytes.data()), (std::streamsize)bytes.size());
-		if (!out) {
-			return false;
-		}
-	}
-	std::filesystem::rename(temp, target, ec);
-	return !ec;
-}
-
-} // namespace
-
-void PreviewRenderer::run(std::shared_ptr<Shared> shared)
-{
-	os_set_thread_name("pm-milkdrop-previews");
-	std::string error;
-	std::unique_ptr<GlContext> gl = GlContext::create(error);
-	if (!gl) {
-		blog(LOG_WARNING, "%s previews: no OpenGL context: %s", kLog, error.c_str());
-		return;
-	}
-	const std::vector<float> pcm = cache::syntheticPcm();
-
-	bool worked = false; // jobs done since the last idle event
-	for (;;) {
-		Job job;
-		{
-			std::unique_lock lock(shared->mutex);
-			if (worked && shared->next >= shared->queue.size() && shared->events.idle) {
-				worked = false;
-				auto idle = shared->events.idle;
-				lock.unlock();
-				idle();
-				lock.lock();
-			}
-			waitPumping(shared->wake, lock,
-				    [&] { return shared->stopping || shared->next < shared->queue.size(); });
-			if (shared->stopping) {
-				break;
-			}
-			job = shared->queue[shared->next++];
-			worked = true;
-		}
-		GlContext::pumpMessages();
-		if (shared->events.started) {
-			shared->events.started(job);
-		}
-
-		std::string data;
-		if (!readFile(job.presetPath, data)) {
-			if (shared->events.finished) {
-				shared->events.finished(job, false, false, "the file can't be read");
-			}
-			continue;
-		}
-		if (std::string bug = knownProjectMBug(data); !bug.empty()) {
-			if (shared->events.finished) {
-				shared->events.finished(job, false, true, bug);
-			}
-			continue;
-		}
-
-		// One pass per output: a fresh instance each, at that output's
-		// size, the same frames OpenDrop VJ renders.
-		struct Output {
-			const std::string *path;
-			uint32_t width, height;
-			int frames, stride;
-		};
-		const Output outputs[] = {
-			{&job.thumbPath, cache::kThumbWidth, cache::kThumbHeight, 1, 0},
-			{&job.stripPath, cache::kPreviewWidth, cache::kPreviewHeight, cache::kPreviewFrames,
-			 cache::kPreviewStride},
-		};
-		bool ok = true;
-		bool presetAtFault = false;
-		std::string why;
-		for (const Output &output : outputs) {
-			if (output.path->empty() || !ok) {
-				continue;
-			}
-			Target target;
-			unsigned long crash = 0;
-			projectm_handle handle = nullptr;
-			if (target.create(output.width, output.height)) {
-				handle = makeInstance(output.width, output.height, shared->texturePaths, crash);
-			}
-			if (!handle) {
-				ok = false;
-				why = crash ? crashText(crash) : "projectM could not start";
-				// Not this preset's doing: nothing of it has run yet.
-				target.destroy();
-				continue;
-			}
-			shared->failed = false;
-			projectm_set_preset_switch_failed_event_callback(
-				handle, [](const char *, const char *, void *s) { static_cast<Shared *>(s)->failed = true; },
-				shared.get());
-			target.bind();
-			crash = guardedLoad(handle, data.c_str(), false);
-
-			auto renderOne = [&]() {
-				projectm_pcm_add_float(handle, pcm.data(), (unsigned int)(pcm.size() / 2), PROJECTM_STEREO);
-				target.bind();
-				return guardedRender(handle);
-			};
-			for (int i = 0; i < cache::kThumbWarmupFrames && !crash; ++i) {
-				crash = renderOne();
-			}
-			std::vector<uint8_t> bytes;
-			const size_t frameBytes = size_t(output.width) * output.height * 4;
-			bytes.reserve(frameBytes * output.frames);
-			for (int f = 0; f < output.frames && !crash && !shared->failed; ++f) {
-				for (int s = 0; f > 0 && s < output.stride && !crash; ++s) {
-					crash = renderOne();
-				}
-				if (crash) {
-					break;
-				}
-				const size_t at = bytes.size();
-				bytes.resize(at + frameBytes);
-				target.bindForRead();
-				glReadPixels(0, 0, (GLsizei)output.width, (GLsizei)output.height, GL_RGBA, GL_UNSIGNED_BYTE,
-					     bytes.data() + at);
-				cache::flipRows(bytes.data() + at, size_t(output.width) * 4, output.height);
-			}
-
-			if (crash) {
-				ok = false;
-				presetAtFault = true;
-				why = crashText(crash);
-				// Abandoned, like the live renderer's.
-			} else {
-				projectm_destroy(handle);
-				if (shared->failed) {
-					ok = false;
-					presetAtFault = true;
-					why = "projectM rejected the preset";
-				} else if (!writeAtomically(*output.path, bytes)) {
-					ok = false;
-					why = "the file can't be written";
-				}
-			}
-			target.destroy();
-		}
-		if (shared->events.finished) {
-			shared->events.finished(job, ok, presetAtFault, why);
-		}
-	}
-	gl->doneCurrent();
+	std::lock_guard lock(impl_->mutex);
+	return impl_->outstanding.size();
 }
 
 } // namespace pm::viz
+
+#else // In OBS's process: the engine directly.
+
+namespace pm::viz {
+
+struct ProjectMRenderer::Impl {
+	ProjectMEngine engine;
+	Impl(RendererConfig config, Events events) : engine(std::move(config), std::move(events)) {}
+};
+
+ProjectMRenderer::ProjectMRenderer(RendererConfig config, Events events)
+	: impl_(std::make_unique<Impl>(std::move(config), std::move(events)))
+{
+}
+ProjectMRenderer::~ProjectMRenderer() = default;
+void ProjectMRenderer::setAudio(std::shared_ptr<AudioTap> tap)
+{
+	// The ring lives in the tap: keep the tap alive with it.
+	impl_->engine.setAudio(tap ? std::shared_ptr<const AudioRing>(tap, &tap->ring()) : nullptr);
+}
+void ProjectMRenderer::loadPreset(const std::string &path, bool smooth)
+{
+	impl_->engine.loadPreset(path, smooth);
+}
+void ProjectMRenderer::setActive(bool active)
+{
+	impl_->engine.setActive(active);
+}
+void ProjectMRenderer::requestFrame()
+{
+	impl_->engine.requestFrame();
+}
+bool ProjectMRenderer::takeFrame(RendererFrame &frame)
+{
+	return impl_->engine.takeFrame(frame);
+}
+uint64_t ProjectMRenderer::heartbeatNs() const
+{
+	return impl_->engine.heartbeatNs();
+}
+uint64_t ProjectMRenderer::startedNs() const
+{
+	return impl_->engine.startedNs();
+}
+uint64_t ProjectMRenderer::loadingSinceNs() const
+{
+	return impl_->engine.loadingSinceNs();
+}
+std::string ProjectMRenderer::currentPreset() const
+{
+	return impl_->engine.currentPreset();
+}
+std::string ProjectMRenderer::error() const
+{
+	return impl_->engine.error();
+}
+void ProjectMRenderer::abandon()
+{
+	impl_->engine.abandon();
+}
+void ProjectMRenderer::release()
+{
+	impl_->engine.release();
+}
+std::string ProjectMRenderer::activePreset() const
+{
+	return impl_->engine.activePreset();
+}
+
+struct PreviewRenderer::Impl {
+	PreviewEngine engine;
+	Impl(std::vector<std::string> paths, Events events) : engine(std::move(paths), std::move(events)) {}
+};
+
+PreviewRenderer::PreviewRenderer(std::vector<std::string> texturePaths, Events events)
+	: impl_(std::make_unique<Impl>(std::move(texturePaths), std::move(events)))
+{
+}
+PreviewRenderer::~PreviewRenderer() = default;
+void PreviewRenderer::enqueue(std::vector<Job> jobs)
+{
+	impl_->engine.enqueue(std::move(jobs));
+}
+void PreviewRenderer::cancel()
+{
+	impl_->engine.cancel();
+}
+size_t PreviewRenderer::pending() const
+{
+	return impl_->engine.pending();
+}
+
+} // namespace pm::viz
+
+#endif

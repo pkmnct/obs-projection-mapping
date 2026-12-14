@@ -318,6 +318,19 @@ Windows 11, OBS 32.2.2, Direct3D 11, Radeon RX 580, AMD driver 27.20.1034.6 (202
    - A disconnect *while rendering* behaves differently: the frame in progress stalls, and a new context can then fail outright (`wglCreateContext failed`). A 2 h 40 min soak test hit this. The watchdog blamed and blocked the preset on screen, and the source gave up and stayed frozen after the session reconnected.
    - Fixed. A renderer that can't start is retried, after 5 s and then backing off to every 60 s, and picks up where it was. A preset the renderer hung on is blocked only once its replacement renders. If the replacement can't start either, the driver stopped, not the preset, and nothing is blocked. Both cases were checked in the dev OBS with a simulated driver stall.
    - **But a real disconnect mid-render can't be recovered in-process.** In a second soak test (three sources, 4,789 loads in 26 min, no crash) the session disconnected. All three sources correctly blocked nothing. After reconnecting, though, every retry in that OBS process still failed: the abandoned render threads stay stuck inside `atio6axx.dll` (mid-draw, waiting on the driver forever), and the driver refuses new contexts in that process. A fresh process on the same desktop got an AMD context at once. So recovery from this needs a restart of OBS, or rendering in a helper process that can be restarted.
+   - **Done: projectM now runs in a helper process on Windows.** `pm-milkdrop-helper.exe` sits next to the plugin. The plugin starts one helper per MilkDrop source, plus one for thumbnails and previews.
+     - **How it talks to the plugin:** control messages, log lines and status go over two pipes (`helper-protocol.hpp`). Frames come back through shared memory: three slots, swapped without locks.
+     - **What runs inside it:** the renderer code is unchanged, as `projectm-engine.*`. The plugin side (`projectm-renderer.*`) keeps the old interface, so the source barely changed.
+     - **Recovery:**
+       - A crash caught in projectM is reported, and the helper then exits, since its memory can't be trusted afterwards.
+       - A crash the guard misses ends the helper; the preset it was on is blocked.
+       - A hang or a wedged driver: the watchdog kills the helper.
+       - In each case a new helper takes over after 1 s, backing off up to 60 s if it can't start.
+     - **Containment:** helpers sit in a job object, so they die with OBS. The helper links no libobs or Qt.
+     - **Checked in the dev OBS** with fake faults: a caught crash, an uncaught one, a preset hang and a driver stall each recovered as intended, with the right presets blocked. Frames animate in OBS at 60 fps.
+     - **Cost:** the extra copy into shared memory is about 1 ms a frame (readback 2.6 ms, up from 1.2–1.5).
+     - **Not yet tested:** a real Remote Desktop disconnect.
+     - macOS still renders in OBS's process.
 
 ## 8. Plan to a shippable feature
 

@@ -362,27 +362,52 @@ target_link_libraries(obs-projection-mapping PRIVATE link-session)
 target_link_libraries(obs-projection-mapping PRIVATE prodj-listener)
 target_link_libraries(obs-projection-mapping PRIVATE clip-media)
 
-# The MilkDrop source: libprojectM on an OpenGL context of our own.
+# The MilkDrop source: libprojectM on an OpenGL context of our own. On
+# Windows projectM runs in a helper process, pm-milkdrop-helper.exe, next to
+# the plugin (see src/plugin/visualizer/helper-protocol.hpp); on macOS in
+# OBS's process.
 include(cmake/projectm.cmake)
 target_sources(
   obs-projection-mapping
   PRIVATE
     src/plugin/visualizer/audio-bus.cpp
     src/plugin/visualizer/audio-bus.hpp
-    src/plugin/visualizer/gl-context.hpp
     src/plugin/visualizer/milkdrop-source.cpp
     src/plugin/visualizer/milkdrop-source.hpp
     src/plugin/visualizer/preset-library.cpp
     src/plugin/visualizer/preset-library.hpp
+    src/plugin/visualizer/projectm-engine.hpp
     src/plugin/visualizer/projectm-renderer.cpp
     src/plugin/visualizer/projectm-renderer.hpp
 )
 if(WIN32)
-  target_sources(obs-projection-mapping PRIVATE src/plugin/visualizer/gl-context-windows.cpp)
+  target_sources(obs-projection-mapping PRIVATE src/plugin/visualizer/helper-protocol.hpp)
+  add_executable(
+    pm-milkdrop-helper
+    src/plugin/visualizer/milkdrop-helper.cpp
+    src/plugin/visualizer/helper-protocol.hpp
+    src/plugin/visualizer/projectm-engine.cpp
+    src/plugin/visualizer/projectm-engine.hpp
+    src/plugin/visualizer/gl-context.hpp
+    src/plugin/visualizer/gl-context-windows.cpp
+    src/plugin/visualizer/viz-platform.hpp
+  )
+  target_compile_definitions(pm-milkdrop-helper PRIVATE PM_VIZ_HELPER NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(pm-milkdrop-helper PRIVATE projection-core pm-projectm)
+  # Built next to the plugin, where it looks for it.
+  set_target_properties(pm-milkdrop-helper PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:obs-projection-mapping>")
+  add_dependencies(obs-projection-mapping pm-milkdrop-helper)
 else()
-  target_sources(obs-projection-mapping PRIVATE src/plugin/visualizer/gl-context-macos.cpp)
+  target_sources(
+    obs-projection-mapping
+    PRIVATE
+      src/plugin/visualizer/projectm-engine.cpp
+      src/plugin/visualizer/gl-context.hpp
+      src/plugin/visualizer/gl-context-macos.cpp
+      src/plugin/visualizer/viz-platform.hpp
+  )
+  target_link_libraries(obs-projection-mapping PRIVATE pm-projectm)
 endif()
-target_link_libraries(obs-projection-mapping PRIVATE pm-projectm)
 
 if(BUILD_TESTING)
   add_executable(layout-store-tests tests/layout-store-tests.cpp)
@@ -435,6 +460,7 @@ elseif(PM_PACKAGE_LAYOUT)
   # Release layout: the install prefix is the plugin folder OBS loads from
   # %ProgramData%/obs-studio/plugins/obs-projection-mapping.
   install(TARGETS obs-projection-mapping LIBRARY DESTINATION bin/64bit RUNTIME DESTINATION bin/64bit)
+  install(TARGETS pm-milkdrop-helper RUNTIME DESTINATION bin/64bit)
   install(DIRECTORY data/ DESTINATION data)
 else()
   # Installs with the same layout as an OBS install or build rundir, so
@@ -442,5 +468,7 @@ else()
   # drops the plugin straight into a development OBS.
   install(TARGETS obs-projection-mapping LIBRARY DESTINATION obs-plugins/64bit RUNTIME DESTINATION obs-plugins/64bit)
   install(FILES $<TARGET_PDB_FILE:obs-projection-mapping> DESTINATION obs-plugins/64bit OPTIONAL)
+  install(TARGETS pm-milkdrop-helper RUNTIME DESTINATION obs-plugins/64bit)
+  install(FILES $<TARGET_PDB_FILE:pm-milkdrop-helper> DESTINATION obs-plugins/64bit OPTIONAL)
   install(DIRECTORY data/ DESTINATION data/obs-plugins/obs-projection-mapping)
 endif()
