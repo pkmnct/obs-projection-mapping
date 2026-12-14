@@ -324,6 +324,16 @@ static void testHap(const Codec &c)
 		const std::string b = convertedPath("clip-test-same.mp4", HapKind::Hap);
 		CHECK(a != b);
 		CHECK(a == "clip-test-same.mov.hap.mov" && b == "clip-test-same.mp4.hap.mov");
+		// A converted clip keeps its name when a sibling appears afterwards.
+		std::remove("clip-test-same.mp4");
+		ConvertOptions o;
+		const ConvertResult first = convertToHap("clip-test-same.mov", o, nullptr);
+		CHECK(first.ok && first.output == "clip-test-same.hap.mov");
+		std::filesystem::copy_file(c.file, "clip-test-same.mp4", std::filesystem::copy_options::overwrite_existing);
+		const ConvertResult again = convertToHap("clip-test-same.mov", o, nullptr);
+		CHECK(again.ok && again.skipped && again.output == "clip-test-same.hap.mov");
+		std::remove("clip-test-same.hap.mov");
+		std::remove("clip-test-same.hap.vj.json");
 		std::remove("clip-test-same.mp4");
 		CHECK(convertedPath("clip-test-same.mov", HapKind::Hap) == "clip-test-same.hap.mov");
 		std::remove("clip-test-same.mov");

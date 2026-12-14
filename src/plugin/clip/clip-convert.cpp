@@ -48,6 +48,24 @@ void lowerThreadPriority()
 #endif
 }
 
+// Lowers the calling thread's priority for its lifetime.
+struct PriorityGuard {
+#ifdef _WIN32
+	int previous = GetThreadPriority(GetCurrentThread());
+	PriorityGuard() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
+	~PriorityGuard() { SetThreadPriority(GetCurrentThread(), previous); }
+#elif defined(__APPLE__)
+	qos_class_t previous = QOS_CLASS_DEFAULT;
+	PriorityGuard()
+	{
+		int rel = 0;
+		pthread_get_qos_class_np(pthread_self(), &previous, &rel);
+		pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+	}
+	~PriorityGuard() { pthread_set_qos_class_self_np(previous, 0); }
+#endif
+};
+
 int workerThreads()
 {
 	return (int)std::max(1u, std::thread::hardware_concurrency() / 2);
@@ -218,6 +236,20 @@ std::string sidecarFor(const std::string &path)
 
 // --- Conversion ----------------------------------------------------------------
 
+// The source file name a converted clip records, or empty.
+static std::string sourceOf(const std::string &converted)
+{
+	AVFormatContext *ctx = nullptr;
+	std::string out;
+	if (avformat_open_input(&ctx, converted.c_str(), nullptr, nullptr) >= 0) {
+		if (const AVDictionaryEntry *e = av_dict_get(ctx->metadata, "comment", nullptr, 0)) {
+			out = e->value;
+		}
+		avformat_close_input(&ctx);
+	}
+	return out;
+}
+
 std::string convertedPath(const std::string &input, HapKind kind, const std::string &outputDir)
 {
 	const fs::path in = toPath(input);
@@ -241,7 +273,19 @@ ConvertResult convertToHap(const std::string &input, const ConvertOptions &optio
 	ConvertResult result;
 	result.input = input;
 	result.output = convertedPath(input, options.kind, options.outputDir);
-	lowerThreadPriority();
+	PriorityGuard priority; // restored when this call returns
+	// A converted file remembers its source, so it keeps its name when a
+	// same-stem sibling shows up later.
+	{
+		const fs::path in = toPath(input);
+		const fs::path plain = (options.outputDir.empty() ? in.parent_path() : toPath(options.outputDir)) /
+				       (in.stem().u8string() + std::u8string(reinterpret_cast<const char8_t *>(kindSuffix(options.kind))) + u8".mov");
+		std::error_code pec;
+		if (fromPath(plain) != result.output && fs::exists(plain, pec) &&
+		    sourceOf(fromPath(plain)) == fromPath(in.filename())) {
+			result.output = fromPath(plain);
+		}
+	}
 	auto fail = [&](const std::string &error) {
 		result.error = error;
 		return result;
@@ -345,6 +389,7 @@ ConvertResult convertToHap(const std::string &input, const ConvertOptions &optio
 	if (ret < 0) {
 		return fail("could not write " + partial + " (" + errorText(ret) + ")");
 	}
+	av_dict_set(&c.out->metadata, "comment", fromPath(toPath(input).filename()).c_str(), 0);
 	ret = avformat_write_header(c.out, nullptr);
 	if (ret < 0) {
 		return fail("could not start the output (" + errorText(ret) + ")");
