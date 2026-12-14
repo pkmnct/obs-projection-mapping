@@ -80,7 +80,10 @@ public:
 	int analysisDone() const { return analysisDone_; }
 	int analysisTotal() const { return analysisTotal_; }
 	QString analysisCurrent() const { return analysisCurrent_; }
-	QString lastAnalysisError() const { return lastError_; }
+	// "file: reason" for each clip of the last batch that failed; kept
+	// until dismissed or the next batch starts.
+	const QStringList &analysisErrors() const { return errors_; }
+	void dismissAnalysisErrors();
 
 signals:
 	void filesChanged();
@@ -92,8 +95,16 @@ signals:
 private:
 	void load();
 	void save() const;
-	void watchFolders();
-	void readSidecar(ClipFile &file) const;
+	// Worker thread: lists the folders' clips (with their sidecars) and
+	// the directories to watch.
+	static std::vector<ClipFile> scanFolders(const QStringList &folders, QStringList &dirs);
+	static void readSidecar(ClipFile &file);
+	void scanWorker();
+	void applyScan(std::vector<ClipFile> files, const QStringList &dirs);
+	static double thumbnailTime(const ClipFile &clip);
+	static QString thumbnailName(const QString &path, qint64 size, qint64 modified, double time);
+	// Deletes cached thumbnails no listed clip uses (worker thread).
+	void pruneThumbnails(const std::vector<ClipFile> &files) const;
 	// Drops the thumbnail if the file or its downbeat (the frame shown)
 	// changed since it was made.
 	void invalidateThumbnail(const ClipFile &before, const ClipFile &after);
@@ -115,7 +126,7 @@ private:
 	int analysisDone_ = 0;
 	int analysisTotal_ = 0;
 	QString analysisCurrent_;
-	QString lastError_;
+	QStringList errors_;
 
 	// Workers. Each takes jobs from its queue under mutex_.
 	std::mutex mutex_;
@@ -128,8 +139,11 @@ private:
 	std::deque<ThumbnailJob> thumbnailJobs_;
 	std::deque<QString> analysisJobs_;
 	std::atomic<bool> cancelAnalysis_{false};
+	bool scanRequested_ = false;
+	QStringList scanFolders_;
 	std::thread thumbnailThread_;
 	std::thread analysisThread_;
+	std::thread scanThread_;
 };
 
 } // namespace pm

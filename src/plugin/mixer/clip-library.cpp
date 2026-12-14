@@ -60,6 +60,7 @@ ClipLibrary::ClipLibrary(QObject *parent)
 	load();
 	thumbnailThread_ = std::thread([this] { thumbnailWorker(); });
 	analysisThread_ = std::thread([this] { analysisWorker(); });
+	scanThread_ = std::thread([this] { scanWorker(); });
 	rescan();
 }
 
@@ -73,6 +74,7 @@ ClipLibrary::~ClipLibrary()
 	wake_.notify_all();
 	thumbnailThread_.join();
 	analysisThread_.join();
+	scanThread_.join();
 }
 
 // --- Folders -----------------------------------------------------------------
@@ -150,7 +152,7 @@ void ClipLibrary::setCollapsed(const QString &key, bool collapsed)
 	save();
 }
 
-void ClipLibrary::readSidecar(ClipFile &clip) const
+void ClipLibrary::readSidecar(ClipFile &clip)
 {
 	clip.analysed = false;
 	clip.bpm = 0.0;
@@ -180,12 +182,30 @@ void ClipLibrary::readSidecar(ClipFile &clip) const
 
 void ClipLibrary::rescan()
 {
+	{
+		std::lock_guard lock(mutex_);
+		scanFolders_ = folders_;
+		scanRequested_ = true;
+	}
+	wake_.notify_all();
+}
+
+std::vector<ClipFile> ClipLibrary::scanFolders(const QStringList &folders, QStringList &dirs)
+{
 	std::vector<ClipFile> files;
 	QCollator collator;
 	collator.setNumericMode(true);
 	collator.setCaseSensitivity(Qt::CaseInsensitive);
-	for (const QString &root : folders_) {
+	for (const QString &root : folders) {
+		if (!QFileInfo(root).isDir()) {
+			continue;
+		}
 		const QDir rootDir(root);
+		dirs << root;
+		QDirIterator subdirs(root, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+		while (subdirs.hasNext() && dirs.size() < 500) {
+			dirs << subdirs.next();
+		}
 		QDirIterator it(root, videoPatterns(), QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
 		std::vector<ClipFile> found;
 		while (it.hasNext() && (int)(files.size() + found.size()) < kMaxFiles) {
@@ -216,7 +236,53 @@ void ClipLibrary::rescan()
 		});
 		files.insert(files.end(), std::make_move_iterator(found.begin()), std::make_move_iterator(found.end()));
 	}
-	watchFolders();
+	return files;
+}
+
+void ClipLibrary::scanWorker()
+{
+	for (;;) {
+		QStringList folders;
+		{
+			std::unique_lock lock(mutex_);
+			wake_.wait(lock, [this] { return stop_ || scanRequested_; });
+			if (stop_) {
+				return;
+			}
+			scanRequested_ = false;
+			folders = scanFolders_;
+		}
+		QStringList dirs;
+		std::vector<ClipFile> files = scanFolders(folders, dirs);
+		// Thumbnails of clips no longer listed (or of an old downbeat or
+		// file version) go, unless a folder is missing: an unplugged drive's
+		// clips keep theirs.
+		if (std::all_of(folders.begin(), folders.end(), [](const QString &f) { return QFileInfo(f).isDir(); })) {
+			pruneThumbnails(files);
+		}
+		QMetaObject::invokeMethod(
+			this,
+			[this, folders, dirs, files = std::move(files)]() mutable {
+				// A scan of folders since changed is stale; a newer one is coming.
+				if (folders == folders_) {
+					applyScan(std::move(files), dirs);
+				}
+			},
+			Qt::QueuedConnection);
+	}
+}
+
+void ClipLibrary::applyScan(std::vector<ClipFile> files, const QStringList &dirs)
+{
+	const QStringList watched = watcher_->directories();
+	if (QSet<QString>(watched.begin(), watched.end()) != QSet<QString>(dirs.begin(), dirs.end())) {
+		if (!watched.isEmpty()) {
+			watcher_->removePaths(watched);
+		}
+		if (!dirs.isEmpty()) {
+			watcher_->addPaths(dirs);
+		}
+	}
 	QHash<QString, const ClipFile *> previous;
 	for (const ClipFile &before : files_) {
 		previous.insert(before.path, &before);
@@ -232,28 +298,36 @@ void ClipLibrary::rescan()
 	}
 }
 
-void ClipLibrary::watchFolders()
+double ClipLibrary::thumbnailTime(const ClipFile &clip)
 {
-	QStringList dirs;
-	for (const QString &root : folders_) {
-		if (!QFileInfo(root).isDir()) {
-			continue;
-		}
-		dirs << root;
-		QDirIterator it(root, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-		while (it.hasNext() && dirs.size() < 500) {
-			dirs << it.next();
-		}
-	}
-	const QStringList watched = watcher_->directories();
-	if (QSet<QString>(watched.begin(), watched.end()) == QSet<QString>(dirs.begin(), dirs.end())) {
+	// The downbeat frame is the one a launch starts on.
+	return clip.downbeat > 0.0 ? clip.downbeat : 0.5;
+}
+
+QString ClipLibrary::thumbnailName(const QString &path, qint64 size, qint64 modified, double time)
+{
+	// By path, size, date and frame time, so an edited file or a new
+	// downbeat gets a new one.
+	const QByteArray key = (path + "|" + QString::number(size) + "|" + QString::number(modified) + "|" +
+				QString::number(std::llround(time * 1000.0)))
+				       .toUtf8();
+	return QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex() + ".jpg";
+}
+
+void ClipLibrary::pruneThumbnails(const std::vector<ClipFile> &files) const
+{
+	if (thumbnailDir_.isEmpty()) {
 		return;
 	}
-	if (!watched.isEmpty()) {
-		watcher_->removePaths(watched);
+	QSet<QString> keep;
+	for (const ClipFile &clip : files) {
+		keep.insert(thumbnailName(clip.path, clip.size, clip.modified, thumbnailTime(clip)));
 	}
-	if (!dirs.isEmpty()) {
-		watcher_->addPaths(dirs);
+	QDir dir(thumbnailDir_);
+	for (const QString &name : dir.entryList({"*.jpg"}, QDir::Files)) {
+		if (!keep.contains(name)) {
+			dir.remove(name);
+		}
 	}
 }
 
@@ -286,8 +360,7 @@ QImage ClipLibrary::thumbnail(const QString &path)
 	if (!thumbnailsAsked_.contains(path)) {
 		thumbnailsAsked_.insert(path);
 		const ClipFile *clip = file(path);
-		// The downbeat frame is the one a launch starts on.
-		const double time = clip && clip->downbeat > 0.0 ? clip->downbeat : 0.5;
+		const double time = clip ? thumbnailTime(*clip) : 0.5;
 		{
 			std::lock_guard lock(mutex_);
 			thumbnailJobs_.push_back({path, time});
@@ -310,18 +383,12 @@ void ClipLibrary::thumbnailWorker()
 			job = thumbnailJobs_.front();
 			thumbnailJobs_.pop_front();
 		}
-		// Cached by path, size, date and frame time, so an edited file or a
-		// new downbeat gets a new one.
 		const QFileInfo info(job.path);
-		const QByteArray key = (job.path + "|" + QString::number(info.size()) + "|" +
-					QString::number(info.lastModified().toMSecsSinceEpoch()) + "|" +
-					QString::number(std::llround(job.time * 1000.0)))
-					       .toUtf8();
-		const QString cached =
-			thumbnailDir_.isEmpty()
-				? QString()
-				: thumbnailDir_ + "/" +
-					  QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex() + ".jpg";
+		const QString cached = thumbnailDir_.isEmpty()
+					       ? QString()
+					       : thumbnailDir_ + "/" +
+							 thumbnailName(job.path, info.size(),
+								       info.lastModified().toMSecsSinceEpoch(), job.time);
 		QImage image;
 		if (!cached.isEmpty() && QFileInfo::exists(cached)) {
 			image.load(cached);
@@ -372,7 +439,7 @@ void ClipLibrary::analyze(const QStringList &paths)
 		}
 		if (added && analysisTotal_ == 0) {
 			analysisDone_ = 0;
-			lastError_.clear();
+			errors_.clear();
 		}
 		analysisTotal_ += added;
 	}
@@ -393,6 +460,14 @@ void ClipLibrary::cancelAnalysis()
 	if (analysisCurrent_.isEmpty()) {
 		analysisQueue_.clear();
 		analysisDone_ = analysisTotal_ = 0;
+		emit analysisChanged();
+	}
+}
+
+void ClipLibrary::dismissAnalysisErrors()
+{
+	if (!errors_.isEmpty()) {
+		errors_.clear();
 		emit analysisChanged();
 	}
 }
@@ -450,7 +525,7 @@ void ClipLibrary::analysisFinished(const QString &path, bool ok, const QString &
 	analysisCurrent_.clear();
 	++analysisDone_;
 	if (!ok && error != "cancelled") {
-		lastError_ = QFileInfo(path).fileName() + ": " + error;
+		errors_ << QFileInfo(path).fileName() + ": " + error;
 		blog(LOG_WARNING, "[vj-mixer] could not analyse %s: %s", path.toUtf8().constData(),
 		     error.toUtf8().constData());
 	}

@@ -649,6 +649,7 @@ public:
 	std::vector<std::string> keys; // sources and clips, to skip needless rebuilds
 	QWidget *analysisBar = nullptr;
 	QLabel *analysisLabel = nullptr;
+	QPushButton *analysisButton = nullptr;
 };
 
 class MasterPanel : public VjPanel {
@@ -1585,13 +1586,19 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	analysisLayout->setContentsMargins(0, 0, 0, 0);
 	lib->analysisLabel = new QLabel;
 	lib->analysisLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-	auto *analysisCancel = new QPushButton("Cancel");
-	analysisCancel->setToolTip("Stop analysing clips");
+	lib->analysisButton = new QPushButton("Cancel");
 	analysisLayout->addWidget(lib->analysisLabel, 1);
-	analysisLayout->addWidget(analysisCancel);
+	analysisLayout->addWidget(lib->analysisButton);
 	lib->analysisBar->hide();
 	libraryLayout->addWidget(lib->analysisBar);
-	connect(analysisCancel, &QPushButton::clicked, this, [this] { clips_->cancelAnalysis(); });
+	// Cancel while analysing; afterwards, dismiss the failures shown.
+	connect(lib->analysisButton, &QPushButton::clicked, this, [this] {
+		if (clips_->analysing()) {
+			clips_->cancelAnalysis();
+		} else {
+			clips_->dismissAnalysisErrors();
+		}
+	});
 
 	connect(clips_, &ClipLibrary::filesChanged, this, &MixerDock::rebuildLibrary);
 	connect(clips_, &ClipLibrary::thumbnailReady, this, [this](const QString &path) {
@@ -2290,16 +2297,29 @@ void MixerDock::refreshClipTiles()
 void MixerDock::updateAnalysisStatus()
 {
 	if (LibraryPanel *lib = libraryPanel_) {
-		lib->analysisBar->setVisible(clips_->analysing());
-		const QString current = clips_->analysisCurrent();
-		QString text = QString("Analysing %1 of %2").arg(std::min(clips_->analysisDone() + 1, clips_->analysisTotal())).arg(clips_->analysisTotal());
-		if (!current.isEmpty()) {
-			text += ": " + QFileInfo(current).completeBaseName();
+		const bool analysing = clips_->analysing();
+		const QStringList &errors = clips_->analysisErrors();
+		lib->analysisBar->setVisible(analysing || !errors.isEmpty());
+		QString text;
+		if (analysing) {
+			text = QString("Analysing %1 of %2")
+				       .arg(std::min(clips_->analysisDone() + 1, clips_->analysisTotal()))
+				       .arg(clips_->analysisTotal());
+			const QString current = clips_->analysisCurrent();
+			if (!current.isEmpty()) {
+				text += ": " + QFileInfo(current).completeBaseName();
+			}
+			if (!errors.isEmpty()) {
+				text += QString(" (%1 failed)").arg(errors.size());
+			}
+		} else {
+			text = errors.size() == 1 ? "Could not analyse " + errors.front()
+						  : QString("%1 clips could not be analysed (hover for why)").arg(errors.size());
 		}
 		lib->analysisLabel->setText(text);
-		lib->analysisLabel->setToolTip(clips_->lastAnalysisError().isEmpty()
-						       ? QString()
-						       : "Last problem: " + clips_->lastAnalysisError());
+		lib->analysisLabel->setToolTip(errors.join("\n"));
+		lib->analysisButton->setText(analysing ? "Cancel" : "Dismiss");
+		lib->analysisButton->setToolTip(analysing ? "Stop analysing clips" : "Hide this message");
 	}
 	refreshClipTiles();
 }
