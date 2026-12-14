@@ -1280,10 +1280,13 @@ void ChannelManager::load(int ch, const std::string &uuid)
 	PendingLoad pending;
 	pending.uuid = uuid;
 	pending.dueNs = launch.ns ? launch.ns : os_gettime_ns();
-	if (source && isClipSource(source) && !obs_source_active(source) && channelsWithSource(uuid).empty()) {
+	// On air, or seen in another channel (even one only in the studio
+	// preview or a lane preview), a clip is left alone: a relaunch would
+	// jump it there.
+	const bool seenElsewhere = source && obs_source_showing(source) && !channelsWithSource(uuid).empty();
+	if (source && isClipSource(source) && !obs_source_active(source) && !seenElsewhere) {
 		// Showing opens the clip's frames now, so it is playing from the
-		// boundary on. On air or in another channel (even one only in the
-		// studio preview), it is left alone: a relaunch would jump it there.
+		// boundary on.
 		obs_source_inc_showing(source);
 		pending.preroll = source.Get();
 		if (tempo) {

@@ -310,10 +310,12 @@ void ClipLibrary::thumbnailWorker()
 			job = thumbnailJobs_.front();
 			thumbnailJobs_.pop_front();
 		}
-		// Cached by path, size and date, so an edited file gets a new one.
+		// Cached by path, size, date and frame time, so an edited file or a
+		// new downbeat gets a new one.
 		const QFileInfo info(job.path);
 		const QByteArray key = (job.path + "|" + QString::number(info.size()) + "|" +
-					QString::number(info.lastModified().toMSecsSinceEpoch()))
+					QString::number(info.lastModified().toMSecsSinceEpoch()) + "|" +
+					QString::number(std::llround(job.time * 1000.0)))
 					       .toUtf8();
 		const QString cached =
 			thumbnailDir_.isEmpty()

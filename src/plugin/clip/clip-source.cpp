@@ -144,8 +144,8 @@ bool saveSidecar(obs_data_t *settings, std::string &written)
 	if (obs_data_get_int(settings, kLoopBeats) > 0) {
 		obs_data_set_int(data, kLoopBeats, obs_data_get_int(settings, kLoopBeats));
 	}
-	// No backup file next to the media.
-	const bool ok = obs_data_save_json_pretty_safe(data, written.c_str(), "tmp", nullptr);
+	// An explicit save replaces the whole file: keep the old one as .bak.
+	const bool ok = obs_data_save_json_pretty_safe(data, written.c_str(), "tmp", "bak");
 	obs_data_release(data);
 	return ok;
 }
