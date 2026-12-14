@@ -77,6 +77,9 @@ own delay (often 30-100 ms). **Visual offset** moves the visuals against the aud
 To set it, flash something on every beat (Beat Modulate, *Pulse*, every beat). Turn the offset until it lands with
 the kick you hear where the audience stands.
 
+Changing it takes effect at once. Raising it pauses the visuals once, for the time added; lowering it skips
+ahead. So set it before the set, or between tracks, not in the middle of a drop.
+
 ## If it does not work
 
 - **Meter does not move**: check the interface in the system's sound settings (Windows: **Settings > System > Sound
