@@ -40,6 +40,39 @@ if(PM_BUILD_MIDI)
   FetchContent_MakeAvailable(libremidi)
 endif()
 
+# Snappy 1.2.2 (BSD-3-Clause) unpacks and packs HAP frames, and stb_dxt
+# (public domain, one header) compresses the textures HAP stores. Pinned by
+# commit, fetched before our warning flags are set.
+include(FetchContent)
+set(SNAPPY_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(SNAPPY_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+set(SNAPPY_FUZZING_BUILD OFF CACHE BOOL "" FORCE)
+set(SNAPPY_INSTALL OFF CACHE BOOL "" FORCE)
+set(SNAPPY_REQUIRE_AVX OFF CACHE BOOL "" FORCE)
+set(SNAPPY_REQUIRE_AVX2 OFF CACHE BOOL "" FORCE)
+# Snappy only checks that the compiler accepts BMI2 and CRC32 code, not that
+# the CPU runs it; keep to what every x64 CPU does.
+set(SNAPPY_HAVE_BMI2 OFF CACHE INTERNAL "" FORCE)
+set(SNAPPY_HAVE_X86_CRC32 OFF CACHE INTERNAL "" FORCE)
+FetchContent_Declare(
+  snappy
+  GIT_REPOSITORY https://github.com/google/snappy.git
+  GIT_TAG 6af9287fbdb913f0794d0148c6aa43b58e63c8e3 # 1.2.2
+  UPDATE_DISCONNECTED ON
+  EXCLUDE_FROM_ALL
+)
+set(_pm_policy_min "${CMAKE_POLICY_VERSION_MINIMUM}")
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+FetchContent_MakeAvailable(snappy)
+set(CMAKE_POLICY_VERSION_MINIMUM "${_pm_policy_min}")
+FetchContent_Declare(
+  stb_dxt
+  URL https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_dxt.h
+  URL_HASH SHA256=8f1a6cc3af7057679a36d32915aff15894521170bcdf95f47c101fdbb1f90500
+  DOWNLOAD_NO_EXTRACT TRUE
+)
+FetchContent_MakeAvailable(stb_dxt)
+
 if(MSVC)
   # Third-party headers (<obs.h>, Qt, Windows SDK) are external and not
   # held to our warning level.
@@ -59,6 +92,9 @@ endif()
 add_library(projection-core STATIC src/core/geometry.cpp src/core/layout.cpp src/core/mixer.cpp src/core/midi.cpp src/core/tempo.cpp)
 target_sources(projection-core PRIVATE src/core/midi-clock.cpp)
 target_sources(projection-core PRIVATE src/core/clip.cpp src/core/clip-analysis.cpp)
+target_sources(projection-core PRIVATE src/core/hap.cpp src/core/hap.hpp)
+target_include_directories(projection-core SYSTEM PRIVATE "${stb_dxt_SOURCE_DIR}")
+target_link_libraries(projection-core PUBLIC snappy)
 target_include_directories(projection-core PUBLIC src)
 target_sources(projection-core PRIVATE src/core/prodj.cpp src/core/prodj.hpp)
 
@@ -108,6 +144,9 @@ if(BUILD_TESTING)
   add_executable(clip-tests tests/clip-tests.cpp)
   target_link_libraries(clip-tests PRIVATE projection-core)
   add_test(NAME clip-tests COMMAND clip-tests)
+  add_executable(hap-tests tests/hap-tests.cpp)
+  target_link_libraries(hap-tests PRIVATE projection-core)
+  add_test(NAME hap-tests COMMAND hap-tests)
 endif()
 
 if(NOT PM_BUILD_PLUGIN)
@@ -227,12 +266,17 @@ add_library(
   src/plugin/clip/clip-analyzer.hpp
   src/plugin/clip/clip-cache.cpp
   src/plugin/clip/clip-cache.hpp
+  src/plugin/clip/clip-convert.cpp
+  src/plugin/clip/clip-convert.hpp
   src/plugin/clip/clip-decoder.cpp
   src/plugin/clip/clip-decoder.hpp
 )
 # FFmpeg first: libobs's own include path can hold an older dependency
 # package's FFmpeg headers.
 target_link_libraries(clip-media PUBLIC pm-ffmpeg projection-core OBS::libobs)
+
+add_executable(hap-convert tools/hap-convert.cpp)
+target_link_libraries(hap-convert PRIVATE clip-media)
 
 add_library(obs-projection-mapping MODULE)
 target_sources(

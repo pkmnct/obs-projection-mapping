@@ -3,6 +3,7 @@
 #include "core/clip.hpp"
 #include "plugin/clip/clip-analyzer.hpp"
 #include "plugin/clip/clip-cache.hpp"
+#include "plugin/clip/clip-convert.hpp"
 #include "plugin/tempo/tempo-service.hpp"
 
 #include <obs-module.h>
@@ -12,6 +13,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -21,6 +24,9 @@ namespace pm::clip {
 namespace {
 
 constexpr const char *kId = "pm_clip_source";
+// A private source inside each Clip that shows decoded pictures (frames
+// handed to obs_source_output_video); HAP textures are drawn by the Clip.
+constexpr const char *kPicturesId = "pm_clip_pictures";
 
 // Settings keys. The tempo and loop ones match the sidecar (and the
 // prototype's video_mapping.json).
@@ -40,6 +46,13 @@ constexpr const char *kStatus = "clip_status";
 constexpr const char *kAnalyze = "analyze";
 constexpr const char *kAnalysisStatus = "analysis_status";
 constexpr const char *kSaveSidecar = "save_sidecar";
+constexpr const char *kConvertKind = "convert_kind";
+constexpr const char *kConvertClip = "convert_clip";
+constexpr const char *kConvertFolder = "convert_folder";
+constexpr const char *kConvertSubfolders = "convert_subfolders";
+constexpr const char *kConvertFolderRun = "convert_folder_run";
+constexpr const char *kConvertCancel = "convert_cancel";
+constexpr const char *kConvertStatus = "convert_status";
 
 constexpr const char *kSidecarSuffix = ".vj.json";
 constexpr int kDefaultCacheMb = 1024;
@@ -52,6 +65,8 @@ struct Clip {
 	obs_source_t *source = nullptr;
 	obs_weak_source_t *weak = nullptr;
 	FrameCache cache;
+	// Shows decoded pictures (see kPicturesId).
+	obs_source_t *pictures = nullptr;
 
 	// Written by update (UI thread), applied by the next tick.
 	std::mutex mutex;
@@ -60,6 +75,7 @@ struct Clip {
 	int quantizeBeats = kDefaultQuantizeBeats;
 	FrameCache::Config cacheConfig;
 	bool changed = true;
+	bool allowCompressed = true; // false once the GPU path failed here
 
 	// Graphics thread only: tick, show/hide, activate and the media
 	// actions all run there.
@@ -69,6 +85,14 @@ struct Clip {
 	bool showing = false;
 	FramePtr shown;
 	double lastBeat = 0.0;
+	// A HAP frame being shown, drawn from `texture`; graphics thread.
+	FramePtr hapFrame;
+	gs_texture_t *texture = nullptr;
+	gs_color_format textureFormat = GS_UNKNOWN;
+	uint32_t textureWidth = 0, textureHeight = 0;
+	const DecodedFrame *uploaded = nullptr;
+	std::atomic<bool> gpuFailed{false};
+	std::atomic<uint32_t> width{0}, height{0};
 
 	// Read by the media control getters from any thread.
 	std::atomic<int64_t> timeMs{0};
@@ -78,6 +102,10 @@ struct Clip {
 	std::thread analysis;
 	std::atomic<bool> analyzing{false};
 	std::atomic<bool> cancelAnalysis{false};
+
+	std::thread conversion;
+	std::atomic<bool> converting{false};
+	std::atomic<bool> cancelConversion{false};
 };
 
 std::string name(const Clip *clip)
@@ -88,35 +116,11 @@ std::string name(const Clip *clip)
 
 // --- Sidecar -------------------------------------------------------------------
 
-std::string stemSidecar(const std::string &path)
-{
-	const size_t slash = path.find_last_of("/\\");
-	const size_t dot = path.find_last_of('.');
-	if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) {
-		return path + kSidecarSuffix;
-	}
-	return path.substr(0, dot) + kSidecarSuffix;
-}
-
-// The sidecar that exists for `path`, or empty.
-std::string findSidecar(const std::string &path)
-{
-	if (path.empty()) {
-		return {};
-	}
-	for (const std::string &candidate : {path + kSidecarSuffix, stemSidecar(path)}) {
-		if (os_file_exists(candidate.c_str())) {
-			return candidate;
-		}
-	}
-	return {};
-}
-
 // The sidecar's values become this source's defaults, so a value set in
 // the properties still wins, and clearing it falls back to the sidecar.
 void applySidecarDefaults(obs_data_t *settings, const std::string &path)
 {
-	const std::string sidecar = findSidecar(path);
+	const std::string sidecar = sidecarFor(path);
 	obs_data_t *data = sidecar.empty() ? nullptr : obs_data_create_from_json_file(sidecar.c_str());
 	if (!sidecar.empty() && !data) {
 		blog(LOG_WARNING, "[projection-mapping] clip: could not read %s", sidecar.c_str());
@@ -142,13 +146,13 @@ void applySidecarDefaults(obs_data_t *settings, const std::string &path)
 	obs_data_release(data);
 }
 
-bool saveSidecar(obs_data_t *settings, std::string &written)
+// Writes the settings' tempo and loop as the sidecar of `path`.
+bool saveSidecar(obs_data_t *settings, const std::string &path, std::string &written)
 {
-	const std::string path = obs_data_get_string(settings, kFile);
 	if (path.empty()) {
 		return false;
 	}
-	written = findSidecar(path);
+	written = sidecarFor(path);
 	if (written.empty()) {
 		written = path + kSidecarSuffix;
 	}
@@ -187,12 +191,17 @@ std::string statusText(const FrameCache &cache, const Settings &settings)
 		break;
 	}
 	char text[512];
-	std::snprintf(text, sizeof(text), "%s %dx%d, %.2f fps, %.2f s%s. ", s.info.codec.c_str(), s.info.width,
-		      s.info.height, s.info.frameRate, s.info.duration, s.info.intraOnly ? " (intra-only)" : "");
+	std::string codec = s.info.codec;
+	if (s.info.compressed) {
+		codec = std::string(pm::hap::formatLabel(s.info.hapFormat)) + " (" + pm::hap::formatName(s.info.hapFormat) +
+			", GPU)";
+	}
+	std::snprintf(text, sizeof(text), "%s %dx%d, %.2f fps, %.2f s%s. ", codec.c_str(), s.info.width, s.info.height,
+		      s.info.frameRate, s.info.duration, s.info.intraOnly ? " (intra-only)" : "");
 	std::string out = text;
 	if (s.whole) {
-		std::snprintf(text, sizeof(text), "Whole loop cached: %zu of %zu frames, %s.", s.frames, s.loopFrames,
-			      megabytes(s.bytes).c_str());
+		std::snprintf(text, sizeof(text), "Whole loop cached: %zu of %zu frames, %s%s.", s.frames, s.loopFrames,
+			      megabytes(s.bytes).c_str(), s.info.compressed ? " of compressed textures" : "");
 	} else {
 		std::snprintf(text, sizeof(text), "Streaming: the loop needs %s, over the limit or the %s shared by all clips.",
 			      megabytes(s.neededBytes).c_str(), megabytes(FrameCache::kGlobalBudget).c_str());
@@ -250,11 +259,201 @@ uint64_t frameIntervalNs()
 	return (uint64_t)ovi.fps_den * 1'000'000'000ull / ovi.fps_num;
 }
 
+// --- HAP on the GPU --------------------------------------------------------------
+
+// HAP frames are DXT textures uploaded as they are. Hap and Hap Alpha show
+// as they sample; Hap Q is scaled YCoCg in DXT5 and converts to RGB here.
+// The vertex shader scales the texture coordinates to the picture inside the
+// texture's padding to a multiple of 4.
+const char *kHapEffect = R"(
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float2 uv_scale;
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertInOut {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+	VertInOut vert_out;
+	vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = vert_in.uv * uv_scale;
+	return vert_out;
+}
+
+float4 PSRgb(VertInOut vert_in) : TARGET
+{
+	return float4(image.Sample(def_sampler, vert_in.uv).rgb, 1.0);
+}
+
+float4 PSRgba(VertInOut vert_in) : TARGET
+{
+	return image.Sample(def_sampler, vert_in.uv);
+}
+
+float4 PSYCoCg(VertInOut vert_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, vert_in.uv);
+	float scale = 1.0 / ((255.0 / 8.0) * c.z + 1.0);
+	float co = (c.x - 0.5019608) * scale;
+	float cg = (c.y - 0.5019608) * scale;
+	float y = c.w;
+	return float4(y + co - cg, y + cg, y - co - cg, 1.0);
+}
+
+technique Rgb
+{
+	pass
+	{
+		vertex_shader = VSDefault(vert_in);
+		pixel_shader  = PSRgb(vert_in);
+	}
+}
+
+technique Rgba
+{
+	pass
+	{
+		vertex_shader = VSDefault(vert_in);
+		pixel_shader  = PSRgba(vert_in);
+	}
+}
+
+technique YCoCg
+{
+	pass
+	{
+		vertex_shader = VSDefault(vert_in);
+		pixel_shader  = PSYCoCg(vert_in);
+	}
+}
+)";
+
+gs_effect_t *gHapEffect = nullptr; // graphics thread
+
+gs_effect_t *hapEffect()
+{
+	if (!gHapEffect) {
+		char *error = nullptr;
+		gHapEffect = gs_effect_create(kHapEffect, "pm-clip-hap.effect", &error);
+		if (!gHapEffect) {
+			blog(LOG_ERROR, "[projection-mapping] clip: HAP shader failed: %s", error ? error : "?");
+		}
+		bfree(error);
+	}
+	return gHapEffect;
+}
+
+void freeTexture(Clip *clip)
+{
+	if (clip->texture) {
+		gs_texture_destroy(clip->texture);
+		clip->texture = nullptr;
+	}
+	clip->uploaded = nullptr;
+	clip->textureFormat = GS_UNKNOWN;
+}
+
+// Uploads the frame's blocks (if they are not up yet) and draws them.
+bool drawTexture(Clip *clip)
+{
+	const DecodedFrame &f = *clip->hapFrame;
+	const gs_color_format format = f.hapFormat == pm::hap::Format::Dxt1 ? GS_DXT1 : GS_DXT5;
+	const uint32_t tw = pm::hap::alignTo4(f.width), th = pm::hap::alignTo4(f.height);
+	if (!clip->texture || clip->textureFormat != format || clip->textureWidth != tw || clip->textureHeight != th) {
+		freeTexture(clip);
+		clip->texture = gs_texture_create(tw, th, format, 1, nullptr, GS_DYNAMIC);
+		clip->textureFormat = format;
+		clip->textureWidth = tw;
+		clip->textureHeight = th;
+		if (!clip->texture) {
+			return false;
+		}
+	}
+	if (clip->uploaded != &f) {
+		uint8_t *dst = nullptr;
+		uint32_t pitch = 0;
+		if (!gs_texture_map(clip->texture, &dst, &pitch)) {
+			return false;
+		}
+		// Rows of 4x4 blocks: the driver's pitch may be wider than ours.
+		const size_t row = pm::hap::rowBytes(f.hapFormat, f.width);
+		const size_t copy = std::min<size_t>(row, pitch);
+		for (uint32_t r = 0; r < th / 4; ++r) {
+			std::memcpy(dst + (size_t)r * pitch, f.blocks.data() + r * row, copy);
+		}
+		gs_texture_unmap(clip->texture);
+		clip->uploaded = &f;
+	}
+	gs_effect_t *effect = hapEffect();
+	if (!effect) {
+		return false;
+	}
+	const char *technique = f.hapFormat == pm::hap::Format::Dxt1     ? "Rgb"
+				: f.hapFormat == pm::hap::Format::YCoCg5 ? "YCoCg"
+									 : "Rgba";
+	vec2 scale;
+	vec2_set(&scale, (float)f.width / (float)tw, (float)f.height / (float)th);
+	gs_effect_set_texture(gs_effect_get_param_by_name(effect, "image"), clip->texture);
+	gs_effect_set_vec2(gs_effect_get_param_by_name(effect, "uv_scale"), &scale);
+	while (gs_effect_loop(effect, technique)) {
+		gs_draw_sprite(clip->texture, 0, f.width, f.height);
+	}
+	return true;
+}
+
 // --- Callbacks -----------------------------------------------------------------
 
 const char *getName(void *)
 {
 	return "Clip";
+}
+
+const char *getPicturesName(void *)
+{
+	return "Clip pictures";
+}
+
+void *createPictures(obs_data_t *, obs_source_t *)
+{
+	return new int(0);
+}
+
+void destroyPictures(void *data)
+{
+	delete static_cast<int *>(data);
+}
+
+uint32_t getWidth(void *data)
+{
+	return static_cast<Clip *>(data)->width;
+}
+
+uint32_t getHeight(void *data)
+{
+	return static_cast<Clip *>(data)->height;
+}
+
+void videoRender(void *data, gs_effect_t *)
+{
+	auto *clip = static_cast<Clip *>(data);
+	if (clip->hapFrame) {
+		if (!drawTexture(clip) && !clip->gpuFailed.exchange(true)) {
+			blog(LOG_WARNING,
+			     "[projection-mapping] clip '%s': could not show HAP on the GPU; decoding it on the CPU instead",
+			     name(clip).c_str());
+		}
+	} else if (clip->pictures) {
+		obs_source_video_render(clip->pictures);
+	}
 }
 
 void getDefaults(obs_data_t *settings)
@@ -270,6 +469,8 @@ void getDefaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, kQuantizeBeats, kDefaultQuantizeBeats);
 	obs_data_set_default_bool(settings, kLoop, true);
 	obs_data_set_default_int(settings, kCacheMb, kDefaultCacheMb);
+	obs_data_set_default_string(settings, kConvertKind, hapKindKey(HapKind::Hap));
+	obs_data_set_default_bool(settings, kConvertSubfolders, false);
 }
 
 void update(void *data, obs_data_t *settings)
@@ -296,6 +497,7 @@ void update(void *data, obs_data_t *settings)
 	config.limitBytes = (size_t)std::max(0LL, obs_data_get_int(settings, kCacheMb)) << 20;
 
 	std::lock_guard lock(clip->mutex);
+	config.compressed = clip->allowCompressed;
 	clip->settings = s;
 	clip->quantize = quantizeFromKey(obs_data_get_string(settings, kQuantize)).value_or(Quantize::Bar);
 	clip->quantizeBeats = (int)obs_data_get_int(settings, kQuantizeBeats);
@@ -308,8 +510,19 @@ void *create(obs_data_t *settings, obs_source_t *source)
 	auto *clip = new Clip();
 	clip->source = source;
 	clip->weak = obs_source_get_weak_source(source);
-	// Frames are made for the moment they show: no buffering.
-	obs_source_set_async_unbuffered(source, true);
+	// Pictures are made for the moment they show: no buffering.
+	// PM_CLIP_CPU=1 decodes HAP on the CPU (to compare it with the GPU path).
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#endif
+	const char *cpuOnly = std::getenv("PM_CLIP_CPU");
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+	clip->allowCompressed = !(cpuOnly && *cpuOnly && *cpuOnly != '0');
+	clip->pictures = obs_source_create_private(kPicturesId, "clip pictures", nullptr);
+	obs_source_set_async_unbuffered(clip->pictures, true);
 	update(clip, settings);
 	return clip;
 }
@@ -321,7 +534,17 @@ void destroy(void *data)
 	if (clip->analysis.joinable()) {
 		clip->analysis.join();
 	}
+	clip->cancelConversion = true;
+	if (clip->conversion.joinable()) {
+		clip->conversion.join();
+	}
 	clip->cache.close();
+	obs_source_release(clip->pictures);
+	if (clip->texture) {
+		obs_enter_graphics();
+		freeTexture(clip);
+		obs_leave_graphics();
+	}
 	obs_weak_source_release(clip->weak);
 	delete clip;
 }
@@ -367,6 +590,14 @@ void videoTick(void *data, float seconds)
 	bool hasFile;
 	{
 		std::lock_guard lock(clip->mutex);
+		if (clip->gpuFailed && clip->allowCompressed) {
+			// Fall back to decoding HAP like any other codec.
+			clip->allowCompressed = false;
+			clip->cacheConfig.compressed = false;
+			clip->changed = true;
+			clip->hapFrame = nullptr;
+			clip->shown = nullptr;
+		}
 		hasFile = !clip->cacheConfig.path.empty();
 		quantize = clip->quantize;
 		quantizeBeats = clip->quantizeBeats;
@@ -376,7 +607,9 @@ void videoTick(void *data, float seconds)
 				clip->duration = 0.0;
 				clip->launchPending = true;
 				clip->shown = nullptr;
-				obs_source_output_video(clip->source, nullptr);
+				clip->hapFrame = nullptr;
+				clip->width = clip->height = 0;
+				obs_source_output_video(clip->pictures, nullptr);
 			}
 			if (clip->showing && !(clip->cacheConfig == clip->cache.config())) {
 				clip->cache.open(clip->cacheConfig);
@@ -409,9 +642,21 @@ void videoTick(void *data, float seconds)
 
 	FramePtr frame = clip->cache.frameAt(time);
 	if (frame && frame != clip->shown) {
-		obs_source_frame out = frame->toObs();
-		out.timestamp = now;
-		obs_source_output_video(clip->source, &out);
+		if (frame->isTexture()) {
+			if (!clip->hapFrame) {
+				obs_source_output_video(clip->pictures, nullptr);
+			}
+			clip->hapFrame = frame;
+			clip->width = frame->width;
+			clip->height = frame->height;
+		} else {
+			clip->hapFrame = nullptr;
+			obs_source_frame out = frame->toObs();
+			out.timestamp = now;
+			obs_source_output_video(clip->pictures, &out);
+			clip->width = out.width;
+			clip->height = out.height;
+		}
 		clip->shown = frame;
 	}
 
@@ -589,11 +834,192 @@ bool onSaveSidecar(obs_properties_t *, obs_property_t *, void *data)
 	auto *clip = static_cast<Clip *>(data);
 	obs_data_t *settings = obs_source_get_settings(clip->source);
 	std::string written;
-	const bool ok = saveSidecar(settings, written);
+	const bool ok = saveSidecar(settings, obs_data_get_string(settings, kFile), written);
 	obs_data_set_default_string(settings, kAnalysisStatus,
 				    ok ? ("Saved " + written).c_str() : "Could not save the sidecar.");
 	obs_data_release(settings);
 	return true;
+}
+
+// --- Convert for VJ ---------------------------------------------------------------
+
+struct ConvertUpdate {
+	obs_weak_source_t *weak;
+	std::string text;
+	bool finished = false;
+	// A single clip converted: switch to it.
+	std::string newFile;
+	bool wroteSidecar = false;
+};
+
+// UI thread: shows the progress or the result, and on a converted clip
+// points the source at it.
+void applyConvert(void *param)
+{
+	auto *update = static_cast<ConvertUpdate *>(param);
+	obs_source_t *source = obs_weak_source_get_source(update->weak);
+	if (source) {
+		obs_data_t *settings = obs_source_get_settings(source);
+		obs_data_set_default_string(settings, kConvertStatus, update->text.c_str());
+		if (!update->newFile.empty()) {
+			// The sidecar's tempo, if the original had none: from this source's settings.
+			std::string written;
+			if (!update->wroteSidecar && obs_data_get_double(settings, kBpm) > 0.0) {
+				saveSidecar(settings, update->newFile, written);
+			}
+			obs_data_t *changes = obs_data_create();
+			obs_data_set_string(changes, kFile, update->newFile.c_str());
+			obs_source_update(source, changes);
+			obs_data_release(changes);
+		}
+		obs_data_release(settings);
+		obs_source_update_properties(source);
+		obs_source_release(source);
+	}
+	if (update->finished) {
+		obs_weak_source_release(update->weak);
+	}
+	delete update;
+}
+
+void queueConvertUpdate(Clip *clip, std::string text, bool finished, std::string newFile = {}, bool wroteSidecar = false)
+{
+	auto *update = new ConvertUpdate{clip->weak, std::move(text), finished, std::move(newFile), wroteSidecar};
+	obs_queue_task(OBS_TASK_UI, applyConvert, update, false);
+}
+
+std::string baseName(const std::string &path)
+{
+	const size_t slash = path.find_last_of("/\\");
+	return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+std::string convertSummary(const std::vector<ConvertResult> &results, bool cancelled)
+{
+	size_t done = 0, skipped = 0, failed = 0;
+	unsigned long long in = 0, out = 0;
+	std::string firstError;
+	for (const ConvertResult &r : results) {
+		if (r.skipped) {
+			++skipped;
+		} else if (r.ok) {
+			++done;
+			in += r.inputBytes;
+			out += r.outputBytes;
+		} else if (!r.cancelled) {
+			++failed;
+			if (firstError.empty()) {
+				firstError = baseName(r.input) + ": " + r.error;
+			}
+		}
+	}
+	char text[512];
+	std::snprintf(text, sizeof(text), "%s%zu converted (%llu MB to %llu MB), %zu skipped, %zu failed.",
+		      cancelled ? "Cancelled. " : "Done: ", done, in >> 20, out >> 20, skipped, failed);
+	return firstError.empty() ? text : std::string(text) + " " + firstError;
+}
+
+void startConversion(Clip *clip, const std::string &path, bool folder, bool subfolders, HapKind kind)
+{
+	if (clip->converting) {
+		return;
+	}
+	if (clip->conversion.joinable()) {
+		clip->conversion.join(); // finished: `converting` is false
+	}
+	clip->converting = true;
+	clip->cancelConversion = false;
+	obs_weak_source_addref(clip->weak);
+	clip->conversion = std::thread([clip, path, folder, subfolders, kind] {
+		ConvertOptions options;
+		options.kind = kind;
+		uint64_t lastUpdate = 0;
+		auto report = [&](const std::string &label, double fraction) {
+			if (clip->cancelConversion) {
+				return false;
+			}
+			const uint64_t now = os_gettime_ns();
+			if (now - lastUpdate > 500'000'000ull) {
+				lastUpdate = now;
+				char text[512];
+				std::snprintf(text, sizeof(text), "Converting %s: %.0f%%", label.c_str(), fraction * 100.0);
+				queueConvertUpdate(clip, text, false);
+			}
+			return true;
+		};
+		std::string text, newFile;
+		bool wroteSidecar = false;
+		if (folder) {
+			const std::vector<ConvertResult> results = convertFolder(
+				path, subfolders, options, [&](size_t index, size_t count, const std::string &file, double f) {
+					char label[320];
+					std::snprintf(label, sizeof(label), "%zu of %zu, %s", index + 1, count,
+						      baseName(file).c_str());
+					return report(label, f);
+				});
+			text = convertSummary(results, clip->cancelConversion);
+		} else {
+			const ConvertResult r =
+				convertToHap(path, options, [&](double f) { return report(baseName(path), f); });
+			if (r.ok) {
+				text = r.skipped ? "Already converted: " + baseName(r.output)
+						 : "Converted to " + baseName(r.output) + " (" +
+							   std::to_string(r.inputBytes >> 20) + " MB to " +
+							   std::to_string(r.outputBytes >> 20) + " MB)";
+				newFile = r.output;
+				wroteSidecar = !r.sidecar.empty() || !sidecarFor(r.output).empty();
+				blog(LOG_INFO, "[projection-mapping] clip '%s': converted %s to %s (%zu frames)",
+				     name(clip).c_str(), path.c_str(), r.output.c_str(), r.frames);
+			} else {
+				text = r.cancelled ? "Cancelled." : "Failed: " + r.error;
+			}
+		}
+		clip->converting = false;
+		queueConvertUpdate(clip, text, true, newFile, wroteSidecar);
+	});
+}
+
+bool onConvertClip(obs_properties_t *, obs_property_t *, void *data)
+{
+	auto *clip = static_cast<Clip *>(data);
+	obs_data_t *settings = obs_source_get_settings(clip->source);
+	const std::string path = obs_data_get_string(settings, kFile);
+	const HapKind kind = hapKindFromKey(obs_data_get_string(settings, kConvertKind));
+	if (clip->converting) {
+		obs_data_set_default_string(settings, kConvertStatus, "Already converting.");
+	} else if (path.empty()) {
+		obs_data_set_default_string(settings, kConvertStatus, "Choose a file first.");
+	} else {
+		obs_data_set_default_string(settings, kConvertStatus, "Converting...");
+		startConversion(clip, path, false, false, kind);
+	}
+	obs_data_release(settings);
+	return true;
+}
+
+bool onConvertFolder(obs_properties_t *, obs_property_t *, void *data)
+{
+	auto *clip = static_cast<Clip *>(data);
+	obs_data_t *settings = obs_source_get_settings(clip->source);
+	const std::string folder = obs_data_get_string(settings, kConvertFolder);
+	const HapKind kind = hapKindFromKey(obs_data_get_string(settings, kConvertKind));
+	const bool subfolders = obs_data_get_bool(settings, kConvertSubfolders);
+	if (clip->converting) {
+		obs_data_set_default_string(settings, kConvertStatus, "Already converting.");
+	} else if (folder.empty()) {
+		obs_data_set_default_string(settings, kConvertStatus, "Choose a folder first.");
+	} else {
+		obs_data_set_default_string(settings, kConvertStatus, "Converting...");
+		startConversion(clip, folder, true, subfolders, kind);
+	}
+	obs_data_release(settings);
+	return true;
+}
+
+bool onConvertCancel(obs_properties_t *, obs_property_t *, void *data)
+{
+	static_cast<Clip *>(data)->cancelConversion = true;
+	return false;
 }
 
 bool onQuantizeChanged(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
@@ -660,6 +1086,23 @@ obs_properties_t *getProperties(void *data)
 	obs_properties_add_button2(props, kAnalyze, "Analyze (tempo, loop, downbeat)", onAnalyze, clip);
 	obs_properties_add_text(props, kAnalysisStatus, "Analysis", OBS_TEXT_INFO);
 	obs_properties_add_button2(props, kSaveSidecar, "Save to sidecar (.vj.json)", onSaveSidecar, clip);
+
+	// Convert for VJ: transcode to HAP (plays from the GPU, far lighter than
+	// H.264 for beat-locked loops). The sidecar is copied along.
+	obs_property_t *kind = obs_properties_add_list(props, kConvertKind, "Convert for VJ to", OBS_COMBO_TYPE_LIST,
+						       OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(kind, "Hap (DXT1, smallest)", hapKindKey(HapKind::Hap));
+	obs_property_list_add_string(kind, "Hap Alpha (DXT5, with transparency)", hapKindKey(HapKind::HapAlpha));
+	obs_property_list_add_string(kind, "Hap Q (best colour, DXT5)", hapKindKey(HapKind::HapQ));
+	obs_property_set_long_description(kind, "HAP clips stay compressed on the GPU: a few MB a frame to upload, "
+						"and a long loop fits the frame cache. The converted .mov is written "
+						"beside the original (name.hap.mov); the original is kept.");
+	obs_properties_add_button2(props, kConvertClip, "Convert this clip", onConvertClip, clip);
+	obs_properties_add_path(props, kConvertFolder, "Folder to convert", OBS_PATH_DIRECTORY, nullptr, nullptr);
+	obs_properties_add_bool(props, kConvertSubfolders, "Include subfolders");
+	obs_properties_add_button2(props, kConvertFolderRun, "Convert folder", onConvertFolder, clip);
+	obs_properties_add_button2(props, kConvertCancel, "Cancel conversion", onConvertCancel, clip);
+	obs_properties_add_text(props, kConvertStatus, "Conversion", OBS_TEXT_INFO);
 	return props;
 }
 
@@ -670,7 +1113,9 @@ void registerSource()
 	obs_source_info info = {};
 	info.id = kId;
 	info.type = OBS_SOURCE_TYPE_INPUT;
-	info.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_CONTROLLABLE_MEDIA;
+	// Draws itself: HAP textures through its own shader, other frames through
+	// the private pictures source.
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_CONTROLLABLE_MEDIA;
 	info.icon_type = OBS_ICON_TYPE_MEDIA;
 	info.get_name = getName;
 	info.create = create;
@@ -678,6 +1123,9 @@ void registerSource()
 	info.update = update;
 	info.get_defaults = getDefaults;
 	info.get_properties = getProperties;
+	info.get_width = getWidth;
+	info.get_height = getHeight;
+	info.video_render = videoRender;
 	info.show = show;
 	info.hide = hide;
 	info.activate = activate;
@@ -692,11 +1140,26 @@ void registerSource()
 	info.media_set_time = mediaSetTime;
 	info.media_get_state = mediaGetState;
 	obs_register_source(&info);
+
+	obs_source_info pictures = {};
+	pictures.id = kPicturesId;
+	pictures.type = OBS_SOURCE_TYPE_INPUT;
+	pictures.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_DO_NOT_DUPLICATE | OBS_SOURCE_CAP_DISABLED;
+	pictures.get_name = getPicturesName;
+	pictures.create = createPictures;
+	pictures.destroy = destroyPictures;
+	obs_register_source(&pictures);
 }
 
 void shutdownSources()
 {
 	FrameCache::waitForWorkers(2000);
+	if (gHapEffect) {
+		obs_enter_graphics();
+		gs_effect_destroy(gHapEffect);
+		obs_leave_graphics();
+		gHapEffect = nullptr;
+	}
 }
 
 } // namespace pm::clip

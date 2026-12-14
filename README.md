@@ -524,13 +524,12 @@ Frames are freed when the source is no longer shown.
 
 Rough sizes per decoded frame: 1080p 4:2:0 8-bit (H.264, MJPEG) 3 MB, so
 10 seconds at 30 fps is 0.9 GB; 4:2:2 10-bit (ProRes 422, DNxHR HQX) 8 MB;
-RGBA (HAP) 8 MB.
+HAP kept compressed 1 MB (Hap) or 2 MB (Hap Alpha, Hap Q).
 
 Best for beat lock are intra-only codecs, where every frame decodes on its
 own, so streaming jumps anywhere at once:
 
-- **HAP** (`-c:v hap`, needs an FFmpeg built with Snappy), the usual VJ
-  codec; decoded on the CPU here
+- **HAP**, the plugin's VJ codec (below)
 - **ProRes** (`-c:v prores_ks -profile:v 1`), **DNxHR**
   (`-c:v dnxhd -profile:v dnxhr_sq`) or **MJPEG** (`-c:v mjpeg -q:v 3`)
 
@@ -538,6 +537,57 @@ Long-GOP H.264 and HEVC work, best when the loop fits the cache. When
 they stream, a jump (wrapping round past the pinned start, a relaunch, a
 seek) decodes on from the keyframe before it, which can show the previous
 frame for a moment; encode them with short keyframe intervals (`-g 15`).
+
+### HAP: the VJ codec
+
+A HAP frame is a GPU texture (DXT/BC blocks, Snappy-packed), so the Clip
+source unpacks it and uploads the blocks as they are: no decoding, and the
+frame cache holds the compressed frames, 1/8 (Hap) or 1/4 (Hap Alpha,
+Hap Q) of the memory of RGBA. A 16 second 1080p30 loop is 0.5 GB as Hap,
+where RGBA is 4 GB and would only stream. The status line says "GPU".
+
+| Format | Texture | Good for |
+| --- | --- | --- |
+| Hap | DXT1, RGB | most clips; smallest |
+| Hap Alpha | DXT5, RGBA | clips with transparency |
+| Hap Q | scaled YCoCg in DXT5, converted by a shader | gradients and fine colour; twice Hap's size |
+
+Hap clips (`Hap1`, `Hap5`, `HapY` in a `.mov`) from any encoder play this
+way, including Resolume's Alley and ffmpeg's `-c:v hap` (`-format hap_q`,
+`hap_alpha`). Other HAP variants (Hap R, Hap Alpha-only, Hap Q Alpha) and
+HAP in a GPU that cannot map a compressed texture fall back to FFmpeg's
+decoder on the CPU, as every other codec does. `PM_CLIP_CPU=1` in the
+environment forces that, for comparing.
+
+**Resolume DXV** clips: OBS's FFmpeg includes the DXV decoder (it is
+registered; the variants FFmpeg handles are not all of Resolume's, and none
+was available here to try), so they open like any other clip, decoded on the
+CPU. Convert
+them to HAP for the GPU path.
+
+#### Convert for VJ
+
+The Clip source's properties end with **Convert for VJ to**: choose Hap,
+Hap Alpha or Hap Q, then **Convert this clip** (the source switches to the
+result) or pick a **Folder to convert** (with **Include subfolders**) and
+**Convert folder**. The converted file is `name.hap.mov` (`.hapa.mov`,
+`.hapq.mov`) beside the original, which is kept; audio is not. The
+`.vj.json` sidecar (BPM, loop, downbeat) is copied to it, or written from
+the source's settings if the original had none, since a transcode keeps the
+clip's time line. Converted files are skipped on the next run. A 1080p30
+clip converts at roughly twice real time.
+
+OBS's FFmpeg has no HAP encoder (it needs libsnappy), so the plugin
+encodes HAP itself: FFmpeg decodes the clip, [stb_dxt](https://github.com/nothings/stb)
+compresses each frame to DXT, [Snappy](https://github.com/google/snappy)
+packs it, and FFmpeg's MOV muxer writes the file. That needs no extra
+installs on Windows or macOS, and any codec OBS's FFmpeg decodes can be a
+source. For scripts and the clip library dock the same is
+`pm::clip::convertToHap` and `convertFolder` in
+`src/plugin/clip/clip-convert.hpp`, which block until done and report
+progress and cancel through a callback (call them from a thread of your
+own). The `hap-convert` tool does it from a command line:
+`hap-convert hap_q clip.mp4 folder`, with the OBS FFmpeg DLLs on `PATH`.
 
 ### Sidecar files
 

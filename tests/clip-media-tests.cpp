@@ -7,6 +7,7 @@
 #include "core/clip.hpp"
 #include "plugin/clip/clip-analyzer.hpp"
 #include "plugin/clip/clip-cache.hpp"
+#include "plugin/clip/clip-convert.hpp"
 #include "plugin/clip/clip-decoder.hpp"
 
 extern "C" {
@@ -20,6 +21,8 @@ extern "C" {
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 
@@ -192,6 +195,119 @@ static void testDecoder(const Codec &c)
 	CHECK(out.data[0] == f->frame->data[0]);
 }
 
+// The grey level (0-255) a HAP texture frame shows, from its first block:
+// the clip's frame n is a flat grey of luma 16 + 2n (full range for the MJPEG test clip).
+static double textureGrey(const DecodedFrame &f)
+{
+	const uint8_t *p = f.blocks.data();
+	if (f.hapFormat == pm::hap::Format::YCoCg5) {
+		return p[0]; // Y is the alpha block's endpoint
+	}
+	if (f.hapFormat == pm::hap::Format::Dxt5) {
+		p += 8;
+	}
+	auto green = [](int c) {
+		const int g = (c >> 5) & 63;
+		return (g << 2) | (g >> 4);
+	};
+	const int c0 = p[0] | p[1] << 8, c1 = p[2] | p[3] << 8;
+	const int g0 = green(c0), g1 = green(c1);
+	switch (p[4] & 3) { // the top left pixel
+	case 0:
+		return g0;
+	case 1:
+		return g1;
+	case 2:
+		return c0 > c1 ? (2.0 * g0 + g1) / 3.0 : (g0 + g1) / 2.0;
+	default:
+		return c0 > c1 ? (g0 + 2.0 * g1) / 3.0 : 0.0;
+	}
+}
+
+static double expectedGrey(int n)
+{
+	return 16.0 + 2.0 * n; // the MJPEG clip is full range
+}
+
+// Convert for VJ: the clip to each HAP kind, the sidecar along, and the
+// result played through the compressed path and the FFmpeg one.
+static void testHap(const Codec &c)
+{
+	{
+		std::ofstream sidecar(std::string(c.file) + ".vj.json");
+		sidecar << "{\"bpm\": 120.0, \"downbeat_start\": 1.0}";
+	}
+	for (int k = 0; k < kHapKindCount; ++k) {
+		ConvertOptions options;
+		options.kind = (HapKind)k;
+		options.chunks = k == 2 ? 4 : 1;
+		const ConvertResult r = convertToHap(c.file, options);
+		std::printf("  %s: %s, %zu frames, %llu -> %llu bytes %s\n", hapKindLabel(options.kind), r.ok ? "ok" : "FAILED",
+			    r.frames, r.inputBytes, r.outputBytes, r.error.c_str());
+		CHECK(r.ok && !r.skipped && r.frames == (size_t)kFrames);
+		CHECK(!r.sidecar.empty() && std::filesystem::exists(r.sidecar));
+		// A second run leaves it be.
+		CHECK(convertToHap(c.file, options).skipped);
+
+		const pm::hap::Format format = hapKindFormat(options.kind);
+		Decoder d;
+		std::string error;
+		CHECK(d.open(r.output, error));
+		CHECK(d.info().compressed && d.info().hapFormat == format && d.info().intraOnly);
+		CHECK(d.info().width == kWidth && d.info().height == kHeight);
+		CHECK(std::abs(d.info().frameRate - kFps) < 1e-6);
+		CHECK(std::abs(d.info().duration - 3.0) < 0.05);
+		int expected = 0;
+		while (FramePtr f = d.next()) {
+			CHECK(f->isTexture() && f->width == (uint32_t)kWidth && f->height == (uint32_t)kHeight);
+			CHECK(f->bytes == pm::hap::textureBytes(format, kWidth, kHeight));
+			CHECK(frameAt(f->time, kFps) == expected);
+			if (std::abs(textureGrey(*f) - expectedGrey(expected)) >= 8.0 && expected < 3) {
+				std::printf("    frame %d grey %.1f expected %.1f\n", expected, textureGrey(*f), expectedGrey(expected));
+			}
+			CHECK(std::abs(textureGrey(*f) - expectedGrey(expected)) < 8.0);
+			++expected;
+		}
+		CHECK(expected == kFrames);
+		for (int target : {45, 3, 89}) {
+			const double t = (target + 0.5) / kFps;
+			CHECK(d.seek(t));
+			FramePtr f = d.next(t);
+			CHECK(f && std::abs(textureGrey(*f) - expectedGrey(target)) < 8.0);
+		}
+
+		// FFmpeg's own HAP decoder agrees (and is what the CPU path uses).
+		Decoder cpu;
+		CHECK(cpu.open(r.output, error, false));
+		CHECK(!cpu.info().compressed);
+		FramePtr f = cpu.next();
+		if (f && f->frame) {
+			std::printf("    cpu frame 0: %d %d %d\n", f->frame->data[0][0], f->frame->data[0][1], f->frame->data[0][2]);
+		}
+		CHECK(f && !f->isTexture() && f->frame->data[0][0] == 16);
+
+		// Whole loop in the cache, as compressed textures.
+		FrameCache cache;
+		FrameCache::Config config;
+		config.path = r.output;
+		config.limitBytes = size_t(64) << 20;
+		cache.open(config);
+		for (int i = 0; i < 1000 && cache.status().frames < (size_t)kFrames; ++i) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		const FrameCache::Status st = cache.status();
+		CHECK(st.whole && st.frames == (size_t)kFrames && st.info.compressed);
+		CHECK(st.bytes == (size_t)kFrames * pm::hap::textureBytes(format, kWidth, kHeight));
+		FramePtr mid = cache.frameAt(1.51);
+		CHECK(mid && mid->isTexture() && std::abs(textureGrey(*mid) - expectedGrey(45)) < 8.0);
+		cache.close();
+
+		std::remove(r.output.c_str());
+		std::remove(r.sidecar.c_str());
+	}
+	std::remove((std::string(c.file) + ".vj.json").c_str());
+}
+
 // Waits until the cache has the frame for `time`, up to `timeoutMs`.
 static FramePtr waitFor(const FrameCache &cache, double time, int timeoutMs)
 {
@@ -313,6 +429,9 @@ int main(int argc, char **argv)
 		// Too big for its limit: streams.
 		testBeatLock(c, size_t(64) << 10, false);
 		testAnalyzer(c);
+		if (c.intraOnly && std::string(c.encoder) == "mjpeg") {
+			testHap(c);
+		}
 		std::remove(c.file);
 	}
 	FrameCache::waitForWorkers(2000);
