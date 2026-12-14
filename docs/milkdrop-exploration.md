@@ -1,0 +1,335 @@
+# MilkDrop visualizers inside OBS: exploration and prototype
+
+Branch `milkdrop-source` (from `feature/tempo`). This note covers:
+
+- what MilkDrop rendering is built on;
+- how its output gets into OBS;
+- how visualizers get audio and the beat clock;
+- what the prototype does;
+- what it would take to ship.
+
+Today the user window-captures a separate MilkDrop app into a "Milkdrop" mixer channel. The goal is a native OBS source instead.
+
+## Summary
+
+- **Renderer:** libprojectM 4.1.8 (LGPL-2.1, C API), linked statically into the plugin. It is built once at configure time by `cmake/projectm.cmake`.
+- **Prototype:** `pm_milkdrop_source` ("MilkDrop Visualizer") renders presets from a folder in the development OBS (Windows, Direct3D 11). It reacts to any OBS audio source or to the output mix. Presets change by hand, every few seconds, or every N bars of the Tempo clock.
+- **Bad presets:** crashes, hangs and presets projectM rejects are contained, blocked and skipped. That is the failure the user hit live with OpenDrop VJ.
+- **OpenDrop VJ's work is reused** rather than recomputed:
+  - its preset thumbnails and animated previews;
+  - its library scan (presets that failed, render black or don't move).
+
+  The plugin can render the missing ones itself, in the same format.
+- **How frames reach OBS:**
+  - **Prototype:** projectM renders on a thread of its own, with its own OpenGL context, and frames reach OBS by asynchronous pixel-buffer readback.
+  - **Chosen for shipping:** zero-copy texture sharing, with readback kept as the fallback:
+    - `WGL_NV_DX_interop2` into a shared D3D11 texture on Windows;
+    - IOSurface on macOS.
+
+## 1. What OpenDrop VJ renders with
+
+Sources: https://github.com/kushiemoon-dev/OpenDrop-VJ at `b5b607d` (v0.2.3, 2026-11-20), and the user's local checkout at `C:\Users\Voltzy\Repositories\OpenDrop-VJ` (branch `pad-mode`, v0.2.0 plus local work).
+
+- **Renderer: libprojectM, not a renderer of its own.**
+  - `engine/build.rs` runs bindgen over `<projectM-4/projectM.h>`.
+  - `engine/src/deck.rs` calls the C API: `projectm_create`, `projectm_pcm_add_float`, `projectm_opengl_render_frame`, `projectm_load_preset_file`, the preset-switch-failed callback.
+  - It pins projectM **4.1.6** through a vcpkg overlay port (`packaging/windows/overlay-ports/projectm`, commit `88f23c7`, built with `ENABLE_GLES=ON`).
+- **Rendering on Windows:** its log on this machine shows projectM running on **ANGLE (GLES 3.1 over Direct3D 11)** after WGL ES context creation failed. Each deck has a GL context that shares textures with the main one.
+  - It reads frames back with a double-buffered PBO and fences (`engine/src/readback.rs`) for NDI and Spout output.
+- **License: MIT** (`LICENSE`, "Copyright (c) 2026 kushiemoon-dev"). MIT code can be used in this GPL-3.0 plugin with its notice kept. Nothing was copied here: the prototype is written against projectM's C API directly. OpenDrop VJ served as a reference for:
+  - 4 decks with a crossfader;
+  - per-deck playlists;
+  - beat detection with gain control;
+  - q-var/time injection into running presets (it hijacks `projectm_set_fps` as a side channel);
+  - the preset scan and its thumbnail and preview cache (below).
+- **Bad presets:** OpenDrop VJ never renders an unknown preset in its own process.
+  - A thumbnail is rendered in a `--render-thumbnail` child process (`app/src/thumbnail_child.rs`).
+  - An animated preview is rendered in a `--render-preview` child process.
+  - A pre-flight check runs before a live load (`app/src/preflight.rs`).
+  - Its library scan runs presets in child processes (`app/src/preset_scan.rs`), each killed after 20 s.
+
+  Even so, the user saw the output freeze live on a bad preset: the live deck itself renders in-process.
+- **Preset pack** `kushiemoon-dev/opendrop-presets-ansorre`: about 15,000 presets converted back to `.milk` from Ansorre's Butterchurn JSON pack.
+  - The conversion is lossy: `atan2`, `round`, `log10` and `hypot` are approximated.
+  - Each preset was checked against projectM 4.1.6.
+  - **No license.** Upstream (ansorre) has none, and the presets are derivatives of many authors' work. Don't redistribute it; let users point the source at their own folder.
+  - projectM's `presets-cream-of-the-crop` states that presets were generally released without a license and are treated as public domain, with removal on request. That is the safer pack to suggest or download on first run.
+
+### OpenDrop VJ's cache, reused
+
+Found on this machine under `%LOCALAPPDATA%\opendrop-native\cache` (macOS: `~/Library/Caches/opendrop-native`). Its preset folder is `preset_dir` in `%APPDATA%\opendrop-native\config\ui.json`.
+
+| File | Format |
+|---|---|
+| `thumbnails/<key>.rgba` | 192×108 RGBA8, rows top first, no header (82,944 bytes) |
+| `thumbnails/<key>.strip` | animated preview: 12 frames of 256×144 RGBA8, 5 rendered frames apart (1,769,472 bytes) |
+| `preset-scan.json` | `{ "<name>": [mean_luma 0..255, motion] \| null }`. `null` means the render failed, crashed or hung. |
+
+- **Key:** 16 hex digits of 64-bit FNV-1a over `"v2\0" + name`. The name is the preset's path relative to the preset folder, without `.milk`, with native separators (`app/src/thumbnails.rs`, `paths.rs::preset_display_name`). Released v0.2.3 still uses Rust's `DefaultHasher`, which isn't stable across Rust releases, so only the newer scheme is read.
+- **Verification:** all 1,172 cached files on this machine match a preset under `D:\projectM\presets`.
+- **Rendering conditions:** thumbnails are rendered after 31 warm-up frames, each fed the same deterministic noise (`synthetic_pcm`: xorshift64, 480 stereo frames).
+- **Verdicts:** OpenDrop flags a preset as black below a mean brightness of 3, and frozen below a motion of 0.6.
+- **On this machine:** of 9,743 scanned presets, 807 are failed, black or frozen.
+
+`src/core/visualizer.*` implements:
+- the key;
+- the formats;
+- the noise (bit-identical);
+- the verdicts.
+
+All are tested in `tests/visualizer-tests.cpp`, including a key taken from the real cache. The plugin reads OpenDrop's files first and writes its own renders to `plugin_config/obs-projection-mapping/milkdrop-cache/<folder key>/` in the same format.
+- Verified in OBS: "1167 of 10269 presets have a thumbnail (1167 from OpenDrop VJ's cache)".
+- Our render of "LuxXx - disconuggets bleeding color" matches OpenDrop's cached thumbnail for it.
+
+## 2. Getting projectM's OpenGL output into OBS
+
+projectM renders only with OpenGL 3.3 core / GLES 3.2.
+
+| | Windows | macOS |
+|---|---|---|
+| OBS's renderer | **Direct3D 11** (default). OpenGL only with `--allow-opengl` (`frontend/obs-main.cpp:1016`). | **OpenGL** (default); **Metal** is an experimental choice (`libobs-metal`). |
+
+Options compared:
+
+1. **Our own GL context plus a shared texture (chosen).**
+   - **Windows:** `WGL_NV_DX_interop2`.
+     - **Precedent:** OBS's own game-capture GL hook does exactly this (`plugins/win-capture/graphics-hook/gl-capture.c`: `wglDXOpenDeviceNV`, `wglDXRegisterObjectNV`, `wglDXLockObjectsNV`, the "shtex" path), with a CPU fallback ("shmem").
+     - **OBS side:** OBS opens shared textures with `gs_texture_open_shared` or `gs_texture_open_nt_shared`, synchronised with `gs_texture_acquire_sync` / `gs_texture_release_sync` (`libobs/graphics/graphics.h:862-882`). obs-browser does the same for Chromium (`plugins/obs-browser/browser-client.cpp:437-449`).
+     - **Drivers:** NVIDIA, AMD and Intel expose the interop extension; Spout depends on it.
+   - **macOS:** render into an IOSurface-backed texture (`CGLTexImageIOSurface2D`) and give it to OBS with `gs_texture_create_from_iosurface` / `gs_texture_rebind_iosurface` (`graphics.h:823-824`), as `plugins/mac-syphon/syphon.m` and obs-browser do. This works under OBS's OpenGL and Metal renderers (`libobs-metal` implements IOSurface textures).
+   - **Cost:** no copy through system memory. Shown in OBS a frame after it renders.
+2. **GPU readback (the prototype, and the fallback).**
+   - **How:** `glReadPixels` into three PBOs with fences, mapped once done, then `gs_texture_set_image` on a dynamic texture.
+   - **Pros:** works with any OBS renderer and any driver.
+   - **Cost:** about 3.7 MB a frame at 720p, 500 MB/s at 1080p60 (through system memory, twice). Measured here: 3 to 5 ms of render-thread time a frame. Fine for one or two sources, not for four decks at 1080p.
+3. **Running OBS under OpenGL.**
+   - **Windows:** a hidden opt-in that users don't use, and OBS's GL backend is the less tested one. Even under GL, projectM would need its own context (it changes GL state freely and binds framebuffer 0).
+   - **macOS:** OBS is moving to Metal. Rejected.
+4. **A projectM backend that isn't OpenGL.**
+   - **No native backend:** there is no Vulkan, Metal or D3D backend. projectM#683 ("Add Vulkan/Metal rendering support", open since 2023) is still a request; the `renderer-backend` branch is a refactor in progress, 26 commits ahead of master.
+   - **ANGLE (GLES over D3D11), as OpenDrop VJ uses:**
+     - **Version gate:** ANGLE's D3D11 backend gives GLES 3.0/3.1, and projectM 4.1.x requires 3.2 (projectM#998, May 2026, Kodi's attempt).
+     - **Fixes so far:** for ES 3.0/3.1 contexts, merged November 2026 (#1067, #1081). OpenDrop VJ runs a GLES build on ANGLE over D3D11 at ES 3.1.
+     - **Cost:** building projectM for GLES on Windows needs a patched build (4.1.8's CMake allows ES only on Linux) and ships ANGLE (~10 MB).
+     - **Gain:** it would remove the dependence on the interop extension, and ANGLE can render straight into OBS's D3D11 device.
+
+     Keep it as a plan B if interop proves unreliable.
+
+Whatever the transfer, projectM runs **off OBS's graphics thread**, on a thread per source with its own GL context (`src/plugin/visualizer/gl-context-*.cpp`):
+- a slow preset or a shader compile (up to ~100 ms here) never stalls OBS's frame;
+- projectM's GL state changes can't leak into OBS when OBS itself uses OpenGL.
+
+The renderer renders one frame per OBS frame: `video_tick` requests it, so it follows OBS's frame rate without timers. Frames reach OBS one frame later.
+
+projectM 4.1.8 always draws its final image into framebuffer 0. `cmake/patch-projectm.cmake` makes it draw into whatever framebuffer was bound on entry. Upstream master has `projectm_opengl_render_frame_fbo` for this; drop the patch when a release has it.
+
+## 3. Audio routing
+
+`src/plugin/visualizer/audio-bus.*`: one **tap** per audio feed, shared by every visualizer that listens to it. Ten sources on the same feed add one OBS callback.
+
+| Key | Feed | OBS API |
+|---|---|---|
+| `source:<uuid>` | one OBS source's audio, after its filters and volume, before the mix | `obs_source_add_audio_capture_callback` |
+| `mix:<1..6>` | the output mix of an audio track: what is streamed and recorded | `obs_add_raw_audio_callback` |
+
+- **Choosing a source:** by UUID, so renaming keeps it. A source that is deleted, or not loaded yet, is picked up again (the source polls `ensureAttached` once a second).
+- **Delivery:** audio goes from OBS's audio thread into a `core::AudioRing`: stereo float, one second, mutex-guarded, mixed down from mono, stereo or surround. Each visualizer reads only the newest audio since its last frame, at its own pace (`readSince`), and passes it to `projectm_pcm_add_float`.
+- **Muting:** a muted source feeds nothing, as it feeds the audience nothing.
+- **Default:** "Output mix (track 1)", so a new source reacts to whatever the show is playing.
+
+**Generalising the tempo input.** `tempo/audio-input.*` does its own capture of one source, mixed to mono with timestamps, for `core/beat-detect`. Next step: make it a tap user. The tap would gain an optional mono, timestamped view, so that a DJ mixer input is captured once for beat detection and every visualizer. Not done in the prototype, to keep the tempo branch's tested code untouched.
+
+### The beat clock
+
+- **Preset changes:** a visualizer listens to the `pm_tempo_bar` signal on OBS's global signal handler (`signal_handler_connect(obs_get_signal_handler(), "pm_tempo_bar", ...)`). The MilkDrop source counts bars and changes preset every N (default 8), so preset changes land on phrase boundaries whatever drives the clock (Pro DJ Link, Link, MIDI clock, audio, tap).
+- **Other inputs:**
+  - `pm_tempo_beat` gives beats;
+  - `pm_tempo_get` gives tempo and phase at any time;
+  - inside the plugin, `pm::tempo::Service::addTickListener` gives previous and current snapshots every frame.
+
+  Natural next uses:
+  - launch-quantised preset changes (`Service::msUntilLaunch`), so a hand change lands on the next beat or bar;
+  - beat-locked transition lengths (soft cut = one bar at the current BPM);
+  - pushing phase into presets. OpenDrop VJ's q-var injection shows how to do this with projectM 4.1, and projectM master's expression API (`add-expression-debug-api` branch) may make it clean.
+- **projectM's own beat detection** (its `beat_sensitivity`) still drives the presets' own `bass/mid/treb` reactions; that is in-preset behaviour.
+
+## 4. Bad presets: not crashing, not freezing
+
+User requirement: a bad preset must not freeze or crash the show, as it did live with OpenDrop VJ. Approach, in-process, with no helper processes:
+
+| Failure | What happens | Prototype |
+|---|---|---|
+| projectM rejects the preset (parse error, unreadable file) | its switch-failed callback fires; the preset is blocked and the next one loads | done, verified (a corrupt `.milk` is "rejected: Unknown exception", blocked, skipped) |
+| A crash inside projectM (access violation, C++ exception escaping its C API) | Windows: the load/render call runs under SEH (`__try/__except`) on the render thread. The instance is abandoned (never touched again), a new one is made, and the preset is blocked. | Windows only; built, not yet triggered by a real crashing preset |
+| A hang (endless expression loop, pathological shader compile) | the render thread's heartbeat stops. After 5 s the source blocks the preset, abandons the thread (it keeps its own state; nothing waits on it) and starts a new renderer. OBS keeps running, showing the last frame meanwhile. | done, not yet triggered by a real hang |
+| A crash the guard can't catch (heap corruption found later, a stack overflow, macOS) | **crash journal:** before each load the preset's path is written to `milkdrop-presets.json` under `loading` (`QSaveFile`, committed to disk). It is removed once the preset has rendered 90 frames, or was left cleanly. A preset still listed at startup is blocked. | done, verified (a planted entry is blocked at startup; after a long run the journal is empty) |
+| OpenDrop VJ's scan says failed/black/frozen | skipped (setting "Skip presets OpenDrop VJ's library scan found broken, black or frozen", on by default) | done, verified (807 skipped) |
+| A shader that fails to compile | projectM 4.1 falls back silently: no callback. The preset shows up black or frozen. | **not detected**; see the plan |
+
+The source's properties have "Unblock presets that crashed or failed (N)".
+
+Limits:
+- The SEH guard is best effort. Memory projectM corrupted stays corrupted, which is why the journal exists.
+- A GPU hang (TDR) resets the device for every application, OBS included; nothing in-process prevents it.
+- Truly isolating untrusted presets needs a helper process, as OpenDrop VJ does for scanning. That conflicts with "no separate processes". Proposal: never for live rendering, but optionally for a background library scan. The journal plus SEH covers the live path.
+
+### Previews
+
+`PreviewRenderer` renders missing thumbnails and animated previews on a background thread with its own context, using the same guard and journal. It is started from the source's "Render missing thumbnails and previews" button.
+- **Verified:** in the test, 3 good presets rendered, and the corrupt preset was blocked.
+- **Not done:** nothing shows the images yet. They're for the VJ Library dock, a preset browser and the mixer's previews.
+
+## 5. Prototype as built
+
+Files:
+- `cmake/projectm.cmake`: GLEW 2.3.1 (glew-cmake, Windows only) and projectM 4.1.8, both pinned by commit, built at configure time into `build_x64/projectm` (~5 min the first time, then cached by a stamp). Defines the `pm-projectm` target.
+- `cmake/patch-projectm.cmake`: the framebuffer patch.
+- `src/core/visualizer.*` + `tests/visualizer-tests.cpp`:
+  - `AudioRing`;
+  - `PresetPicker` (in order or shuffled, skipping blocked presets);
+  - OpenDrop VJ cache keys, formats, noise and verdicts.
+- `src/plugin/visualizer/`:
+  - `audio-bus.*`: taps.
+  - `gl-context-windows.cpp`: WGL 3.3 core on a hidden window, GLEW.
+  - `gl-context-macos.cpp`: CGL core profile. **Written, not built or run.**
+  - `projectm-renderer.*`:
+    - `ProjectMRenderer`: thread, context, framebuffer, PBO readback, guards, heartbeat;
+    - `PreviewRenderer`.
+  - `preset-library.*`:
+    - folder scan;
+    - blocked list and crash journal;
+    - OpenDrop VJ scan and cache lookup.
+  - `milkdrop-source.*`: the source itself (`pm_milkdrop_source`).
+
+### Source settings
+
+| Setting | Values |
+|---|---|
+| Preset folder | defaults to OpenDrop VJ's folder if found |
+| Audio | none, output mix tracks 1-6, any audio source |
+| Change preset | by hand, every N bars, every N seconds |
+| Order | in order or shuffled |
+| Blend | on/off, with blend seconds (projectM soft cut) |
+| Skip scanned-bad presets | on/off |
+| Size | width × height |
+
+Buttons: Next, Previous, Render missing thumbnails and previews, Unblock. The last preset is saved with the scene collection.
+
+### Verified in the development OBS
+
+Windows 11, OBS 32.2.2, Direct3D 11, Radeon RX 580, AMD driver 27.20.1034.6 (2020).
+- **Context:** "rendering 1280x720 at 60.00 fps with ATI Technologies Inc. / Radeon RX 580 Series / 3.3.13596 Core Profile".
+- **Correct output:** frames grabbed from what OBS uploads show correct, upright MilkDrop output.
+- **Audio:** presets react to a Media Source playing a 124 BPM test loop.
+- **Long run:** about an hour of shuffling 10,269 presets every 6 s. OBS shut down cleanly with "Number of memory leaks: 0".
+- **Performance:**
+
+  | Source | Frame rate | projectM | Slowest projectM frame | Readback |
+  |---|---|---|---|---|
+  | 640×360 | 48-54 fps | 10-14 ms a frame | 42 ms | 3-5 ms |
+  | 1280×720 | 37-47 fps | 15-22 ms a frame | 95 ms | 3-5 ms |
+
+  Conditions: both sources running together, presets switching every 3-6 s, and a second OBS instance using the same GPU.
+  - OBS's own frame timing is unaffected: rendering is off its thread.
+  - projectM at 10+ ms at 640×360 is far slower than this GPU should be. Suspects:
+    - the five-year-old AMD OpenGL driver (AMD's Windows GL is the weak spot; OpenDrop VJ avoids it with ANGLE on this machine);
+    - contention between two GL contexts;
+    - shader compiles at each switch.
+
+  **Second measurement: one 720p source, presets changing every 60 s.** Same machine, over Remote Desktop:
+
+  | Frame rate | projectM | Slowest projectM frame | Readback |
+  |---|---|---|---|
+  | 60.0 fps (58.2 in the first 30 s, which includes startup) | 4.2-5.0 ms a frame | 9-11 ms | 1.4 ms |
+
+  So the GPU renders projectM fine over RDP, and Remote Desktop isn't the main cost (our GL context reports the RX 580, not a software renderer). The drops above come from two things:
+  - two GL contexts rendering at once (AMD's driver serialises them);
+  - frequent preset changes, whose shader compiles cost 40-95 ms frames.
+
+  Fixes, in plan step 3:
+  - one shared render thread and context;
+  - warming up the next preset on a second instance before cutting to it;
+  - current drivers.
+
+  Also: this machine has **two** RX 580s and OBS uses adapter 0, so the interop path must make sure the GL context is on that adapter.
+
+### Not done in the prototype
+
+- **Untested paths:**
+  - zero-copy texture sharing;
+  - the macOS build;
+  - the hang watchdog and the SEH guard under a real crash or hang (there is no known reproducible crasher in this pack).
+- **Missing features:**
+  - a UI for thumbnails;
+  - several decks with crossfades;
+  - tap mono/timestamp view for the tempo input;
+  - beat-quantised manual changes;
+  - preset injection of phase.
+- **Unicode paths:** non-ASCII preset paths load, because the plugin reads the file itself and passes the text (`projectm_load_preset_data`); textures still resolve through projectM's own (ANSI) file opening.
+
+## 6. License notes
+
+- **The plugin** is GPL-3.0.
+- **libprojectM** is LGPL-2.1. Linking it statically is fine in a GPL-3.0 work: LGPL-2.1 section 3 lets it be used under the GPL v2 or later, which GPL-3.0 satisfies.
+- **GLEW** (modified BSD / MIT) and **glm** (MIT, vendored by projectM) are compatible.
+- **projectm-eval** (projectM's expression engine, vendored, MIT/LGPL per its headers) is compatible.
+- **What a release must do:** carry the notices of these, and say where projectM's source is (pinned commit `4967dc0` plus `cmake/patch-projectm.cmake`).
+- **OpenDrop VJ** is MIT. Only file formats and behaviour were followed; no code was copied. Formats aren't copyrightable, but credit it in the docs anyway.
+- **Presets:**
+  - Ship none, or only `presets-cream-of-the-crop` (projectM's stated public-domain stance, with removal on request).
+  - Don't ship `opendrop-presets-ansorre`: it has no license and is a derivative of Ansorre's unlicensed pack.
+
+## 7. Cross-platform risks
+
+1. **Interop extension:** `WGL_NV_DX_interop2` coverage. It is broad on desktop GPUs, but some drivers (older Intel, remote sessions, Parsec/virtual GPUs) lack it or are buggy. Hence the readback fallback, chosen at runtime, with the source's status saying which path is active.
+2. **GPU and adapter:** the GL context must be on the same adapter as OBS's D3D11 device for interop.
+   - **Laptops:** on hybrid-GPU laptops WGL may pick the other GPU. Check the adapter LUID (`WGL_NV_gpu_affinity` / `NvOptimusEnablement` exports) and fall back to readback when they differ.
+   - **Multiple contexts:** one GL context per source multiplies driver overhead. Consider one shared render thread and context for every MilkDrop source.
+3. **macOS:**
+   - OpenGL is deprecated, but still shipped on Apple Silicon (4.1 core is enough for projectM).
+   - Metal OBS needs the IOSurface path; readback works meanwhile.
+   - `gl-context-macos.cpp` and the macOS projectM build (Xcode generator through `execute_process`) have **not been built**. Expect fixes on the first macOS CI run.
+   - Signing: projectM is static, so nothing new to sign.
+4. **projectM 4.1 vs master:**
+   - The framebuffer patch and GLEW go away with the next release (GLAD-based loader, `render_frame_fbo`).
+   - GLES/ANGLE support is still moving.
+   - Pin and re-test each update against a preset set.
+5. **Build time:** the first configure builds projectM (~2 min here, ~5 min with GLEW). CI caches `build_x64/projectm` or uses a prebuilt artefact.
+6. **AMD's Windows OpenGL performance** (measured above) may make ANGLE (D3D11) the better path on AMD even with interop available. Measure on current drivers first.
+7. **Preset safety** is in-process and best effort (section 4).
+
+## 8. Plan to a shippable feature
+
+1. **Transfer:** `WGL_NV_DX_interop2` path on Windows (shared keyed-mutex D3D11 texture on OBS's adapter, `gs_texture_open_nt_shared`), with readback fallback and a status line.
+2. **macOS:**
+   - IOSurface path;
+   - build and run on macOS (CGL context, projectM via Xcode);
+   - fix CI.
+3. **Performance:**
+   - one render thread and context for all MilkDrop sources (two contexts cost ~25% here);
+   - load the next preset into a warm second instance and cut or crossfade to it once it has rendered, so shader compiles never land on a live frame. projectM#1012 (preset preload with background shader compile, targeting 4.3) would make this cheaper;
+   - profile on current NVIDIA, AMD and Intel drivers (and current AMD drivers here);
+   - mesh size and resolution settings;
+   - check frame pacing at 30/60/120 fps.
+4. **Black/frozen detection** on our own renders (the luma and motion measure OpenDrop VJ uses, run on preview frames). Covers silent shader failures; feeds the same blocklist and skip setting.
+5. **Bad-preset tests:**
+   - a test preset set with known crashers and hangers (synthetic: a `while(1)` in an expression, a huge shader);
+   - exercise SEH, watchdog and journal in a test harness.
+6. **Audio:**
+   - move the tempo audio input onto the bus;
+   - a gain/AGC setting per source (OpenDrop VJ has one; quiet line inputs need it).
+7. **Beat clock:**
+   - launch-quantised manual changes;
+   - soft cut in bars;
+   - an optional phase/BPM injection into presets.
+8. **Library:**
+   - a preset browser with thumbnails and animated previews (VJ Library dock);
+   - favourites and playlists;
+   - a background scan (optionally in a helper process);
+   - first-run download of `presets-cream-of-the-crop`.
+9. **VJ workflow:** decks as mixer channels. Several MilkDrop sources (one per channel) already crossfade through the existing VJ Mixer; check the cost of 4 sources and the shared-context work from step 3.
+10. **Packaging:**
+    - license notices;
+    - projectM source offer;
+    - build caching in CI;
+    - docs.

@@ -1,0 +1,598 @@
+#include "plugin/visualizer/milkdrop-source.hpp"
+
+#include "core/visualizer.hpp"
+#include "plugin/visualizer/audio-bus.hpp"
+#include "plugin/visualizer/preset-library.hpp"
+#include "plugin/visualizer/projectm-renderer.hpp"
+
+#include <obs-module.h>
+#include <util/platform.h>
+
+#include <algorithm>
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace pm::viz {
+
+namespace {
+
+constexpr const char *kId = "pm_milkdrop_source";
+constexpr const char *kLog = "[projection-mapping] milkdrop:";
+constexpr uint64_t kSecondNs = 1'000'000'000ull;
+// A render thread silent this long (while it should be rendering) is stuck.
+constexpr uint64_t kHangNs = 5 * kSecondNs;
+
+const char *kFolder = "preset_folder";
+const char *kAudio = "audio";
+const char *kSwitch = "switch";
+const char *kSwitchBars = "switch_bars";
+const char *kSwitchSeconds = "switch_seconds";
+const char *kOrder = "order";
+const char *kSmooth = "smooth";
+const char *kSoftCut = "soft_cut_seconds";
+const char *kSkipScanned = "skip_scanned";
+const char *kWidth = "width";
+const char *kHeight = "height";
+const char *kLastPreset = "last_preset";
+
+enum class Switch { Off = 0, Bars = 1, Seconds = 2 };
+
+// What the render thread tells the source; shared so that an abandoned
+// renderer's thread can still write to it after the source is gone.
+struct Flags {
+	std::atomic<bool> advance{false}; // the current preset failed: move on
+	std::atomic<bool> reblock{false}; // presets were blocked
+};
+
+std::unique_ptr<PreviewRenderer> previews;
+
+struct Milkdrop {
+	obs_source_t *source = nullptr;
+	// Settings and state: update and the properties run on the UI thread,
+	// tick and render on the graphics thread.
+	std::recursive_mutex mutex;
+	std::shared_ptr<Flags> flags = std::make_shared<Flags>();
+
+	// Settings.
+	PresetFolder folder;
+	PresetPicker picker;
+	std::string audioKey;
+	Switch switchMode = Switch::Bars;
+	int switchBars = 8;
+	double switchSeconds = 20.0;
+	bool smooth = true;
+	double softCut = 2.0;
+	bool skipScanned = true;
+	uint32_t width = 1280;
+	uint32_t height = 720;
+
+	// State (graphics thread, apart from setup on create/update).
+	int current = -1;
+	std::shared_ptr<AudioTap> tap;
+	std::unique_ptr<ProjectMRenderer> renderer;
+	bool showing = false;
+	uint64_t activeSinceNs = 0;
+	double sinceSwitch = 0.0;
+	int barsSinceSwitch = 0;
+	double sinceAttach = 0.0;
+	std::atomic<int> bars{0}; // from pm_tempo_bar
+	std::atomic<int> manual{0}; // +1 next, -1 previous (properties buttons)
+
+	RendererFrame frame;
+	gs_texture_t *texture = nullptr;
+
+	void applyBlocked();
+	void makeRenderer();
+	void step(int direction);
+	void load(int index);
+	void tick(float seconds);
+	void render();
+};
+
+// --- Presets -----------------------------------------------------------------------
+
+void Milkdrop::applyBlocked()
+{
+	std::set<std::string> blocked;
+	PresetLibrary &library = PresetLibrary::instance();
+	const std::set<std::string> paths = library.blockedPaths();
+	for (size_t i = 0; i < folder.paths.size(); ++i) {
+		if (paths.count(folder.paths[i])) {
+			blocked.insert(folder.names[i]);
+		}
+	}
+	size_t scanned = 0;
+	if (skipScanned) {
+		for (const auto &[index, verdict] : library.openDropVerdicts(folder)) {
+			if (verdict != cache::ScanVerdict::Good) {
+				blocked.insert(folder.names[index]);
+				++scanned;
+			}
+		}
+	}
+	picker.setBlocked(std::move(blocked));
+	blog(LOG_INFO, "%s '%s': %zu presets, %zu blocked after crashing or failing, %zu skipped by OpenDrop VJ's scan",
+	     kLog, obs_source_get_name(source), folder.names.size(), paths.size(), scanned);
+}
+
+void Milkdrop::makeRenderer()
+{
+	RendererConfig config;
+	config.width = width;
+	config.height = height;
+	obs_video_info video = {};
+	if (obs_get_video_info(&video) && video.fps_den) {
+		config.fps = (double)video.fps_num / (double)video.fps_den;
+	}
+	config.softCutSeconds = softCut;
+	if (!folder.root.empty()) {
+		config.texturePaths.push_back(folder.root);
+	}
+
+	ProjectMRenderer::Events events;
+	std::shared_ptr<Flags> f = flags;
+	events.presetFailed = [f](const std::string &path, const std::string &message) {
+		PresetLibrary::instance().block(path, "projectM rejected it: " + message);
+		f->reblock = true;
+		f->advance = true;
+	};
+	events.presetCrashed = [f](const std::string &path, const std::string &what) {
+		PresetLibrary::instance().block(path, what);
+		f->reblock = true;
+		f->advance = true;
+	};
+	events.presetSettled = [](const std::string &path) { PresetLibrary::instance().endLoad(path); };
+
+	renderer = std::make_unique<ProjectMRenderer>(config, std::move(events));
+	renderer->setAudio(tap);
+	renderer->setActive(showing);
+	activeSinceNs = os_gettime_ns();
+	if (current >= 0) {
+		load(current);
+	}
+}
+
+void Milkdrop::load(int index)
+{
+	if (index < 0 || index >= (int)folder.paths.size() || !renderer) {
+		return;
+	}
+	current = index;
+	sinceSwitch = 0.0;
+	barsSinceSwitch = 0;
+	const std::string &path = folder.paths[(size_t)index];
+	// On disk before projectM sees it: if it takes OBS down, it is blocked
+	// at the next start.
+	PresetLibrary::instance().beginLoad(path);
+	renderer->loadPreset(path, smooth);
+	blog(LOG_INFO, "%s '%s' -> %s", kLog, obs_source_get_name(source), folder.names[(size_t)index].c_str());
+}
+
+void Milkdrop::step(int direction)
+{
+	const int index = direction < 0 ? picker.previous(current) : picker.next(current);
+	if (index < 0) {
+		return;
+	}
+	load(index);
+}
+
+// --- Graphics thread ---------------------------------------------------------------
+
+void Milkdrop::tick(float seconds)
+{
+	std::lock_guard lock(mutex);
+	if (folder.paths.empty()) {
+		return;
+	}
+	sinceAttach += seconds;
+	if (tap && sinceAttach >= 1.0) {
+		sinceAttach = 0.0;
+		tap->ensureAttached();
+	}
+	// Hidden: no rendering, and no preset changes (each one is a load and a
+	// journal write); it carries on where it was when shown again.
+	if (!showing) {
+		return;
+	}
+	if (!renderer) {
+		makeRenderer();
+		if (current < 0) {
+			step(1);
+		}
+	}
+
+	renderer->requestFrame();
+
+	// A render thread that stopped answering: leave it behind, block what
+	// it was loading or rendering, and start over.
+	const uint64_t now = os_gettime_ns();
+	const uint64_t last = std::max(renderer->heartbeatNs(), activeSinceNs);
+	if (renderer->error().empty() && now > last + kHangNs) {
+		const std::string stuck = renderer->currentPreset();
+		blog(LOG_ERROR, "%s '%s': the renderer stopped responding; starting a new one", kLog,
+		     obs_source_get_name(source));
+		const std::string path = current >= 0 ? folder.paths[(size_t)current] : stuck;
+		PresetLibrary::instance().block(path, "projectM hung on it");
+		renderer->abandon();
+		renderer.reset();
+		applyBlocked();
+		const int next = picker.next(current);
+		current = -1;
+		makeRenderer();
+		load(next);
+		return;
+	}
+
+	if (flags->reblock.exchange(false)) {
+		applyBlocked();
+	}
+	if (flags->advance.exchange(false)) {
+		step(1);
+		return;
+	}
+	if (const int m = manual.exchange(0)) {
+		step(m);
+		return;
+	}
+
+	sinceSwitch += seconds;
+	barsSinceSwitch += bars.exchange(0);
+	if ((switchMode == Switch::Bars && barsSinceSwitch >= switchBars) ||
+	    (switchMode == Switch::Seconds && sinceSwitch >= switchSeconds)) {
+		step(1);
+	}
+}
+
+void Milkdrop::render()
+{
+	std::lock_guard lock(mutex);
+	if (renderer && renderer->takeFrame(frame)) {
+		if (texture && (gs_texture_get_width(texture) != frame.width ||
+				gs_texture_get_height(texture) != frame.height)) {
+			gs_texture_destroy(texture);
+			texture = nullptr;
+		}
+		if (!texture) {
+			texture = gs_texture_create(frame.width, frame.height, GS_RGBA, 1, nullptr, GS_DYNAMIC);
+		}
+		if (texture) {
+			gs_texture_set_image(texture, frame.pixels.data(), frame.width * 4, false);
+		}
+	}
+	if (!texture) {
+		return;
+	}
+	gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_OPAQUE);
+	gs_effect_set_texture(gs_effect_get_param_by_name(effect, "image"), texture);
+	while (gs_effect_loop(effect, "Draw")) {
+		// Rows arrive bottom first (OpenGL).
+		gs_draw_sprite(texture, GS_FLIP_V, width, height);
+	}
+}
+
+// --- OBS callbacks -----------------------------------------------------------------
+
+void onBar(void *data, calldata_t *)
+{
+	static_cast<Milkdrop *>(data)->bars.fetch_add(1);
+}
+
+const char *getName(void *)
+{
+	return "MilkDrop Visualizer";
+}
+
+void getDefaults(obs_data_t *settings)
+{
+	obs_video_info video = {};
+	if (obs_get_video_info(&video)) {
+		obs_data_set_default_int(settings, kWidth, video.base_width);
+		obs_data_set_default_int(settings, kHeight, video.base_height);
+	} else {
+		obs_data_set_default_int(settings, kWidth, 1280);
+		obs_data_set_default_int(settings, kHeight, 720);
+	}
+	obs_data_set_default_string(settings, kFolder, PresetLibrary::openDropPresetDir().c_str());
+	obs_data_set_default_string(settings, kAudio, AudioBus::mixKey(1).c_str());
+	obs_data_set_default_int(settings, kSwitch, (int)Switch::Bars);
+	obs_data_set_default_int(settings, kSwitchBars, 8);
+	obs_data_set_default_int(settings, kSwitchSeconds, 20);
+	obs_data_set_default_int(settings, kOrder, (int)PresetPicker::Order::Shuffle);
+	obs_data_set_default_bool(settings, kSmooth, true);
+	obs_data_set_default_double(settings, kSoftCut, 2.0);
+	obs_data_set_default_bool(settings, kSkipScanned, true);
+}
+
+void update(void *data, obs_data_t *settings)
+{
+	auto *m = static_cast<Milkdrop *>(data);
+	const uint32_t width = (uint32_t)std::clamp<long long>(obs_data_get_int(settings, kWidth), 16, 7680);
+	const uint32_t height = (uint32_t)std::clamp<long long>(obs_data_get_int(settings, kHeight), 16, 4320);
+	const double softCut = std::clamp(obs_data_get_double(settings, kSoftCut), 0.0, 30.0);
+	const std::string root = obs_data_get_string(settings, kFolder);
+	const bool skipScanned = obs_data_get_bool(settings, kSkipScanned);
+
+	std::lock_guard lock(m->mutex);
+	m->switchMode = (Switch)std::clamp<long long>(obs_data_get_int(settings, kSwitch), 0, 2);
+	m->switchBars = (int)std::clamp<long long>(obs_data_get_int(settings, kSwitchBars), 1, 256);
+	m->switchSeconds = (double)std::clamp<long long>(obs_data_get_int(settings, kSwitchSeconds), 1, 3600);
+	m->picker.setOrder((PresetPicker::Order)std::clamp<long long>(obs_data_get_int(settings, kOrder), 0, 1));
+	m->picker.setSeed(os_gettime_ns());
+	m->smooth = obs_data_get_bool(settings, kSmooth);
+
+	bool rebuild = width != m->width || height != m->height || softCut != m->softCut;
+	m->width = width;
+	m->height = height;
+	m->softCut = softCut;
+
+	if (root != m->folder.root || skipScanned != m->skipScanned || m->folder.paths.empty()) {
+		m->skipScanned = skipScanned;
+		std::string last = obs_data_get_string(settings, kLastPreset);
+		if (m->current >= 0 && m->current < (int)m->folder.names.size()) {
+			last = m->folder.names[(size_t)m->current];
+		}
+		m->folder = PresetLibrary::scanFolder(root);
+		m->picker.setPresets(m->folder.names);
+		m->applyBlocked();
+		m->current = m->picker.indexOf(last);
+		if (m->current >= 0 && m->picker.blocked(last)) {
+			m->current = -1;
+		}
+		rebuild = true;
+
+		size_t thumbs = 0, fromOpenDrop = 0;
+		PresetLibrary &library = PresetLibrary::instance();
+		for (const std::string &name : m->folder.names) {
+			const std::string file = library.thumbnailFile(m->folder.root, name);
+			if (!file.empty()) {
+				++thumbs;
+				fromOpenDrop += file != library.ownThumbnailFile(m->folder.root, name);
+			}
+		}
+		blog(LOG_INFO, "%s %zu of %zu presets in '%s' have a thumbnail (%zu from OpenDrop VJ's cache)", kLog,
+		     thumbs, m->folder.names.size(), m->folder.root.c_str(), fromOpenDrop);
+	}
+
+	const std::string audioKey = obs_data_get_string(settings, kAudio);
+	if (audioKey != m->audioKey) {
+		m->audioKey = audioKey;
+		m->tap = AudioBus::acquire(audioKey);
+		if (m->renderer) {
+			m->renderer->setAudio(m->tap);
+		}
+	}
+	if (rebuild && m->renderer) {
+		m->renderer.reset(); // made again on the next tick
+	}
+}
+
+void *create(obs_data_t *settings, obs_source_t *source)
+{
+	auto *m = new Milkdrop();
+	m->source = source;
+	update(m, settings);
+	signal_handler_connect(obs_get_signal_handler(), "pm_tempo_bar", onBar, m);
+	return m;
+}
+
+void destroy(void *data)
+{
+	auto *m = static_cast<Milkdrop *>(data);
+	signal_handler_disconnect(obs_get_signal_handler(), "pm_tempo_bar", onBar, m);
+	{
+		std::lock_guard lock(m->mutex);
+		m->renderer.reset();
+	}
+	obs_enter_graphics();
+	if (m->texture) {
+		gs_texture_destroy(m->texture);
+	}
+	obs_leave_graphics();
+	delete m;
+}
+
+void save(void *data, obs_data_t *settings)
+{
+	auto *m = static_cast<Milkdrop *>(data);
+	std::lock_guard lock(m->mutex);
+	if (m->current >= 0 && m->current < (int)m->folder.names.size()) {
+		obs_data_set_string(settings, kLastPreset, m->folder.names[(size_t)m->current].c_str());
+	}
+}
+
+void show(void *data)
+{
+	auto *m = static_cast<Milkdrop *>(data);
+	std::lock_guard lock(m->mutex);
+	m->showing = true;
+	m->activeSinceNs = os_gettime_ns();
+	if (m->renderer) {
+		m->renderer->setActive(true);
+	}
+}
+
+void hide(void *data)
+{
+	auto *m = static_cast<Milkdrop *>(data);
+	std::lock_guard lock(m->mutex);
+	m->showing = false;
+	if (m->renderer) {
+		m->renderer->setActive(false);
+	}
+}
+
+void videoTick(void *data, float seconds)
+{
+	static_cast<Milkdrop *>(data)->tick(seconds);
+}
+
+void videoRender(void *data, gs_effect_t *)
+{
+	static_cast<Milkdrop *>(data)->render();
+}
+
+uint32_t getWidth(void *data)
+{
+	return static_cast<Milkdrop *>(data)->width;
+}
+
+uint32_t getHeight(void *data)
+{
+	return static_cast<Milkdrop *>(data)->height;
+}
+
+// --- Properties --------------------------------------------------------------------
+
+bool onNext(obs_properties_t *, obs_property_t *, void *data)
+{
+	static_cast<Milkdrop *>(data)->manual = 1;
+	return false;
+}
+
+bool onPrevious(obs_properties_t *, obs_property_t *, void *data)
+{
+	static_cast<Milkdrop *>(data)->manual = -1;
+	return false;
+}
+
+bool onUnblock(obs_properties_t *, obs_property_t *, void *data)
+{
+	auto *m = static_cast<Milkdrop *>(data);
+	PresetLibrary::instance().clearBlocked();
+	m->flags->reblock = true;
+	return false;
+}
+
+bool onRenderPreviews(obs_properties_t *, obs_property_t *, void *data)
+{
+	auto *m = static_cast<Milkdrop *>(data);
+	std::lock_guard lock(m->mutex);
+	PresetLibrary &library = PresetLibrary::instance();
+	std::vector<PreviewRenderer::Job> jobs;
+	for (size_t i = 0; i < m->folder.names.size(); ++i) {
+		const std::string &name = m->folder.names[i];
+		if (m->picker.blocked(name)) {
+			continue;
+		}
+		PreviewRenderer::Job job;
+		job.presetPath = m->folder.paths[i];
+		if (library.thumbnailFile(m->folder.root, name).empty()) {
+			job.thumbPath = library.ownThumbnailFile(m->folder.root, name);
+		}
+		if (library.previewFile(m->folder.root, name).empty()) {
+			job.stripPath = library.ownPreviewFile(m->folder.root, name);
+		}
+		if (!job.thumbPath.empty() || !job.stripPath.empty()) {
+			jobs.push_back(std::move(job));
+		}
+	}
+	blog(LOG_INFO, "%s rendering %zu missing thumbnails and previews", kLog, jobs.size());
+	if (jobs.empty()) {
+		return false;
+	}
+	if (!previews) {
+		PreviewRenderer::Events events;
+		events.started = [](const PreviewRenderer::Job &job) { PresetLibrary::instance().beginLoad(job.presetPath); };
+		events.finished = [](const PreviewRenderer::Job &job, bool ok, const std::string &why) {
+			if (ok) {
+				PresetLibrary::instance().endLoad(job.presetPath);
+			} else {
+				PresetLibrary::instance().block(job.presetPath, "rendering its preview: " + why);
+			}
+		};
+		events.idle = []() { blog(LOG_INFO, "%s previews: done", kLog); };
+		previews = std::make_unique<PreviewRenderer>(std::vector<std::string>{m->folder.root}, std::move(events));
+	}
+	previews->enqueue(std::move(jobs));
+	return false;
+}
+
+obs_properties_t *getProperties(void *data)
+{
+	auto *m = static_cast<Milkdrop *>(data);
+	obs_properties_t *props = obs_properties_create();
+
+	obs_properties_add_path(props, kFolder, "Preset folder", OBS_PATH_DIRECTORY, nullptr,
+				m && !m->folder.root.empty() ? m->folder.root.c_str() : nullptr);
+
+	obs_property_t *audio = obs_properties_add_list(props, kAudio, "Audio", OBS_COMBO_TYPE_LIST,
+							OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(audio, "None", "");
+	for (int track = 1; track <= MAX_AUDIO_MIXES; ++track) {
+		const std::string label = "Output mix (track " + std::to_string(track) + ")";
+		obs_property_list_add_string(audio, label.c_str(), AudioBus::mixKey(track).c_str());
+	}
+	obs_enum_sources(
+		[](void *param, obs_source_t *source) {
+			if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) {
+				obs_property_list_add_string(static_cast<obs_property_t *>(param),
+							     obs_source_get_name(source),
+							     AudioBus::sourceKey(obs_source_get_uuid(source)).c_str());
+			}
+			return true;
+		},
+		audio);
+	obs_property_set_long_description(audio, "What the visualizer reacts to: everything OBS outputs on a "
+						 "track, or one audio source.");
+
+	obs_property_t *mode = obs_properties_add_list(props, kSwitch, "Change preset", OBS_COMBO_TYPE_LIST,
+						       OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(mode, "By hand", (int)Switch::Off);
+	obs_property_list_add_int(mode, "Every few bars (Tempo clock)", (int)Switch::Bars);
+	obs_property_list_add_int(mode, "Every few seconds", (int)Switch::Seconds);
+	obs_properties_add_int(props, kSwitchBars, "Bars", 1, 256, 1);
+	obs_properties_add_int(props, kSwitchSeconds, "Seconds", 1, 3600, 1);
+	obs_property_t *order = obs_properties_add_list(props, kOrder, "Order", OBS_COMBO_TYPE_LIST,
+							OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(order, "In order", (int)PresetPicker::Order::Sequential);
+	obs_property_list_add_int(order, "Shuffle", (int)PresetPicker::Order::Shuffle);
+	obs_properties_add_bool(props, kSmooth, "Blend into the next preset");
+	obs_properties_add_float(props, kSoftCut, "Blend seconds", 0.0, 30.0, 0.1);
+
+	obs_properties_add_bool(props, kSkipScanned, "Skip presets OpenDrop VJ's library scan found broken, black or frozen");
+	obs_properties_add_int(props, kWidth, "Width", 16, 7680, 1);
+	obs_properties_add_int(props, kHeight, "Height", 16, 4320, 1);
+
+	obs_properties_add_button2(props, "next", "Next preset", onNext, data);
+	obs_properties_add_button2(props, "previous", "Previous preset", onPrevious, data);
+	obs_properties_add_button2(props, "render_previews", "Render missing thumbnails and previews", onRenderPreviews, data);
+	const std::string unblock =
+		"Unblock presets that crashed or failed (" + std::to_string(PresetLibrary::instance().blockedCount()) + ")";
+	obs_properties_add_button2(props, "unblock", unblock.c_str(), onUnblock, data);
+	return props;
+}
+
+} // namespace
+
+void registerMilkdropSource()
+{
+	obs_source_info info = {};
+	info.id = kId;
+	info.type = OBS_SOURCE_TYPE_INPUT;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
+	info.get_name = getName;
+	info.create = create;
+	info.destroy = destroy;
+	info.update = update;
+	info.get_defaults = getDefaults;
+	info.get_properties = getProperties;
+	info.save = save;
+	info.show = show;
+	info.hide = hide;
+	info.video_tick = videoTick;
+	info.video_render = videoRender;
+	info.get_width = getWidth;
+	info.get_height = getHeight;
+	obs_register_source(&info);
+}
+
+void shutdownMilkdrop()
+{
+	previews.reset();
+}
+
+} // namespace pm::viz

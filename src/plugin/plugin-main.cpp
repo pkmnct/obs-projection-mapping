@@ -11,6 +11,7 @@
 #include "plugin/tempo/tempo-dock.hpp"
 #include "plugin/tempo/tempo-service.hpp"
 #include "plugin/clip/clip-source.hpp"
+#include "plugin/visualizer/milkdrop-source.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-hotkey.h>
@@ -253,6 +254,7 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		if (mixer) {
 			mixer->shutdown();
 		}
+		pm::viz::shutdownMilkdrop();
 		pm::tempo::Service::shutdown();
 		pm::render::shutdown();
 		obs_frontend_remove_save_callback(onSave, nullptr);
@@ -295,6 +297,7 @@ bool obs_module_load(void)
 	pm::tempo::Service::startup();
 	pm::tempo::registerBeatModulateFilter();
 	pm::clip::registerSource();
+	pm::viz::registerMilkdropSource();
 
 	auto *mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	controller = new pm::MappingController(mainWindow);

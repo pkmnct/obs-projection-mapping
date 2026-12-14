@@ -73,6 +73,7 @@ endif()
 add_executable(prodj-probe tools/prodj-probe.cpp)
 target_link_libraries(prodj-probe PRIVATE prodj-listener)
 target_sources(projection-core PRIVATE src/core/beat-detect.cpp)
+target_sources(projection-core PRIVATE src/core/visualizer.cpp src/core/visualizer.hpp)
 
 # MIDI input: ports, hot-plug and message parsing on top of libremidi. No
 # OBS or Qt, so it builds (with midi-probe) on any platform.
@@ -108,6 +109,9 @@ if(BUILD_TESTING)
   add_executable(clip-tests tests/clip-tests.cpp)
   target_link_libraries(clip-tests PRIVATE projection-core)
   add_test(NAME clip-tests COMMAND clip-tests)
+  add_executable(visualizer-tests tests/visualizer-tests.cpp)
+  target_link_libraries(visualizer-tests PRIVATE projection-core)
+  add_test(NAME visualizer-tests COMMAND visualizer-tests)
 endif()
 
 if(NOT PM_BUILD_PLUGIN)
@@ -357,6 +361,28 @@ target_link_libraries(
 target_link_libraries(obs-projection-mapping PRIVATE link-session)
 target_link_libraries(obs-projection-mapping PRIVATE prodj-listener)
 target_link_libraries(obs-projection-mapping PRIVATE clip-media)
+
+# The MilkDrop source: libprojectM on an OpenGL context of our own.
+include(cmake/projectm.cmake)
+target_sources(
+  obs-projection-mapping
+  PRIVATE
+    src/plugin/visualizer/audio-bus.cpp
+    src/plugin/visualizer/audio-bus.hpp
+    src/plugin/visualizer/gl-context.hpp
+    src/plugin/visualizer/milkdrop-source.cpp
+    src/plugin/visualizer/milkdrop-source.hpp
+    src/plugin/visualizer/preset-library.cpp
+    src/plugin/visualizer/preset-library.hpp
+    src/plugin/visualizer/projectm-renderer.cpp
+    src/plugin/visualizer/projectm-renderer.hpp
+)
+if(WIN32)
+  target_sources(obs-projection-mapping PRIVATE src/plugin/visualizer/gl-context-windows.cpp)
+else()
+  target_sources(obs-projection-mapping PRIVATE src/plugin/visualizer/gl-context-macos.cpp)
+endif()
+target_link_libraries(obs-projection-mapping PRIVATE pm-projectm)
 
 if(BUILD_TESTING)
   add_executable(layout-store-tests tests/layout-store-tests.cpp)

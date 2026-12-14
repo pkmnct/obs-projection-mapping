@@ -1,0 +1,88 @@
+#pragma once
+
+// What the plugin knows about MilkDrop presets beyond the files: which ones
+// must not be loaded again, and where their thumbnails and previews are.
+// Shared by every MilkDrop source and the preview renderer. Any thread.
+//
+// Bad presets (plugin_config/obs-projection-mapping/milkdrop-presets.json):
+//   blocked   presets that crashed or hung projectM, or that projectM
+//             rejected, with why. Never picked again; the list can be
+//             cleared from a source's properties.
+//   loading   presets being loaded right now: written to disk before the
+//             load and removed once the preset has rendered cleanly for a
+//             while. One still listed at startup was loading when OBS died,
+//             so it is blocked: a crash the in-process guard couldn't catch
+//             still costs only one crash, not one per show.
+//
+// OpenDrop VJ: its library scan (preset-scan.json) and its thumbnail and
+// preview cache are read where it keeps them, for presets under the same
+// folder it scanned, so its renders are reused instead of recomputed.
+// Our own renders go to plugin_config/obs-projection-mapping/milkdrop-cache
+// in the same format.
+
+#include "core/visualizer.hpp"
+
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace pm::viz {
+
+struct PresetFolder {
+	std::string root;                  // absolute, UTF-8
+	std::vector<std::string> names;    // relative to root, without ".milk"
+	std::vector<std::string> paths;    // absolute, same order
+};
+
+class PresetLibrary {
+public:
+	static PresetLibrary &instance();
+
+	// Every .milk file under `root`, sorted by name.
+	static PresetFolder scanFolder(const std::string &root);
+
+	bool blocked(const std::string &path) const;
+	std::set<std::string> blockedPaths() const;
+	void block(const std::string &path, const std::string &why);
+	size_t blockedCount() const;
+	void clearBlocked();
+
+	void beginLoad(const std::string &path);
+	void endLoad(const std::string &path);
+
+	// OpenDrop VJ's verdicts for presets in `folder`, by index; presets it
+	// didn't scan are left out. Empty if it never scanned that folder.
+	std::map<size_t, cache::ScanVerdict> openDropVerdicts(const PresetFolder &folder) const;
+
+	// Cached images for a preset (ours first, then OpenDrop VJ's), or
+	// empty when there is none. `name` is relative to `root`.
+	std::string thumbnailFile(const std::string &root, const std::string &name) const;
+	std::string previewFile(const std::string &root, const std::string &name) const;
+	// Where we write a preset's images.
+	std::string ownThumbnailFile(const std::string &root, const std::string &name) const;
+	std::string ownPreviewFile(const std::string &root, const std::string &name) const;
+
+	// OpenDrop VJ's folders, empty when not found.
+	static std::string openDropCacheDir();
+	static std::string openDropPresetDir();
+
+private:
+	PresetLibrary();
+	void loadLocked();
+	void saveLocked() const;
+	std::string ownCacheDir(const std::string &root) const;
+
+	mutable std::mutex mutex_;
+	std::string file_;
+	std::map<std::string, std::string> blocked_;
+	std::set<std::string> loading_;
+
+	// The scan file, read once.
+	mutable bool scanRead_ = false;
+	mutable std::map<std::string, std::optional<std::pair<double, double>>> scan_;
+};
+
+} // namespace pm::viz
