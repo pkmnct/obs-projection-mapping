@@ -197,14 +197,20 @@ static void testRing()
 	CHECK(ring.readSince(held, out.data(), 16, 100) == 1);
 	CHECK(out[0] == 12);
 
-	// A growing hold-back steps the cursor back instead of stalling.
+	// A growing hold-back pauses the reader; nothing is played twice.
 	uint64_t live = 17;
 	CHECK(ring.readSince(live, out.data(), 16, 4) == 0);
-	CHECK(live == 13);
-	const float l4[1] = {20};
-	ring.write(l4, l4, 1);
+	CHECK(live == 17);
+	const float l4[5] = {20, 21, 22, 23, 24};
+	ring.write(l4, l4, 5); // written 22: head 18
 	CHECK(ring.readSince(live, out.data(), 16, 4) == 1);
-	CHECK(out[0] == 16); // frame 13: replayed, then on
+	CHECK(out[0] == 20); // frame 17: the next one, not a repeat
+	CHECK(live == 18);
+
+	// A cursor from somewhere else starts again from the latest.
+	uint64_t stray = 1000;
+	CHECK(ring.readSince(stray, out.data(), 2) == 2);
+	CHECK(out[2] == 24 && stray == 22);
 }
 
 static void testMeter()

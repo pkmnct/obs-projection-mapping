@@ -168,7 +168,7 @@ InputPanel::InputPanel(QWidget *parent) : QWidget(parent)
 	offset_->setSuffix(" ms");
 	offset_->setToolTip("Positive: visuals react later (the room hears the music after it reaches this input). "
 			    "Negative: the beat clock runs earlier, to make up for projector and display lag; levels "
-			    "cannot run ahead of the audio.");
+			    "cannot run ahead of the audio. Raising it pauses the visuals once, for the time added.");
 	form->addRow("Visual offset", offset_);
 
 	pair_ = new QComboBox;
@@ -244,8 +244,11 @@ void InputPanel::setKey(const std::string &key)
 {
 	// Keeps the feed running while the panel is shown: the meter moves
 	// even before anything else uses the input.
+	// The new one first: re-picking the same input must not close it
+	// (and its device) in between.
+	auto next = Feed::acquire(key);
 	release();
-	feed_ = Feed::acquire(key);
+	feed_ = std::move(next);
 	meterId_ = feed_->openMeter();
 	load();
 	timer_->start();

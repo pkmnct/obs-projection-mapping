@@ -259,13 +259,23 @@ bool Feed::attach()
 		return true;
 	}
 	if (parsed_.kind == KeyKind::LineIn) {
+		bool have;
 		{
 			std::lock_guard lock(sourceMutex_);
-			if (owned_) {
-				return true;
-			}
+			have = owned_ != nullptr;
 		}
-		return createLineIn();
+		if (!have) {
+			return createLineIn();
+		}
+#ifdef __APPLE__
+		// A device that was still opening: its channels may be known now.
+		const uint64_t now = os_gettime_ns();
+		if (!channelsKnown_ && now >= nextChannelsCheckNs_) {
+			nextChannelsCheckNs_ = now + 2 * kSecondNs;
+			applyLineInChannels();
+		}
+#endif
+		return true;
 	}
 	{
 		std::lock_guard lock(sourceMutex_);
@@ -349,9 +359,15 @@ bool Feed::createLineIn()
 // OBS's left and right: inputs 3/4 of a DJ mixer's card come in as 1/2.
 // Windows' WASAPI input has no such map (see the guide); there a pair past
 // 1/2 is picked from what OBS delivers.
+//
+// Runs on the worker (after creating the source, and to re-check a device
+// whose channels were not known yet) and on the UI thread (a new pair):
+// channelsMutex_ keeps the two from updating the source at once, since
+// each update restarts CoreAudio's capture.
 void Feed::applyLineInChannels()
 {
 #ifdef __APPLE__
+	std::lock_guard channels(channelsMutex_);
 	obs_source_t *source = nullptr;
 	{
 		std::lock_guard lock(sourceMutex_);
@@ -362,43 +378,48 @@ void Feed::applyLineInChannels()
 	}
 	const InputConfig config = this->config();
 	const int first = config.channelPair * 2 + 1; // 1-based device channel
-	auto apply = [&](bool map, int right) {
-		obs_data_t *settings = obs_data_create();
-		obs_data_set_string(settings, kDeviceIdKey, parsed_.id.c_str());
-		obs_data_set_bool(settings, "enable_downmix", !map);
-		if (map) {
-			obs_data_set_int(settings, coreAudioChannelSetting(parsed_.id, 1).c_str(), first);
-			obs_data_set_int(settings, coreAudioChannelSetting(parsed_.id, 2).c_str(), right);
-		}
-		obs_source_update(source, settings);
-		obs_data_release(settings);
-	};
-	bool map = config.channelPair >= 0 && parsed_.id != "default";
-	if (map) {
-		apply(true, first + 1);
-		// With the map on, the source lists the device's channels for
-		// each output: count them. A channel past the device's last is
-		// muted by CoreAudio, so a pair it lacks would be silence.
-		int deviceChannels = 0;
-		if (obs_properties_t *props = obs_source_properties(source)) {
-			const std::string name = coreAudioChannelSetting(parsed_.id, 1);
-			if (obs_property_t *list = obs_properties_get(props, name.c_str())) {
-				for (size_t i = 0, n = obs_property_list_item_count(list); i < n; ++i) {
-					if (obs_property_list_item_int(list, i) > 0) {
-						++deviceChannels;
-					}
+
+	// The device's channels, as the source lists them for each output
+	// (filled once its audio unit is up, with or without the map).
+	int deviceChannels = 0;
+	if (obs_properties_t *props = obs_source_properties(source)) {
+		const std::string name = coreAudioChannelSetting(parsed_.id, 1);
+		if (obs_property_t *list = obs_properties_get(props, name.c_str())) {
+			for (size_t i = 0, n = obs_property_list_item_count(list); i < n; ++i) {
+				if (obs_property_list_item_int(list, i) > 0) {
+					++deviceChannels;
 				}
 			}
-			obs_properties_destroy(props);
 		}
-		if (deviceChannels > 0 && first > deviceChannels) {
-			map = false; // back to 1/2; the panel says the pair is missing
-		} else if (deviceChannels > 0 && first + 1 > deviceChannels) {
-			apply(true, first); // an odd last channel on both sides
-		}
+		obs_properties_destroy(props);
 	}
-	if (!map) {
-		apply(false, 0);
+
+	const bool wantMap = config.channelPair >= 0 && parsed_.id != "default";
+	// A channel past the device's last is muted by CoreAudio: map only a
+	// pair the device has. Unknown yet: stay on 1/2 (audible) and look
+	// again later.
+	const bool map = wantMap && deviceChannels > 0 && first <= deviceChannels;
+	const int right = map && first + 1 > deviceChannels ? first : first + 1; // an odd last channel on both sides
+	channelsKnown_ = !wantMap || deviceChannels > 0;
+
+	// Only when it changes: each update restarts the capture.
+	const bool fresh = appliedTo_ != source;
+	if (fresh || map != appliedMap_ || (map && (first != appliedFirst_ || right != appliedRight_))) {
+		if (!(fresh && !map)) { // a new source starts downmixed already
+			obs_data_t *settings = obs_data_create();
+			obs_data_set_string(settings, kDeviceIdKey, parsed_.id.c_str());
+			obs_data_set_bool(settings, "enable_downmix", !map);
+			if (map) {
+				obs_data_set_int(settings, coreAudioChannelSetting(parsed_.id, 1).c_str(), first);
+				obs_data_set_int(settings, coreAudioChannelSetting(parsed_.id, 2).c_str(), right);
+			}
+			obs_source_update(source, settings);
+			obs_data_release(settings);
+		}
+		appliedTo_ = source;
+		appliedMap_ = map;
+		appliedFirst_ = first;
+		appliedRight_ = right;
 	}
 	obs_source_release(source);
 	std::lock_guard lock(configMutex_);
@@ -430,6 +451,12 @@ void Feed::detach()
 		obs_weak_source_release(weak);
 	}
 	if (owned) {
+		{
+			// A new source (another address, or the same one reused)
+			// starts from scratch.
+			std::lock_guard channels(channelsMutex_);
+			appliedTo_ = nullptr;
+		}
 		// Once removed, no callback is running or will run.
 		obs_source_remove_audio_capture_callback(owned, onSourceAudio, this);
 		obs_source_release(owned);
@@ -581,13 +608,14 @@ size_t Feed::read(uint64_t &cursor, const std::function<void(const SpectrumFrame
 	const size_t holdBack = holdBackItems(config().offsetMs, frameSeconds());
 	std::lock_guard lock(ringMutex_);
 	const uint64_t visible = newest_ > holdBack ? newest_ - holdBack : 0;
-	if (cursor > visible) {
-		// The offset grew: step back and replay, rather than stall
-		// until the audio catches up with the cursor.
-		cursor = visible;
-		return 0;
+	if (cursor > newest_) {
+		// Not a cursor of this feed's: start again from the latest.
+		cursor = 0;
 	}
-	if (visible == 0 || cursor == visible) {
+	// A cursor past `visible` (the offset just grew) waits for the audio
+	// to catch up: a short pause, rather than replaying frames (and
+	// firing peaks) a second time.
+	if (visible == 0 || cursor >= visible) {
 		return 0;
 	}
 	uint64_t first = cursor + 1;

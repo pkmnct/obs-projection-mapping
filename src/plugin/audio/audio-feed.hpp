@@ -176,6 +176,14 @@ private:
 	bool mixAttached_ = false;
 	uint64_t nextLineInTryNs_ = 0;
 
+	// macOS channel map of a line-in (applyLineInChannels).
+	std::mutex channelsMutex_;
+	const obs_source_t *appliedTo_ = nullptr; // the source the map below was applied to
+	bool appliedMap_ = false;
+	int appliedFirst_ = 0, appliedRight_ = 0;
+	std::atomic<bool> channelsKnown_{true};
+	uint64_t nextChannelsCheckNs_ = 0; // worker only
+
 	// Audio thread: scratch for conditioning.
 	std::vector<float> left_, right_, mono_;
 

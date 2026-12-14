@@ -114,8 +114,10 @@ public:
 	// `cursor` past them. If more than `maxFrames` are waiting only the
 	// newest `maxFrames` are copied (a reader that fell behind skips
 	// ahead), so a new reader (cursor 0) starts with the latest audio. A
-	// cursor past what may be read (the hold-back grew) steps back to it,
-	// so reading carries on without a gap. Returns the frames copied.
+	// cursor past what may be read (the hold-back just grew) waits until
+	// the audio catches up: a pause, not a replay. A cursor past
+	// everything written (from another ring) starts again from the
+	// latest. Returns the frames copied.
 	size_t readSince(uint64_t &cursor, float *out, size_t maxFrames, size_t holdBack = 0) const;
 	uint64_t written() const;
 	size_t capacity() const { return capacity_; }
