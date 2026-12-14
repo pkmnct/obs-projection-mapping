@@ -239,7 +239,8 @@ bool beginTarget(gs_texrender_t *t, uint32_t cx, uint32_t cy, gs_color_space spa
 }
 
 // Shader blends silently show as Normal when OBS renders the scene itself;
-// say why, once per cause until it clears.
+// say why, once per cause for the life of the filter (never re-armed, so
+// passes that disagree cannot make it log every frame).
 void warnOnce(Compositor *c, int cause, const char *why)
 {
 	if (!(c->warned & cause)) {
@@ -259,14 +260,16 @@ void render(void *data, gs_effect_t *)
 		obs_source_skip_video_filter(c->self);
 		return;
 	}
-	const bool supported = c->effect && scene && gs_get_linear_srgb() &&
-			       (space == GS_CS_SRGB || space == GS_CS_SRGB_16F);
-	if (!supported) {
+	if (!c->effect || !scene) {
+		warnOnce(c, 4, "the blend effect did not load or this filter is not on a scene");
+		obs_source_skip_video_filter(c->self);
+		return;
+	}
+	if (!gs_get_linear_srgb() || (space != GS_CS_SRGB && space != GS_CS_SRGB_16F)) {
 		warnOnce(c, 1, "the canvas is HDR or the pass is not linear");
 		obs_source_skip_video_filter(c->self);
 		return;
 	}
-	c->warned &= ~1;
 
 	std::vector<Layer> layers;
 	Collect col{c, &layers, {}, false, false};
@@ -286,8 +289,6 @@ void render(void *data, gs_effect_t *)
 	const uint32_t cx = obs_source_get_width(parent), cy = obs_source_get_height(parent);
 	if (col.anyShader && col.unsupported) {
 		warnOnce(c, 2, "a channel item has a crop, scale filter, transition or sRGB-off blend method");
-	} else {
-		c->warned &= ~2;
 	}
 	if (!col.anyShader || col.unsupported || !cx || !cy) {
 		for (Layer &l : layers) {
