@@ -217,6 +217,7 @@ Files:
     - blocked list and crash journal;
     - OpenDrop VJ scan and cache lookup.
   - `milkdrop-source.*`: the source itself (`pm_milkdrop_source`).
+  - `preset-browser-dock.*`: the MilkDrop Presets dock (below).
 
 ### Source settings
 
@@ -231,6 +232,19 @@ Files:
 | Size | width × height |
 
 Buttons: Next, Previous, Render missing thumbnails and previews, Unblock. The last preset is saved with the scene collection.
+
+### Preset browser dock
+
+**MilkDrop Presets** (Docks menu) browses the folder of one MilkDrop source, picked from a list at the top when there are several. It works like OpenDrop VJ's preset browser:
+
+- **Grid:** the presets as thumbnails with names, read when scrolled into view. Thumbnails come from our cache or OpenDrop VJ's. Presets without one show "no preview" until *Render missing thumbnails and previews* has run. A slider sets the size.
+- **Finding presets:** a search box (every word must appear in the preset's path) and a subfolder list, which includes every level.
+- **Hover:** the preset's animated preview strip plays, when one is cached.
+- **Playing:** double-click or Enter plays a preset on the chosen source. ⏮/⏭ step it. The playing preset has a green frame.
+- **Blocked presets:** they get a red BLOCKED overlay, and presets with a crash strike get an amber badge. The tooltip says why. The context menu unblocks one (`PresetLibrary::unblock`). Playing a blocked preset asks first.
+- **Favourites:** F or the context menu marks one with ★, and the ★ button shows only favourites. ⊘ hides blocked presets. Favourites, the chosen source and the size are kept in `milkdrop-favourites.json`.
+
+The dock talks to the source only through procedures on its proc handler: `load_preset(in string path)`, `step(in int direction)`, `refresh_blocked()` and `current_preset(out string path, out string folder)`. The source applies a requested preset on its next tick, so it plays only while the source is showing. The dock polls `current_preset` twice a second, and scans the folder on a worker thread.
 
 ### Verified in the development OBS
 

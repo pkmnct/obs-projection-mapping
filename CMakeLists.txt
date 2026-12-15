@@ -374,6 +374,8 @@ target_sources(
     src/plugin/visualizer/audio-bus.hpp
     src/plugin/visualizer/milkdrop-source.cpp
     src/plugin/visualizer/milkdrop-source.hpp
+    src/plugin/visualizer/preset-browser-dock.cpp
+    src/plugin/visualizer/preset-browser-dock.hpp
     src/plugin/visualizer/preset-library.cpp
     src/plugin/visualizer/preset-library.hpp
     src/plugin/visualizer/projectm-engine.hpp

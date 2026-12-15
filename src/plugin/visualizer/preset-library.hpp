@@ -60,6 +60,17 @@ public:
 	size_t suspectCount() const;
 	size_t blockedCount() const;
 	void clearBlocked();
+	// One preset's standing, for the preset browser: blocked (with why),
+	// or how many strikes it has (with the latest why).
+	struct Standing {
+		bool blocked = false;
+		int strikes = 0;
+		std::string why;
+	};
+	// Every preset that is blocked or has strikes, by path.
+	std::map<std::string, Standing> troubled() const;
+	// Unblocks one preset and forgets its strikes.
+	void unblock(const std::string &path);
 
 	void beginLoad(const std::string &path);
 	void endLoad(const std::string &path);

@@ -107,6 +107,7 @@ struct Milkdrop {
 	double sinceAttach = 0.0;
 	std::atomic<int> bars{0}; // from pm_tempo_bar
 	std::atomic<int> manual{0}; // +1 next, -1 previous (properties buttons)
+	std::string requested;      // a preset asked for by path (load_preset)
 
 	RendererFrame frame;
 	gs_texture_t *texture = nullptr;
@@ -347,6 +348,14 @@ void Milkdrop::tick(float seconds)
 		step(m);
 		return;
 	}
+	if (!requested.empty()) {
+		const auto it = std::find(folder.paths.begin(), folder.paths.end(), requested);
+		requested.clear();
+		if (it != folder.paths.end()) {
+			load((int)(it - folder.paths.begin()));
+		}
+		return;
+	}
 
 	sinceSwitch += seconds;
 	barsSinceSwitch += bars.exchange(0);
@@ -508,11 +517,51 @@ void update(void *data, obs_data_t *settings)
 	}
 }
 
+// Procedures for the preset browser dock (preset-browser-dock.cpp), on the
+// source's proc handler. Any thread.
+//   load_preset(in string path)   plays that preset next (a path from the
+//                                 source's folder, as scanFolder gives it)
+//   step(in int direction)        next (+1) or previous (-1) preset
+//   refresh_blocked()             re-reads the blocked presets
+//   current_preset(out string path, out string folder)
+void procLoadPreset(void *data, calldata_t *cd)
+{
+	auto *m = static_cast<Milkdrop *>(data);
+	const char *path = calldata_string(cd, "path");
+	std::lock_guard lock(m->mutex);
+	m->requested = path ? path : "";
+	m->flags->reblock = true; // it may have just been unblocked
+}
+
+void procStep(void *data, calldata_t *cd)
+{
+	static_cast<Milkdrop *>(data)->manual = calldata_int(cd, "direction") < 0 ? -1 : 1;
+}
+
+void procRefreshBlocked(void *data, calldata_t *)
+{
+	static_cast<Milkdrop *>(data)->flags->reblock = true;
+}
+
+void procCurrentPreset(void *data, calldata_t *cd)
+{
+	auto *m = static_cast<Milkdrop *>(data);
+	std::lock_guard lock(m->mutex);
+	const bool known = m->current >= 0 && m->current < (int)m->folder.paths.size();
+	calldata_set_string(cd, "path", known ? m->folder.paths[(size_t)m->current].c_str() : "");
+	calldata_set_string(cd, "folder", m->folder.root.c_str());
+}
+
 void *create(obs_data_t *settings, obs_source_t *source)
 {
 	auto *m = new Milkdrop();
 	m->source = source;
 	update(m, settings);
+	proc_handler_t *procs = obs_source_get_proc_handler(source);
+	proc_handler_add(procs, "void load_preset(in string path)", procLoadPreset, m);
+	proc_handler_add(procs, "void step(in int direction)", procStep, m);
+	proc_handler_add(procs, "void refresh_blocked()", procRefreshBlocked, m);
+	proc_handler_add(procs, "void current_preset(out string path, out string folder)", procCurrentPreset, m);
 	signal_handler_connect(obs_get_signal_handler(), "pm_tempo_bar", onBar, m);
 	return m;
 }

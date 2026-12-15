@@ -270,6 +270,34 @@ void PresetLibrary::clearBlocked()
 	write(snapshot);
 }
 
+std::map<std::string, PresetLibrary::Standing> PresetLibrary::troubled() const
+{
+	std::lock_guard lock(mutex_);
+	std::map<std::string, Standing> result;
+	for (const auto &[path, why] : blocked_) {
+		result[path] = {true, 0, why};
+	}
+	for (const auto &[path, entry] : strikes_) {
+		result.try_emplace(path, Standing{false, entry.count, entry.why});
+	}
+	return result;
+}
+
+void PresetLibrary::unblock(const std::string &path)
+{
+	Snapshot snapshot;
+	{
+		std::lock_guard lock(mutex_);
+		const size_t erased = blocked_.erase(path) + strikes_.erase(path);
+		if (erased == 0) {
+			return;
+		}
+		snapshot = snapshotLocked();
+	}
+	write(snapshot);
+	blog(LOG_INFO, "%s unblocked '%s'", kLog, path.c_str());
+}
+
 void PresetLibrary::beginLoad(const std::string &path)
 {
 	Snapshot snapshot;
