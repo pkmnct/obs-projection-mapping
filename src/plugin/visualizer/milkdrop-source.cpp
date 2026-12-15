@@ -107,7 +107,18 @@ struct Milkdrop {
 	double sinceAttach = 0.0;
 	std::atomic<int> bars{0}; // from pm_tempo_bar
 	std::atomic<int> manual{0}; // +1 next, -1 previous (properties buttons)
-	std::string requested;      // a preset asked for by path (load_preset)
+	bool cued = false;          // current was picked while hidden: load it when shown
+	// The preset browser's procedures (see procLoadPreset) use dockMutex,
+	// never `mutex`, which the graphics thread holds through a tick.
+	struct Published {
+		std::string path, folder;
+		bool showing = false;
+	};
+	std::mutex dockMutex;
+	std::string requested; // under dockMutex: a preset asked for by path
+	Published published;   // under dockMutex: copied out at the end of each tick
+	void publish();
+	int takeRequested(); // the index of `requested`, or -1; clears it
 
 	RendererFrame frame;
 	gs_texture_t *texture = nullptr;
@@ -191,6 +202,7 @@ void Milkdrop::makeRenderer()
 	renderer->setActive(showing);
 	activeSinceNs = os_gettime_ns();
 	if (current >= 0) {
+		cued = false;
 		load(current);
 	}
 }
@@ -220,10 +232,48 @@ void Milkdrop::step(int direction)
 
 // --- Graphics thread ---------------------------------------------------------------
 
+void Milkdrop::publish()
+{
+	Published now;
+	if (current >= 0 && current < (int)folder.paths.size()) {
+		now.path = folder.paths[(size_t)current];
+	}
+	now.folder = folder.root;
+	now.showing = showing;
+	std::lock_guard lock(dockMutex);
+	if (now.path != published.path || now.folder != published.folder || now.showing != published.showing) {
+		published = std::move(now);
+	}
+}
+
+int Milkdrop::takeRequested()
+{
+	std::string path;
+	{
+		std::lock_guard lock(dockMutex);
+		path.swap(requested);
+	}
+	if (path.empty()) {
+		return -1;
+	}
+	const auto it = std::find(folder.paths.begin(), folder.paths.end(), path);
+	if (it == folder.paths.end()) {
+		blog(LOG_WARNING, "%s '%s': not playing '%s': it is not in the source's preset folder", kLog,
+		     obs_source_get_name(source), path.c_str());
+		return -1;
+	}
+	return (int)(it - folder.paths.begin());
+}
+
 void Milkdrop::tick(float seconds)
 {
 	std::lock_guard lock(mutex);
+	struct PublishOnExit {
+		Milkdrop *m;
+		~PublishOnExit() { m->publish(); }
+	} publishOnExit{this};
 	if (folder.paths.empty()) {
+		takeRequested(); // logged and dropped
 		return;
 	}
 	sinceAttach += seconds;
@@ -234,6 +284,12 @@ void Milkdrop::tick(float seconds)
 	// Hidden: no rendering, and no preset changes (each one is a load and a
 	// journal write); it carries on where it was when shown again.
 	if (!showing) {
+		// A preset picked while hidden is cued: it becomes the current one
+		// now, and is loaded once the source is shown.
+		if (const int index = takeRequested(); index >= 0) {
+			current = index;
+			cued = true;
+		}
 		return;
 	}
 	if (waiting) {
@@ -348,12 +404,14 @@ void Milkdrop::tick(float seconds)
 		step(m);
 		return;
 	}
-	if (!requested.empty()) {
-		const auto it = std::find(folder.paths.begin(), folder.paths.end(), requested);
-		requested.clear();
-		if (it != folder.paths.end()) {
-			load((int)(it - folder.paths.begin()));
-		}
+	if (const int index = takeRequested(); index >= 0) {
+		cued = false;
+		load(index);
+		return;
+	}
+	if (cued) {
+		cued = false;
+		load(current);
 		return;
 	}
 
@@ -520,17 +578,19 @@ void update(void *data, obs_data_t *settings)
 // Procedures for the preset browser dock (preset-browser-dock.cpp), on the
 // source's proc handler. Any thread.
 //   load_preset(in string path)   plays that preset next (a path from the
-//                                 source's folder, as scanFolder gives it)
+//                                 source's folder, as scanFolder gives it);
+//                                 while hidden, cues it for when shown
 //   step(in int direction)        next (+1) or previous (-1) preset
 //   refresh_blocked()             re-reads the blocked presets
-//   current_preset(out string path, out string folder)
+//   current_preset(out string path, out string folder, out bool showing)
+//                                 as of the last tick; never waits on the
+//                                 graphics thread
 void procLoadPreset(void *data, calldata_t *cd)
 {
 	auto *m = static_cast<Milkdrop *>(data);
 	const char *path = calldata_string(cd, "path");
-	std::lock_guard lock(m->mutex);
+	std::lock_guard lock(m->dockMutex);
 	m->requested = path ? path : "";
-	m->flags->reblock = true; // it may have just been unblocked
 }
 
 void procStep(void *data, calldata_t *cd)
@@ -546,10 +606,10 @@ void procRefreshBlocked(void *data, calldata_t *)
 void procCurrentPreset(void *data, calldata_t *cd)
 {
 	auto *m = static_cast<Milkdrop *>(data);
-	std::lock_guard lock(m->mutex);
-	const bool known = m->current >= 0 && m->current < (int)m->folder.paths.size();
-	calldata_set_string(cd, "path", known ? m->folder.paths[(size_t)m->current].c_str() : "");
-	calldata_set_string(cd, "folder", m->folder.root.c_str());
+	std::lock_guard lock(m->dockMutex);
+	calldata_set_string(cd, "path", m->published.path.c_str());
+	calldata_set_string(cd, "folder", m->published.folder.c_str());
+	calldata_set_bool(cd, "showing", m->published.showing);
 }
 
 void *create(obs_data_t *settings, obs_source_t *source)
@@ -561,7 +621,7 @@ void *create(obs_data_t *settings, obs_source_t *source)
 	proc_handler_add(procs, "void load_preset(in string path)", procLoadPreset, m);
 	proc_handler_add(procs, "void step(in int direction)", procStep, m);
 	proc_handler_add(procs, "void refresh_blocked()", procRefreshBlocked, m);
-	proc_handler_add(procs, "void current_preset(out string path, out string folder)", procCurrentPreset, m);
+	proc_handler_add(procs, "void current_preset(out string path, out string folder, out bool showing)", procCurrentPreset, m);
 	signal_handler_connect(obs_get_signal_handler(), "pm_tempo_bar", onBar, m);
 	return m;
 }

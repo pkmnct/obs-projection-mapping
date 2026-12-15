@@ -244,7 +244,11 @@ Buttons: Next, Previous, Render missing thumbnails and previews, Unblock. The la
 - **Blocked presets:** they get a red BLOCKED overlay, and presets with a crash strike get an amber badge. The tooltip says why. The context menu unblocks one (`PresetLibrary::unblock`). Playing a blocked preset asks first.
 - **Favourites:** F or the context menu marks one with ★, and the ★ button shows only favourites. ⊘ hides blocked presets. Favourites, the chosen source and the size are kept in `milkdrop-favourites.json`.
 
-The dock talks to the source only through procedures on its proc handler: `load_preset(in string path)`, `step(in int direction)`, `refresh_blocked()` and `current_preset(out string path, out string folder)`. The source applies a requested preset on its next tick, so it plays only while the source is showing. The dock polls `current_preset` twice a second, and scans the folder on a worker thread.
+The dock talks to the source only through procedures on its proc handler: `load_preset(in string path)`, `step(in int direction)`, `refresh_blocked()` and `current_preset(out string path, out string folder, out bool showing)`. They use a small mutex of their own, never the one OBS's graphics thread holds through a tick, so the dock never waits on rendering. `current_preset` reports the state as of the last tick.
+
+- **Playing:** the source plays a requested preset on its next tick. A preset picked while the source is hidden is cued: it becomes the current preset (green frame, "cued" in the status line) and plays when the source is shown.
+- **Background work:** the dock polls `current_preset` twice a second. It scans folders and reads thumbnails and preview strips on worker threads.
+- **Folder changes:** when the chosen source's folder changes, the grid empties until the new scan is done. A path outside the source's folder is logged and ignored.
 
 ### Verified in the development OBS
 

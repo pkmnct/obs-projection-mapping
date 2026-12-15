@@ -10,6 +10,7 @@
 #include <QApplication>
 #include <QCache>
 #include <QComboBox>
+#include <QCursor>
 #include <QDesktopServices>
 #include <QDir>
 #include <QEvent>
@@ -32,6 +33,7 @@
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScrollBar>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -188,6 +190,30 @@ void refreshEverySource()
 	}
 }
 
+// --- Image files -----------------------------------------------------------------
+
+// Thumbnails and preview strips are read off the UI thread, two at a time.
+QThreadPool *imageLoader()
+{
+	static QThreadPool *pool = [] {
+		auto *p = new QThreadPool(qApp);
+		p->setMaxThreadCount(2);
+		return p;
+	}();
+	return pool;
+}
+
+// `bytes` bytes from `file`, or empty when it is missing or another size.
+QByteArray readExactly(const std::string &file, size_t bytes)
+{
+	QFile f(fromUtf8(file));
+	if (file.empty() || f.size() != (qint64)bytes || !f.open(QIODevice::ReadOnly)) {
+		return {};
+	}
+	QByteArray data = f.readAll();
+	return (size_t)data.size() == bytes ? data : QByteArray();
+}
+
 // --- Model -------------------------------------------------------------------------
 
 class PresetModel : public QAbstractListModel {
@@ -197,6 +223,7 @@ public:
 	void setFolder(PresetFolder folder)
 	{
 		beginResetModel();
+		++generation_;
 		folder_ = std::move(folder);
 		thumbState_.assign(folder_.names.size(), Unknown);
 		thumbs_.clear();
@@ -250,47 +277,58 @@ public:
 		}
 	}
 
-	// Thumbnails are read when first shown; looked up again after reset().
+	// Thumbnails are read when first shown; looked up again after this.
 	void forgetImages()
 	{
+		++generation_;
 		std::fill(thumbState_.begin(), thumbState_.end(), Unknown);
 		thumbs_.clear();
 		allChanged();
 	}
 
+	int generation() const { return generation_; }
+
+	// The thumbnail, or null while it loads (on imageLoader) or when there
+	// is none (thumbnailMissing).
 	const QImage *thumbnail(int row) const
 	{
-		if (row < 0 || row >= (int)thumbState_.size() || thumbState_[(size_t)row] == Missing) {
+		if (row < 0 || row >= (int)thumbState_.size()) {
 			return nullptr;
 		}
 		if (const QImage *image = thumbs_.object(row)) {
 			return image;
 		}
-		const std::string file =
-			PresetLibrary::instance().thumbnailFile(folder_.root, folder_.names[(size_t)row]);
-		QFile f(fromUtf8(file));
-		if (file.empty() || !f.open(QIODevice::ReadOnly)) {
-			thumbState_[(size_t)row] = Missing;
-			return nullptr;
+		const ThumbState state = thumbState_[(size_t)row];
+		if (state == Unknown || state == Found) { // Found: evicted from the cache
+			thumbState_[(size_t)row] = Loading;
+			QPointer<PresetModel> self(const_cast<PresetModel *>(this));
+			const int generation = generation_;
+			const std::string root = folder_.root, name = folder_.names[(size_t)row];
+			imageLoader()->start([self, generation, row, root, name] {
+				const QByteArray bytes = readExactly(PresetLibrary::instance().thumbnailFile(root, name),
+								     cache::kThumbBytes);
+				QMetaObject::invokeMethod(
+					qApp,
+					[self, generation, row, bytes] {
+						if (self && generation == self->generation_) {
+							self->thumbnailRead(row, bytes);
+						}
+					},
+					Qt::QueuedConnection);
+			});
 		}
-		const QByteArray bytes = f.readAll();
-		if ((size_t)bytes.size() != cache::kThumbBytes) {
-			thumbState_[(size_t)row] = Missing;
-			return nullptr;
-		}
-		auto *image = new QImage(cache::kThumbWidth, cache::kThumbHeight, QImage::Format_RGBA8888);
-		std::copy(bytes.constBegin(), bytes.constEnd(), reinterpret_cast<char *>(image->bits()));
-		thumbState_[(size_t)row] = Found;
-		thumbs_.insert(row, image);
-		return thumbs_.object(row);
+		return nullptr;
 	}
 
-	std::string previewFile(int row) const
+	bool thumbnailMissing(int row) const
 	{
-		if (row < 0 || row >= (int)folder_.names.size()) {
-			return {};
-		}
-		return PresetLibrary::instance().previewFile(folder_.root, folder_.names[(size_t)row]);
+		return row >= 0 && row < (int)thumbState_.size() && thumbState_[(size_t)row] == Missing;
+	}
+
+	// The preset's name relative to the folder, for cache lookups.
+	std::string cacheName(int row) const
+	{
+		return row >= 0 && row < (int)folder_.names.size() ? folder_.names[(size_t)row] : std::string();
 	}
 
 	int rowCount(const QModelIndex &parent = {}) const override
@@ -332,9 +370,8 @@ public:
 				      (standing->second.blocked
 					       ? QString("<br><b>Blocked:</b> %1<br>Right-click to unblock it.").arg(why)
 					       : QString("<br><b>%1 crash:</b> %2<br>Blocked after %3.")
-							 .arg(standing->second.strikes)
-							 .arg(why)
-							 .arg(PresetLibrary::kStrikes));
+							 .arg(QString::number(standing->second.strikes), why,
+							      QString::number(PresetLibrary::kStrikes)));
 			}
 			return tip;
 		}
@@ -344,6 +381,19 @@ public:
 	}
 
 private:
+	void thumbnailRead(int row, const QByteArray &bytes)
+	{
+		if (bytes.isEmpty()) {
+			thumbState_[(size_t)row] = Missing;
+		} else {
+			auto *image = new QImage(cache::kThumbWidth, cache::kThumbHeight, QImage::Format_RGBA8888);
+			std::copy(bytes.constBegin(), bytes.constEnd(), reinterpret_cast<char *>(image->bits()));
+			thumbState_[(size_t)row] = Found;
+			thumbs_.insert(row, image);
+		}
+		emit dataChanged(index(row), index(row));
+	}
+
 	void allChanged()
 	{
 		if (!paths_.empty()) {
@@ -351,7 +401,8 @@ private:
 		}
 	}
 
-	enum ThumbState : uint8_t { Unknown, Found, Missing };
+	enum ThumbState : uint8_t { Unknown, Loading, Found, Missing };
+	int generation_ = 0; // bumped when the folder or the images are reset
 
 	PresetFolder folder_;
 	std::vector<QString> paths_, dirs_, baseNames_;
@@ -417,8 +468,9 @@ private:
 
 struct Hover {
 	int row = -1;       // source row
-	QByteArray strip;   // its preview, kPreviewBytes, or empty
+	QByteArray strip;   // its preview, kPreviewBytes, or empty (none, or loading)
 	int frame = 0;
+	int token = 0;      // bumped on every change, to drop stale strip reads
 };
 
 class PresetDelegate : public QStyledItemDelegate {
@@ -454,8 +506,10 @@ public:
 			painter->drawImage(thumb, *image);
 		} else {
 			painter->fillRect(thumb, QColor(40, 40, 44));
-			painter->setPen(QColor(130, 130, 140));
-			painter->drawText(thumb, Qt::AlignCenter, "no preview");
+			if (model_->thumbnailMissing(row)) {
+				painter->setPen(QColor(130, 130, 140));
+				painter->drawText(thumb, Qt::AlignCenter, "no preview");
+			}
 		}
 
 		if (blocked) {
@@ -515,12 +569,14 @@ private:
 class PresetBrowser : public QWidget {
 public:
 	explicit PresetBrowser(QWidget *parent);
-	~PresetBrowser() override { saveSettings(settings_); }
-
 	void shutdown()
 	{
 		poll_.stop();
 		hoverTimer_.stop();
+		if (saveTimer_.isActive()) {
+			saveTimer_.stop();
+			saveSettings(settings_);
+		}
 		stopped_ = true;
 	}
 
@@ -533,10 +589,13 @@ private:
 	void rebuildDirs();
 	void applyFilter();
 	void setHover(int row);
+	void hoverUnderCursor();
 	int sourceRow(const QModelIndex &proxyIndex) const;
-	void play(int row);
-	void unblock(int row);
-	void toggleFavourite(int row);
+	QString pathAt(const QModelIndex &proxyIndex) const;
+	void setFolder(PresetFolder folder);
+	void play(const QString &path);
+	void unblock(const QString &path);
+	void toggleFavourite(const QString &path);
 	void showMenu(const QPoint &pos);
 	void stepSource(int direction);
 
@@ -553,11 +612,14 @@ private:
 	QLabel *status_;
 	QTimer poll_;
 	QTimer hoverTimer_;
+	QTimer saveTimer_; // settings changed by the size slider, saved when it rests
 	Hover hover_;
 	std::vector<SourceRef> sourceList_;
 	QString folderRoot_;   // the folder shown (or being scanned)
 	QString currentPath_;  // the controlled source's preset
 	int scanGeneration_ = 0;
+	bool scanning_ = false;
+	bool sourceShowing_ = true;
 	bool stopped_ = false;
 };
 
@@ -658,7 +720,7 @@ PresetBrowser::PresetBrowser(QWidget *parent) : QWidget(parent), settings_(loadS
 	});
 	connect(previous, &QToolButton::clicked, this, [this] { stepSource(-1); });
 	connect(next, &QToolButton::clicked, this, [this] { stepSource(1); });
-	connect(view_, &QListView::activated, this, [this](const QModelIndex &index) { play(sourceRow(index)); });
+	connect(view_, &QListView::activated, this, [this](const QModelIndex &index) { play(pathAt(index)); });
 	connect(view_, &QListView::customContextMenuRequested, this, [this](const QPoint &pos) { showMenu(pos); });
 	connect(zoom, &QSlider::valueChanged, this, [this](int value) {
 		settings_.zoom = value;
@@ -667,11 +729,15 @@ PresetBrowser::PresetBrowser(QWidget *parent) : QWidget(parent), settings_(loadS
 		view_->setUniformItemSizes(false);
 		view_->setUniformItemSizes(true);
 		view_->doItemsLayout();
+		saveTimer_.start();
 	});
-	connect(zoom, &QSlider::sliderReleased, this, [this] { saveSettings(settings_); });
+	saveTimer_.setSingleShot(true);
+	saveTimer_.setInterval(1000);
+	connect(&saveTimer_, &QTimer::timeout, this, [this] { saveSettings(settings_); });
+	// Scrolling moves tiles under a still cursor.
+	connect(view_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { hoverUnderCursor(); });
 	connect(reload, &QToolButton::clicked, this, [this] {
 		const QString root = folderRoot_;
-		folderRoot_.clear();
 		model_->forgetImages();
 		if (!root.isEmpty()) {
 			scan(root);
@@ -700,6 +766,21 @@ int PresetBrowser::sourceRow(const QModelIndex &proxyIndex) const
 {
 	const QModelIndex index = filter_->mapToSource(proxyIndex);
 	return index.isValid() ? index.row() : -1;
+}
+
+QString PresetBrowser::pathAt(const QModelIndex &proxyIndex) const
+{
+	return proxyIndex.isValid() ? proxyIndex.data(PathRole).toString() : QString();
+}
+
+void PresetBrowser::setFolder(PresetFolder folder)
+{
+	setHover(-1);
+	model_->setFolder(std::move(folder));
+	model_->setCurrent(QString());
+	model_->setCurrent(currentPath_);
+	rebuildDirs();
+	applyFilter();
 }
 
 void PresetBrowser::pollSources()
@@ -731,13 +812,24 @@ void PresetBrowser::pollSources()
 	const QString uuid = sources_->currentData().toString();
 
 	QString path, folder;
+	bool showing = true;
 	callSource(uuid, "current_preset", [](calldata_t *) {},
 		   [&](calldata_t *cd) {
 			   path = QString::fromUtf8(calldata_string(cd, "path"));
 			   folder = QString::fromUtf8(calldata_string(cd, "folder"));
+			   showing = calldata_bool(cd, "showing");
 		   });
-	if (!folder.isEmpty() && folder != folderRoot_) {
-		scan(folder);
+	sourceShowing_ = showing;
+	// The grid only ever shows the folder the chosen source plays from:
+	// presets from another folder would be ignored by it.
+	if (folder != folderRoot_) {
+		folderRoot_ = folder;
+		++scanGeneration_; // a scan still running is for another folder
+		scanning_ = false;
+		setFolder({});
+		if (!folder.isEmpty()) {
+			scan(folder);
+		}
 	}
 	currentPath_ = path;
 	model_->setCurrent(path);
@@ -745,12 +837,23 @@ void PresetBrowser::pollSources()
 
 	if (uuid.isEmpty()) {
 		status_->setText("Add a MilkDrop Visualizer source to browse its presets.");
-	} else if (model_->rowCount() == 0 && !folderRoot_.isEmpty()) {
+		status_->setToolTip(QString());
+	} else if (folderRoot_.isEmpty()) {
+		status_->setText("The source has no preset folder, or it has no presets.");
+		status_->setToolTip(QString());
+	} else if (scanning_) {
 		status_->setText("Scanning " + QDir::toNativeSeparators(folderRoot_) + QString(QChar(0x2026)));
+		status_->setToolTip(QString());
+	} else if (model_->rowCount() == 0) {
+		status_->setText("No presets in " + QDir::toNativeSeparators(folderRoot_));
+		status_->setToolTip(QString());
 	} else {
 		const int row = model_->rowOf(path);
 		const QString now = row >= 0 ? model_->index(row).data().toString() : QString("-");
-		status_->setText(QString("%1 of %2 %3 now: %4").arg(filter_->rowCount()).arg(model_->rowCount()).arg(QChar(0x00B7)).arg(now));
+		status_->setText(QString("%1 of %2 %3 %4: %5")
+					 .arg(QString::number(filter_->rowCount()), QString::number(model_->rowCount()),
+					      QString(QChar(0x00B7)),
+					      showing ? QString("now") : QString("cued (source hidden)"), now));
 		status_->setToolTip(row >= 0 ? QDir::toNativeSeparators(model_->index(row).data(NameRole).toString())
 					     : QString());
 	}
@@ -759,7 +862,7 @@ void PresetBrowser::pollSources()
 // A big folder takes a while: scanned on a worker thread.
 void PresetBrowser::scan(const QString &root)
 {
-	folderRoot_ = root;
+	scanning_ = true;
 	const int generation = ++scanGeneration_;
 	QPointer<PresetBrowser> self(this);
 	QThreadPool::globalInstance()->start([self, root, generation] {
@@ -770,12 +873,8 @@ void PresetBrowser::scan(const QString &root)
 				if (!self || self->stopped_ || generation != self->scanGeneration_) {
 					return;
 				}
-				self->setHover(-1);
-				self->model_->setFolder(std::move(*folder));
-				self->model_->setCurrent(QString());
-				self->model_->setCurrent(self->currentPath_);
-				self->rebuildDirs();
-				self->applyFilter();
+				self->scanning_ = false;
+				self->setFolder(std::move(*folder));
 				blog(LOG_INFO, "%s %d presets in '%s'", kLog, self->model_->rowCount(),
 				     self->model_->folder().root.c_str());
 			},
@@ -823,16 +922,29 @@ void PresetBrowser::setHover(int row)
 	hover_.frame = 0;
 	hover_.strip.clear();
 	hoverTimer_.stop();
+	const int token = ++hover_.token;
 	if (row >= 0) {
-		QFile file(fromUtf8(model_->previewFile(row)));
-		if (file.size() == (qint64)cache::kPreviewBytes && file.open(QIODevice::ReadOnly)) {
-			hover_.strip = file.readAll();
-			if ((size_t)hover_.strip.size() != cache::kPreviewBytes) {
-				hover_.strip.clear();
-			} else {
-				hoverTimer_.start();
+		// Read off the UI thread: sweeping the cursor over the grid would
+		// otherwise read 1.7 MB per tile on it.
+		QPointer<PresetBrowser> self(this);
+		const std::string root = model_->folder().root, name = model_->cacheName(row);
+		imageLoader()->start([self, token, root, name] {
+			const QByteArray strip =
+				readExactly(PresetLibrary::instance().previewFile(root, name), cache::kPreviewBytes);
+			if (strip.isEmpty()) {
+				return;
 			}
-		}
+			QMetaObject::invokeMethod(
+				qApp,
+				[self, token, strip] {
+					if (!self || self->stopped_ || token != self->hover_.token) {
+						return;
+					}
+					self->hover_.strip = strip;
+					self->hoverTimer_.start();
+				},
+				Qt::QueuedConnection);
+		});
 	}
 	for (int r : {before, row}) {
 		const QModelIndex index = r >= 0 ? filter_->mapFromSource(model_->index(r)) : QModelIndex();
@@ -840,6 +952,12 @@ void PresetBrowser::setHover(int row)
 			view_->viewport()->update(view_->visualRect(index));
 		}
 	}
+}
+
+void PresetBrowser::hoverUnderCursor()
+{
+	const QPoint pos = view_->viewport()->mapFromGlobal(QCursor::pos());
+	setHover(view_->viewport()->rect().contains(pos) ? sourceRow(view_->indexAt(pos)) : -1);
 }
 
 bool PresetBrowser::eventFilter(QObject *watched, QEvent *event)
@@ -854,20 +972,20 @@ bool PresetBrowser::eventFilter(QObject *watched, QEvent *event)
 	} else if (watched == view_ && event->type() == QEvent::KeyPress) {
 		const auto *key = static_cast<QKeyEvent *>(event);
 		if (key->key() == Qt::Key_F && key->modifiers() == Qt::NoModifier) {
-			toggleFavourite(sourceRow(view_->currentIndex()));
+			toggleFavourite(pathAt(view_->currentIndex()));
 			return true;
 		}
 	}
 	return QWidget::eventFilter(watched, event);
 }
 
-void PresetBrowser::play(int row)
+void PresetBrowser::play(const QString &path)
 {
+	const int row = model_->rowOf(path);
 	if (row < 0) {
 		return;
 	}
 	const QModelIndex index = model_->index(row);
-	const QString path = index.data(PathRole).toString();
 	if (index.data(BlockedRole).toBool()) {
 		const auto answer = QMessageBox::question(
 			this, "Blocked preset",
@@ -886,6 +1004,8 @@ void PresetBrowser::play(int row)
 		[](calldata_t *) {});
 	if (!sent) {
 		status_->setText("No MilkDrop source to play it on.");
+	} else if (!sourceShowing_) {
+		status_->setText("Cued: the source is hidden, and plays it when shown.");
 	}
 }
 
@@ -896,22 +1016,21 @@ void PresetBrowser::stepSource(int direction)
 		[direction](calldata_t *cd) { calldata_set_int(cd, "direction", direction); }, [](calldata_t *) {});
 }
 
-void PresetBrowser::unblock(int row)
+void PresetBrowser::unblock(const QString &path)
 {
-	if (row < 0) {
+	if (path.isEmpty()) {
 		return;
 	}
-	PresetLibrary::instance().unblock(toUtf8(model_->index(row).data(PathRole).toString()));
+	PresetLibrary::instance().unblock(toUtf8(path));
 	refreshEverySource();
 	model_->setStanding(PresetLibrary::instance().troubled());
 }
 
-void PresetBrowser::toggleFavourite(int row)
+void PresetBrowser::toggleFavourite(const QString &path)
 {
-	if (row < 0) {
+	if (path.isEmpty()) {
 		return;
 	}
-	const QString path = model_->index(row).data(PathRole).toString();
 	if (!settings_.favourites.remove(path)) {
 		settings_.favourites.insert(path);
 	}
@@ -924,21 +1043,21 @@ void PresetBrowser::toggleFavourite(int row)
 
 void PresetBrowser::showMenu(const QPoint &pos)
 {
-	const int row = sourceRow(view_->indexAt(pos));
-	if (row < 0) {
+	// By path, not row: the grid can be rescanned while the menu is open.
+	const QModelIndex index = view_->indexAt(pos);
+	const QString path = pathAt(index);
+	if (path.isEmpty()) {
 		return;
 	}
-	const QModelIndex index = model_->index(row);
 	QMenu menu(this);
-	menu.addAction("Play", this, [this, row] { play(row); });
+	menu.addAction("Play", this, [this, path] { play(path); });
 	menu.addAction(index.data(FavouriteRole).toBool() ? "Remove from favourites" : "Add to favourites", this,
-		       [this, row] { toggleFavourite(row); });
+		       [this, path] { toggleFavourite(path); });
 	if (index.data(BlockedRole).toBool() || index.data(StrikesRole).toInt() > 0) {
 		menu.addAction(index.data(BlockedRole).toBool() ? "Unblock" : "Forget its crash", this,
-			       [this, row] { unblock(row); });
+			       [this, path] { unblock(path); });
 	}
 	menu.addSeparator();
-	const QString path = index.data(PathRole).toString();
 	menu.addAction("Open its folder", this, [path] {
 		QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
 	});
