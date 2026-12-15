@@ -118,7 +118,12 @@ struct Milkdrop {
 	std::string requested; // under dockMutex: a preset asked for by path
 	Published published;   // under dockMutex: copied out at the end of each tick
 	void publish();
-	int takeRequested(); // the index of `requested`, or -1; clears it
+	int takeRequested();
+	// What publish() last saw (graphics thread): it copies only on a change.
+	uint64_t folderGeneration = 0; // bumped when `folder` is replaced
+	int publishedCurrent = -2;
+	uint64_t publishedGeneration = UINT64_MAX;
+	bool publishedShowing = false; // the index of `requested`, or -1; clears it
 
 	RendererFrame frame;
 	gs_texture_t *texture = nullptr;
@@ -202,7 +207,6 @@ void Milkdrop::makeRenderer()
 	renderer->setActive(showing);
 	activeSinceNs = os_gettime_ns();
 	if (current >= 0) {
-		cued = false;
 		load(current);
 	}
 }
@@ -212,6 +216,7 @@ void Milkdrop::load(int index)
 	if (index < 0 || index >= (int)folder.paths.size() || !renderer) {
 		return;
 	}
+	cued = false; // whatever loads now replaces a cued preset
 	current = index;
 	sinceSwitch = 0.0;
 	barsSinceSwitch = 0;
@@ -234,6 +239,12 @@ void Milkdrop::step(int direction)
 
 void Milkdrop::publish()
 {
+	if (current == publishedCurrent && folderGeneration == publishedGeneration && showing == publishedShowing) {
+		return;
+	}
+	publishedCurrent = current;
+	publishedGeneration = folderGeneration;
+	publishedShowing = showing;
 	Published now;
 	if (current >= 0 && current < (int)folder.paths.size()) {
 		now.path = folder.paths[(size_t)current];
@@ -241,9 +252,7 @@ void Milkdrop::publish()
 	now.folder = folder.root;
 	now.showing = showing;
 	std::lock_guard lock(dockMutex);
-	if (now.path != published.path || now.folder != published.folder || now.showing != published.showing) {
-		published = std::move(now);
-	}
+	published = std::move(now);
 }
 
 int Milkdrop::takeRequested()
@@ -284,9 +293,14 @@ void Milkdrop::tick(float seconds)
 	// Hidden: no rendering, and no preset changes (each one is a load and a
 	// journal write); it carries on where it was when shown again.
 	if (!showing) {
-		// A preset picked while hidden is cued: it becomes the current one
-		// now, and is loaded once the source is shown.
-		if (const int index = takeRequested(); index >= 0) {
+		// A preset picked (or stepped to) while hidden is cued: it becomes
+		// the current one now, and is loaded once the source is shown.
+		int index = takeRequested();
+		if (const int m = manual.exchange(0)) {
+			const int from = index >= 0 ? index : current;
+			index = m < 0 ? picker.previous(from) : picker.next(from);
+		}
+		if (index >= 0) {
 			current = index;
 			cued = true;
 		}
@@ -405,12 +419,10 @@ void Milkdrop::tick(float seconds)
 		return;
 	}
 	if (const int index = takeRequested(); index >= 0) {
-		cued = false;
 		load(index);
 		return;
 	}
 	if (cued) {
-		cued = false;
 		load(current);
 		return;
 	}
@@ -541,6 +553,7 @@ void update(void *data, obs_data_t *settings)
 			last = m->folder.names[(size_t)m->current];
 		}
 		m->folder = std::move(*scannedFolder);
+		++m->folderGeneration;
 		m->picker.setPresets(m->folder.names);
 		m->applyBlocked();
 		m->current = m->picker.indexOf(last);

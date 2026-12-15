@@ -47,6 +47,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <set>
@@ -192,14 +193,24 @@ void refreshEverySource()
 
 // --- Image files -----------------------------------------------------------------
 
-// Thumbnails and preview strips are read off the UI thread, two at a time.
-QThreadPool *imageLoader()
+// Thumbnails and preview strips are read off the UI thread, each on a pool
+// of its own so a strip never waits behind a screenful of thumbnails.
+QThreadPool *makePool(int threads)
 {
-	static QThreadPool *pool = [] {
-		auto *p = new QThreadPool(qApp);
-		p->setMaxThreadCount(2);
-		return p;
-	}();
+	auto *pool = new QThreadPool(qApp);
+	pool->setMaxThreadCount(threads);
+	return pool;
+}
+
+QThreadPool *thumbnailLoader()
+{
+	static QThreadPool *pool = makePool(2);
+	return pool;
+}
+
+QThreadPool *stripLoader()
+{
+	static QThreadPool *pool = makePool(1);
 	return pool;
 }
 
@@ -223,7 +234,7 @@ public:
 	void setFolder(PresetFolder folder)
 	{
 		beginResetModel();
-		++generation_;
+		*liveGeneration_ = ++generation_;
 		folder_ = std::move(folder);
 		thumbState_.assign(folder_.names.size(), Unknown);
 		thumbs_.clear();
@@ -280,7 +291,7 @@ public:
 	// Thumbnails are read when first shown; looked up again after this.
 	void forgetImages()
 	{
-		++generation_;
+		*liveGeneration_ = ++generation_;
 		std::fill(thumbState_.begin(), thumbState_.end(), Unknown);
 		thumbs_.clear();
 		allChanged();
@@ -288,7 +299,7 @@ public:
 
 	int generation() const { return generation_; }
 
-	// The thumbnail, or null while it loads (on imageLoader) or when there
+	// The thumbnail, or null while it loads (on thumbnailLoader) or when there
 	// is none (thumbnailMissing).
 	const QImage *thumbnail(int row) const
 	{
@@ -303,8 +314,12 @@ public:
 			thumbState_[(size_t)row] = Loading;
 			QPointer<PresetModel> self(const_cast<PresetModel *>(this));
 			const int generation = generation_;
+			const std::shared_ptr<std::atomic<int>> live = liveGeneration_;
 			const std::string root = folder_.root, name = folder_.names[(size_t)row];
-			imageLoader()->start([self, generation, row, root, name] {
+			thumbnailLoader()->start([self, generation, live, row, root, name] {
+				if (live->load() != generation) {
+					return; // the folder or the images were reset since
+				}
 				const QByteArray bytes = readExactly(PresetLibrary::instance().thumbnailFile(root, name),
 								     cache::kThumbBytes);
 				QMetaObject::invokeMethod(
@@ -403,6 +418,8 @@ private:
 
 	enum ThumbState : uint8_t { Unknown, Loading, Found, Missing };
 	int generation_ = 0; // bumped when the folder or the images are reset
+	// generation_, readable by loader threads: they skip reads gone stale.
+	std::shared_ptr<std::atomic<int>> liveGeneration_ = std::make_shared<std::atomic<int>>(0);
 
 	PresetFolder folder_;
 	std::vector<QString> paths_, dirs_, baseNames_;
@@ -471,6 +488,8 @@ struct Hover {
 	QByteArray strip;   // its preview, kPreviewBytes, or empty (none, or loading)
 	int frame = 0;
 	int token = 0;      // bumped on every change, to drop stale strip reads
+	// token, readable by the loader thread: a strip read gone stale is skipped.
+	std::shared_ptr<std::atomic<int>> liveToken = std::make_shared<std::atomic<int>>(0);
 };
 
 class PresetDelegate : public QStyledItemDelegate {
@@ -618,6 +637,7 @@ private:
 	QString folderRoot_;   // the folder shown (or being scanned)
 	QString currentPath_;  // the controlled source's preset
 	int scanGeneration_ = 0;
+	QString wantedDir_; // the subfolder the user picked, kept across rescans
 	bool scanning_ = false;
 	bool sourceShowing_ = true;
 	bool stopped_ = false;
@@ -710,7 +730,10 @@ PresetBrowser::PresetBrowser(QWidget *parent) : QWidget(parent), settings_(loadS
 	layout->addLayout(bottom);
 
 	connect(search_, &QLineEdit::textChanged, this, [this] { applyFilter(); });
-	connect(dirs_, &QComboBox::currentIndexChanged, this, [this] { applyFilter(); });
+	connect(dirs_, &QComboBox::currentIndexChanged, this, [this] {
+		wantedDir_ = dirs_->currentData().toString(); // only the user's picks: rebuilds block signals
+		applyFilter();
+	});
 	connect(favouritesOnly_, &QToolButton::toggled, this, [this] { applyFilter(); });
 	connect(hideBlocked_, &QToolButton::toggled, this, [this] { applyFilter(); });
 	connect(sources_, &QComboBox::activated, this, [this] {
@@ -884,7 +907,7 @@ void PresetBrowser::scan(const QString &root)
 
 void PresetBrowser::rebuildDirs()
 {
-	const QString selected = dirs_->currentData().toString();
+	const QString &selected = wantedDir_;
 	std::set<QString> all;
 	for (const QString &dir : model_->dirs()) {
 		// Every level, so a parent folder can be picked too.
@@ -923,12 +946,18 @@ void PresetBrowser::setHover(int row)
 	hover_.strip.clear();
 	hoverTimer_.stop();
 	const int token = ++hover_.token;
+	*hover_.liveToken = token;
+	stripLoader()->clear(); // reads for tiles the cursor already left
 	if (row >= 0) {
 		// Read off the UI thread: sweeping the cursor over the grid would
 		// otherwise read 1.7 MB per tile on it.
 		QPointer<PresetBrowser> self(this);
+		const std::shared_ptr<std::atomic<int>> live = hover_.liveToken;
 		const std::string root = model_->folder().root, name = model_->cacheName(row);
-		imageLoader()->start([self, token, root, name] {
+		stripLoader()->start([self, token, live, root, name] {
+			if (live->load() != token) {
+				return;
+			}
 			const QByteArray strip =
 				readExactly(PresetLibrary::instance().previewFile(root, name), cache::kPreviewBytes);
 			if (strip.isEmpty()) {
