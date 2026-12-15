@@ -112,14 +112,19 @@ void PresetLibrary::loadLocked()
 	for (auto it = blocked.begin(); it != blocked.end(); ++it) {
 		blocked_[toUtf8(it.key())] = toUtf8(it.value().toString());
 	}
-	// Still loading when OBS last stopped: the crash we couldn't catch.
+	const QJsonObject strikes = root.value("strikes").toObject();
+	for (auto it = strikes.begin(); it != strikes.end(); ++it) {
+		const QJsonObject entry = it.value().toObject();
+		strikes_[toUtf8(it.key())] = {entry.value("count").toInt(), toUtf8(entry.value("why").toString())};
+	}
+	// Still loading when OBS last stopped: maybe the crash we couldn't
+	// catch (or OBS was killed).
 	const QJsonArray loading = root.value("loading").toArray();
 	for (const QJsonValue &value : loading) {
 		const std::string path = toUtf8(value.toString());
 		if (!path.empty()) {
-			blocked_[path] = "OBS closed or crashed while loading it";
-			blog(LOG_WARNING, "%s '%s' was loading when OBS last stopped; it won't be loaded again", kLog,
-			     path.c_str());
+			blog(LOG_WARNING, "%s '%s' was loading when OBS last stopped", kLog, path.c_str());
+			strikeLocked(path, "OBS closed or crashed while loading it");
 		}
 	}
 	if (!loading.isEmpty()) {
@@ -133,12 +138,20 @@ PresetLibrary::Snapshot PresetLibrary::snapshotLocked()
 	for (const auto &[path, why] : blocked_) {
 		blocked.insert(fromUtf8(path), fromUtf8(why));
 	}
+	QJsonObject strikes;
+	for (const auto &[path, entry] : strikes_) {
+		QJsonObject value;
+		value.insert("count", entry.count);
+		value.insert("why", fromUtf8(entry.why));
+		strikes.insert(fromUtf8(path), value);
+	}
 	QJsonArray loading;
 	for (const std::string &path : loading_) {
 		loading.append(fromUtf8(path));
 	}
 	QJsonObject root;
 	root.insert("blocked", blocked);
+	root.insert("strikes", strikes);
 	root.insert("loading", loading);
 	return {QJsonDocument(root).toJson(QJsonDocument::Indented).toStdString(), ++generation_};
 }
@@ -196,11 +209,53 @@ void PresetLibrary::block(const std::string &path, const std::string &why)
 	{
 		std::lock_guard lock(mutex_);
 		blocked_[path] = why;
+		strikes_.erase(path);
 		loading_.erase(path);
 		snapshot = snapshotLocked();
 	}
 	write(snapshot);
 	blog(LOG_WARNING, "%s blocked '%s': %s", kLog, path.c_str(), why.c_str());
+}
+
+bool PresetLibrary::strikeLocked(const std::string &path, const std::string &why)
+{
+	loading_.erase(path);
+	if (blocked_.count(path)) {
+		return true;
+	}
+	Strikes &entry = strikes_[path];
+	entry.why = why;
+	if (++entry.count < kStrikes) {
+		blog(LOG_WARNING, "%s '%s': %s (strike %d of %d: it stays in play)", kLog, path.c_str(), why.c_str(),
+		     entry.count, kStrikes);
+		return false;
+	}
+	blocked_[path] = why + " (" + std::to_string(entry.count) + " times)";
+	strikes_.erase(path);
+	blog(LOG_WARNING, "%s blocked '%s': %s", kLog, path.c_str(), blocked_[path].c_str());
+	return true;
+}
+
+bool PresetLibrary::strike(const std::string &path, const std::string &why)
+{
+	if (path.empty()) {
+		return false;
+	}
+	Snapshot snapshot;
+	bool nowBlocked;
+	{
+		std::lock_guard lock(mutex_);
+		nowBlocked = strikeLocked(path, why);
+		snapshot = snapshotLocked();
+	}
+	write(snapshot);
+	return nowBlocked;
+}
+
+size_t PresetLibrary::suspectCount() const
+{
+	std::lock_guard lock(mutex_);
+	return strikes_.size();
 }
 
 void PresetLibrary::clearBlocked()
@@ -209,6 +264,7 @@ void PresetLibrary::clearBlocked()
 	{
 		std::lock_guard lock(mutex_);
 		blocked_.clear();
+		strikes_.clear();
 		snapshot = snapshotLocked();
 	}
 	write(snapshot);

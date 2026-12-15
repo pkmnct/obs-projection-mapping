@@ -382,6 +382,7 @@ target_sources(
 )
 if(WIN32)
   target_sources(obs-projection-mapping PRIVATE src/plugin/visualizer/helper-protocol.hpp)
+  target_link_libraries(obs-projection-mapping PRIVATE wtsapi32)
   add_executable(
     pm-milkdrop-helper
     src/plugin/visualizer/milkdrop-helper.cpp

@@ -173,8 +173,10 @@ void Milkdrop::makeRenderer()
 		f->reblock = true;
 		f->advance = true;
 	};
+	// A crash is a strike, not a block (see PresetLibrary::strike). Either
+	// way the source moves on to another preset.
 	events.presetCrashed = [f](const std::string &path, const std::string &what) {
-		PresetLibrary::instance().block(path, what);
+		PresetLibrary::instance().strike(path, what);
 		f->reblock = true;
 		f->advance = true;
 	};
@@ -324,7 +326,7 @@ void Milkdrop::tick(float seconds)
 	if (heartbeat != 0) {
 		retryDelayNs = 0; // rendering again
 		if (!suspect.empty()) {
-			PresetLibrary::instance().block(suspect, "projectM hung on it");
+			PresetLibrary::instance().strike(suspect, "projectM hung on it");
 			suspect.clear();
 			flags->reblock = true;
 		}
@@ -659,7 +661,13 @@ bool onRenderPreviews(obs_properties_t *, obs_property_t *, void *data)
 		events.finished = [](const PreviewRenderer::Job &job, bool ok, bool presetAtFault,
 				     const std::string &why) {
 			if (presetAtFault) {
-				PresetLibrary::instance().block(job.presetPath, "rendering its preview: " + why);
+				// Rejected: blocked; crashed: a strike.
+				auto &library = PresetLibrary::instance();
+				if (why.rfind("crashed", 0) == 0) {
+					library.strike(job.presetPath, "rendering its preview: " + why);
+				} else {
+					library.block(job.presetPath, "rendering its preview: " + why);
+				}
 				return;
 			}
 			PresetLibrary::instance().endLoad(job.presetPath);
@@ -727,8 +735,9 @@ obs_properties_t *getProperties(void *data)
 		obs_properties_add_button2(props, "render_previews", "Render missing thumbnails and previews",
 					   onRenderPreviews, data);
 	}
-	const std::string unblock =
-		"Unblock presets that crashed or failed (" + std::to_string(PresetLibrary::instance().blockedCount()) + ")";
+	const std::string unblock = "Unblock presets that crashed or failed (" +
+				    std::to_string(PresetLibrary::instance().blockedCount()) + " blocked, " +
+				    std::to_string(PresetLibrary::instance().suspectCount()) + " with one crash)";
 	obs_properties_add_button2(props, "unblock", unblock.c_str(), onUnblock, data);
 	return props;
 }

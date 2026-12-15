@@ -5,14 +5,18 @@
 // Shared by every MilkDrop source and the preview renderer. Any thread.
 //
 // Bad presets (plugin_config/obs-projection-mapping/milkdrop-presets.json):
-//   blocked   presets that crashed or hung projectM, or that projectM
-//             rejected, with why. Never picked again; the list can be
-//             cleared from a source's properties.
+//   blocked   presets that projectM rejected, or that crashed or hung it
+//             kStrikes times, with why. Never picked again; the list can
+//             be cleared from a source's properties.
+//   strikes   presets that crashed or hung projectM fewer times than that:
+//             still played. One crash is weak evidence: the graphics
+//             driver crashes too (AMD's, when a Remote Desktop session
+//             disconnects), whatever preset happens to be on screen.
 //   loading   presets being loaded right now: written to disk before the
 //             load and removed once the preset has rendered cleanly for a
 //             while. One still listed at startup was loading when OBS died,
-//             so it is blocked: a crash the in-process guard couldn't catch
-//             still costs only one crash, not one per show.
+//             and gets a strike: a crash nothing caught costs at most
+//             kStrikes crashes, not one per show.
 //
 // OpenDrop VJ: its library scan (preset-scan.json) and its thumbnail and
 // preview cache are read where it keeps them, for presets under the same
@@ -46,7 +50,14 @@ public:
 
 	bool blocked(const std::string &path) const;
 	std::set<std::string> blockedPaths() const;
+	// At once: projectM rejected it, or it can't work.
 	void block(const std::string &path, const std::string &why);
+	// It crashed or hung projectM: blocked on the kStrikes-th time. Returns
+	// whether it is blocked now.
+	static constexpr int kStrikes = 2;
+	bool strike(const std::string &path, const std::string &why);
+	// Presets with strikes that aren't blocked yet.
+	size_t suspectCount() const;
 	size_t blockedCount() const;
 	void clearBlocked();
 
@@ -89,6 +100,13 @@ private:
 	uint64_t written_ = 0;    // under writeMutex_
 	std::string file_;
 	std::map<std::string, std::string> blocked_;
+	struct Strikes {
+		int count = 0;
+		std::string why; // the latest
+	};
+	std::map<std::string, Strikes> strikes_;
+	// Under mutex_; true when it is now blocked.
+	bool strikeLocked(const std::string &path, const std::string &why);
 	std::set<std::string> loading_;
 
 	// The scan file, read once.

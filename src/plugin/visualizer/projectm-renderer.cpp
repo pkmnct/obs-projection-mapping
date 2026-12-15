@@ -8,6 +8,8 @@
 #include "plugin/visualizer/helper-protocol.hpp"
 
 #include <windows.h>
+// After windows.h.
+#include <wtsapi32.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -43,6 +45,32 @@ bool expectedExit(DWORD code)
 {
 	return code == 0 || code == 1 || code == 2 || code == hp::kExitAfterCrash;
 }
+
+// Whether this Windows session is losing its display. When a Remote
+// Desktop session disconnects, AMD's driver crashes in the middle of draw
+// calls (an access violation in atio6axx.dll, in every renderer at once):
+// that is no preset's fault. The crash can come a moment before the session
+// says so, hence the wait.
+bool sessionDisconnecting()
+{
+	for (int i = 0; i < 15; ++i) {
+		WTS_CONNECTSTATE_CLASS *state = nullptr;
+		DWORD bytes = 0;
+		if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSConnectState,
+						reinterpret_cast<LPWSTR *>(&state), &bytes)) {
+			const bool active = *state == WTSActive;
+			WTSFreeMemory(state);
+			if (!active) {
+				return true;
+			}
+		}
+		Sleep(100);
+	}
+	return false;
+}
+
+const char *kNotBlamed = "not blocking '%s': it crashed while the Remote Desktop session disconnected, which "
+			 "crashes the graphics driver";
 
 std::wstring helperPath()
 {
@@ -390,7 +418,9 @@ struct ProjectMRenderer::Impl {
 				std::lock_guard lock(mutex);
 				sawCrash = true;
 			}
-				if (events.presetCrashed) {
+				if (sessionDisconnecting()) {
+					blog(LOG_WARNING, (std::string("%s ") + kNotBlamed).c_str(), kLog, path.c_str());
+				} else if (events.presetCrashed) {
 					events.presetCrashed(path, text);
 				}
 				break;
@@ -424,8 +454,13 @@ struct ProjectMRenderer::Impl {
 			fail("the helper stopped after the crash; a new one takes over");
 			return;
 		}
-		if (!expectedExit(code) && !active.empty() && events.presetCrashed) {
-			events.presetCrashed(active, "crashed the MilkDrop helper (exit code " + exitText(code) + ")");
+		if (!expectedExit(code) && !active.empty()) {
+			if (sessionDisconnecting()) {
+				blog(LOG_WARNING, (std::string("%s ") + kNotBlamed).c_str(), kLog, active.c_str());
+			} else if (events.presetCrashed) {
+				events.presetCrashed(active,
+						     "crashed the MilkDrop helper (exit code " + exitText(code) + ")");
+			}
 		}
 		fail("the MilkDrop helper stopped (exit code " + exitText(code) + ")");
 	}
@@ -676,8 +711,13 @@ struct PreviewRenderer::Impl {
 		} else if (type == hp::Msg::Finished) {
 			Job job = readJob(r);
 			const bool ok = r.u8() != 0;
-			const bool atFault = r.u8() != 0;
+			bool atFault = r.u8() != 0;
 			const std::string why = r.str();
+			if (atFault && why.rfind("crashed", 0) == 0 && sessionDisconnecting()) {
+				blog(LOG_WARNING, (std::string("%s previews: ") + kNotBlamed).c_str(), kLog,
+				     job.presetPath.c_str());
+				atFault = false;
+			}
 			finish(job, ok, atFault, why);
 		} else if (type == hp::Msg::Idle && events.idle) {
 			events.idle();
@@ -710,7 +750,8 @@ struct PreviewRenderer::Impl {
 			job.swap(inFlight);
 		}
 		if (job && !expectedExit(code)) {
-			finish(*job, false, true, "crashed the MilkDrop helper (exit code " + exitText(code) + ")");
+			finish(*job, false, !sessionDisconnecting(),
+			       "crashed the MilkDrop helper (exit code " + exitText(code) + ")");
 		}
 		std::lock_guard lock(mutex);
 		if (!job && ++fruitless >= 3) {

@@ -331,6 +331,13 @@ Windows 11, OBS 32.2.2, Direct3D 11, Radeon RX 580, AMD driver 27.20.1034.6 (202
      - **Cost:** the extra copy into shared memory is about 1 ms a frame (readback 2.6 ms, up from 1.2–1.5).
      - **Not yet tested:** a real Remote Desktop disconnect.
      - macOS still renders in OBS's process.
+   - **A real disconnect, tested twice** (three sources, away for 40 s and then for 10 min): rendering resumed in every source the moment the session reconnected, with no OBS restart.
+     - **The driver crashes on a disconnect.** At the moment of the disconnect, AMD's driver crashed in all three helpers at once, at the same instruction: an access violation at `atio6axx.dll+0x162432f`, reading `0xa8`, inside projectM's warp draw (`PerPixelMesh::WarpedBlit`, seen in the minidumps).
+     - **So the original "crash on 173" was almost certainly this.** It had the same sequence: an access violation, then a 20 s hang, then `wglCreateContext failed`, and it happened over Remote Desktop.
+     - **Such a crash no longer blames the preset.** When a crash is reported, the plugin checks for up to 1.5 s whether the Windows session is disconnecting. If it is, it logs that and blocks nothing. In the second test all three crashes were let off.
+   - **Crashes and hangs are strikes now, not blocks** (`PresetLibrary::strike`). A preset is blocked on its second crash or hang. After the first it stays in play, and the source just moves on to another preset.
+     - Strikes are kept in `milkdrop-presets.json`. A preset that was loading when OBS died also gets a strike, not a block.
+     - Failures that are certain are still blocked at once: projectM rejecting a preset, or a preset that would trip projectM#1053.
 
 ## 8. Plan to a shippable feature
 
