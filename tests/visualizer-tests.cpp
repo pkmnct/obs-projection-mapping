@@ -150,14 +150,19 @@ static void testPresetPathKey()
 {
 	CHECK(presetPathKey("D:\\projectM\\a b\\x.milk") == presetPathKey("D:/projectM/a b/x.milk"));
 #ifdef _WIN32
-	CHECK(presetPathKey("D:/projectM/X.milk") == "d:/projectm/x.milk");
+	CHECK(presetPathKey("D:/projectM/X.milk") == "D:/PROJECTM/X.MILK");
 	CHECK(presetPathKey("d:/projectm/x.milk") == presetPathKey("D:\\PROJECTM\\X.MILK"));
 #else
 	CHECK(presetPathKey("/presets/X.milk") == "/presets/X.milk");
 #endif
 #ifdef _WIN32
-	// Every letter, not just A-Z: \u00c9 (UTF-8 c3 89) is \u00e9 (c3 a9).
-	CHECK(presetPathKey("D:/Pr\xc3\x89sets/\xc3\x9c.milk") == "d:/pr\xc3\xa9sets/\xc3\xbc.milk");
+	// Every letter, not just A-Z: \u00e9 (UTF-8 c3 a9) is \u00c9 (c3 89).
+	CHECK(presetPathKey("D:/Pr\xc3\xa9sets/\xc3\xbc.milk") == "D:/PR\xc3\x89SETS/\xc3\x9c.MILK");
+	CHECK(presetPathKey("D:/Pr\xc3\xa9sets") == presetPathKey("d:/PR\xc3\x89SETS"));
+	// As NTFS compares (checked on a real volume): \u03c3 and \u03a3 name one
+	// file, the final \u03c2 another.
+	CHECK(presetPathKey("/\xcf\x83.milk") == presetPathKey("/\xce\xa3.milk"));
+	CHECK(presetPathKey("/\xcf\x83.milk") != presetPathKey("/\xcf\x82.milk"));
 #else
 	CHECK(presetPathKey("/\xc3\x89t\xc3\xa9.milk") == "/\xc3\x89t\xc3\xa9.milk");
 #endif

@@ -130,6 +130,7 @@ struct Milkdrop {
 
 	void applyBlocked();
 	std::set<std::string> hiddenByLabel; // names kept out only because a label is hidden
+	std::vector<std::string> folderKeys; // presetPathKey of each folder.paths, made with the folder
 	void makeRenderer();
 	void step(int direction);
 	void load(int index);
@@ -165,7 +166,7 @@ void Milkdrop::applyBlocked()
 	hiddenByLabel.clear();
 	const std::set<std::string> skippedKeys = library.skippedPaths();
 	for (size_t i = 0; i < folder.paths.size() && !skippedKeys.empty(); ++i) {
-		if (skippedKeys.count(presetPathKey(folder.paths[i])) && blocked.insert(folder.names[i]).second) {
+		if (skippedKeys.count(folderKeys[i]) && blocked.insert(folder.names[i]).second) {
 			hiddenByLabel.insert(folder.names[i]);
 		}
 	}
@@ -530,8 +531,13 @@ void update(void *data, obs_data_t *settings)
 			 m->folder.names.empty();
 	}
 	std::optional<PresetFolder> scannedFolder;
+	std::vector<std::string> scannedKeys; // presetPathKey of each path, made outside the lock
 	if (rescan) {
 		scannedFolder = PresetLibrary::scanFolder(root);
+		scannedKeys.reserve(scannedFolder->paths.size());
+		for (const std::string &path : scannedFolder->paths) {
+			scannedKeys.push_back(presetPathKey(path));
+		}
 		size_t thumbs = 0, fromOpenDrop = 0;
 		PresetLibrary &library = PresetLibrary::instance();
 		for (const std::string &name : scannedFolder->names) {
@@ -569,6 +575,7 @@ void update(void *data, obs_data_t *settings)
 		}
 		m->folder = std::move(*scannedFolder);
 		++m->folderGeneration;
+		m->folderKeys = std::move(scannedKeys); // not made in applyBlocked: that runs on the graphics thread
 		m->picker.setPresets(m->folder.names);
 		m->applyBlocked();
 		m->current = m->picker.indexOf(last);

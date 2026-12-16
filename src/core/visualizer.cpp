@@ -169,22 +169,31 @@ std::string presetPathKey(std::string_view path)
 	std::string key(path);
 	std::replace(key.begin(), key.end(), '\\', '/');
 #ifdef _WIN32
-	// Windows ignores case in paths, for every letter: lowercased the way
-	// it does (invariant locale), not just A-Z.
+	// Windows ignores case in paths, for every letter, comparing names in
+	// upper case (as NTFS's upcase table does): so are the keys. Plain
+	// ASCII, nearly every preset, without the conversions.
+	if (std::all_of(key.begin(), key.end(), [](char c) { return (unsigned char)c < 0x80; })) {
+		for (char &c : key) {
+			if (c >= 'a' && c <= 'z') {
+				c = char(c - 'a' + 'A');
+			}
+		}
+		return key;
+	}
 	const int wide = MultiByteToWideChar(CP_UTF8, 0, key.data(), (int)key.size(), nullptr, 0);
 	if (wide <= 0) {
 		return key;
 	}
 	std::wstring text((size_t)wide, L'\0');
 	MultiByteToWideChar(CP_UTF8, 0, key.data(), (int)key.size(), text.data(), wide);
-	std::wstring lower((size_t)wide, L'\0');
-	if (LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, text.data(), wide, lower.data(), wide, nullptr,
+	std::wstring upper((size_t)wide, L'\0');
+	if (LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, text.data(), wide, upper.data(), wide, nullptr,
 			  nullptr, 0) != wide) {
 		return key;
 	}
-	const int bytes = WideCharToMultiByte(CP_UTF8, 0, lower.data(), wide, nullptr, 0, nullptr, nullptr);
+	const int bytes = WideCharToMultiByte(CP_UTF8, 0, upper.data(), wide, nullptr, 0, nullptr, nullptr);
 	std::string folded((size_t)std::max(bytes, 0), '\0');
-	WideCharToMultiByte(CP_UTF8, 0, lower.data(), wide, folded.data(), bytes, nullptr, nullptr);
+	WideCharToMultiByte(CP_UTF8, 0, upper.data(), wide, folded.data(), bytes, nullptr, nullptr);
 	return folded;
 #else
 	return key;

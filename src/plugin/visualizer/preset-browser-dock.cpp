@@ -1452,7 +1452,10 @@ void PresetBrowser::forgetMissingLabels()
 	if (folder.paths.empty() || settings_.tagged.isEmpty()) {
 		return;
 	}
-	const QString prefix = fromUtf8(presetPathKey(folder.root)) + '/';
+	QString prefix = fromUtf8(presetPathKey(folder.root));
+	if (!prefix.endsWith('/')) {
+		prefix += '/'; // a drive root ("D:/") has its slash already
+	}
 	QSet<QString> present;
 	present.reserve((qsizetype)folder.paths.size());
 	for (const std::string &path : folder.paths) {

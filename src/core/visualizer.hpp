@@ -93,8 +93,9 @@ private:
 // --- Preset labels ---------------------------------------------------------------
 
 // What presets are labelled by: the absolute path with '/' separators and,
-// on Windows (where paths ignore case), lowercased (any letter), so
-// "D:\\projectM\\x.milk" and "d:/projectm/x.milk" are the same preset.
+// on Windows (where paths ignore case), upper-cased (any letter, as NTFS
+// compares), so "D:\\projectM\\x.milk" and "d:/projectm/X.MILK" are the
+// same preset.
 std::string presetPathKey(std::string_view path);
 
 // The label filter: a preset with any label in `hide` is out; when `only`
