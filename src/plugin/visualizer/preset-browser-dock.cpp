@@ -863,7 +863,9 @@ PresetBrowser::PresetBrowser(QWidget *parent) : QWidget(parent), settings_(loadS
 	labelFilter_->setPopupMode(QToolButton::InstantPopup);
 	labelFilter_->setMenu(new QMenu(labelFilter_));
 	connect(labelFilter_->menu(), &QMenu::aboutToShow, this, [this] { fillLabelFilterMenu(); });
-	filters->addWidget(search_, 2);
+	// The search box gets a row of its own: in a narrow dock it would be
+	// squeezed to nothing beside the filter buttons.
+	layout->addWidget(search_);
 	filters->addWidget(dirs_, 1);
 	filters->addWidget(favouritesOnly_);
 	filters->addWidget(hideBlocked_);
@@ -1370,7 +1372,8 @@ void PresetBrowser::fillLabelFilterMenu()
 {
 	QMenu *menu = labelFilter_->menu();
 	menu->clear();
-	menu->addSection("Hide presets labelled");
+	// A heading as a disabled item: OBS's theme does not draw section titles.
+	menu->addAction("Hide presets labelled:")->setEnabled(false);
 	for (const QString &label : settings_.labels) {
 		QAction *action = menu->addAction(label, this, [this, label](bool on) {
 			if (on) {
