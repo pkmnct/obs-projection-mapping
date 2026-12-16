@@ -242,7 +242,8 @@ Buttons: Next, Previous, Render missing thumbnails and previews, Unblock. The la
 - **Hover:** the preset's animated preview strip plays, when one is cached.
 - **Playing:** double-click or Enter plays a preset on the chosen source. The previous/next buttons step it. The playing preset has a green frame.
 - **Blocked presets:** they get a red BLOCKED overlay, and presets with a crash strike get an amber badge. The tooltip says why. The context menu unblocks one (`PresetLibrary::unblock`). Playing a blocked preset asks first.
-- **Favourites:** F or the context menu marks one with ★, and the ★ button shows only favourites. ⊘ hides blocked presets. Favourites, the chosen source and the size are kept in `milkdrop-favourites.json`.
+- **Favourites:** F or the context menu marks one with ★, and the ★ button shows only favourites. "Hide blocked" hides blocked presets. Favourites, labels, the chosen source and the size are kept in `milkdrop-favourites.json`.
+- **Labels:** presets can carry labels. It starts with Classic MilkDrop, Gimmick, Inappropriate and Strobe; the Labels button adds, renames and deletes them. Right-click > Labels, or the keys 1-9, toggle one on the selected presets (Ctrl- or Shift-click selects several). Coloured chips mark them on the tiles. The Labels button also filters: hide presets with a label, or show only some labels. Labels are kept by preset path. The source's own preset switching ignores them.
 
 The dock talks to the source only through procedures on its proc handler: `load_preset(in string path)`, `step(in int direction)`, `refresh_blocked()` and `current_preset(out string path, out string folder, out bool showing)`. They use a small mutex of their own, never the one OBS's graphics thread holds through a tick, so the dock never waits on rendering. `current_preset` reports the state as of the last tick.
 
