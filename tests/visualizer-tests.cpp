@@ -146,6 +146,50 @@ static void testPickerShuffle()
 	CHECK(picker.next(0) == 4);
 }
 
+static void testPresetPathKey()
+{
+	CHECK(presetPathKey("D:\\projectM\\a b\\x.milk") == presetPathKey("D:/projectM/a b/x.milk"));
+#ifdef _WIN32
+	CHECK(presetPathKey("D:/projectM/X.milk") == "d:/projectm/x.milk");
+	CHECK(presetPathKey("d:/projectm/x.milk") == presetPathKey("D:\\PROJECTM\\X.MILK"));
+#else
+	CHECK(presetPathKey("/presets/X.milk") == "/presets/X.milk");
+#endif
+	// Bytes past ASCII (UTF-8) are kept as they are.
+	CHECK(presetPathKey("/\xc3\x89t\xc3\xa9.milk") == "/\xc3\x89t\xc3\xa9.milk");
+}
+
+static void testLabelFilter()
+{
+	using Labels = std::vector<std::string>;
+	const std::set<std::string> none, strobe{"Strobe"}, classic{"Classic"}, both{"Strobe", "Classic"};
+	CHECK(labelsPass(Labels{}, none, none));
+	CHECK(labelsPass(Labels{"Strobe"}, none, none));
+	CHECK(!labelsPass(Labels{"Strobe"}, strobe, none));
+	CHECK(!labelsPass(Labels{"Gimmick", "Strobe"}, strobe, none));
+	CHECK(labelsPass(Labels{"Gimmick"}, strobe, none));
+	// Show only: at least one of them.
+	CHECK(!labelsPass(Labels{}, none, classic));
+	CHECK(!labelsPass(Labels{"Gimmick"}, none, classic));
+	CHECK(labelsPass(Labels{"Gimmick", "Classic"}, none, classic));
+	CHECK(labelsPass(Labels{"Strobe"}, none, both));
+	// Hidden wins over shown.
+	CHECK(!labelsPass(Labels{"Classic", "Strobe"}, strobe, classic));
+}
+
+static void testPickerSkipsBlocked()
+{
+	// What a source does with presets whose label is hidden: never picked,
+	// in either direction, until they are unblocked again.
+	PresetPicker picker;
+	picker.setPresets({"a", "b", "c", "d"});
+	picker.setBlocked({"b", "c"});
+	CHECK(picker.next(0) == 3);
+	CHECK(picker.previous(3) == 0);
+	picker.setBlocked({});
+	CHECK(picker.next(0) == 1);
+}
+
 static void testCacheKeys()
 {
 	// FNV-1a reference values.
@@ -221,6 +265,9 @@ int main()
 	testPickerSequential();
 	testPickerShuffle();
 	testCacheKeys();
+	testPresetPathKey();
+	testLabelFilter();
+	testPickerSkipsBlocked();
 	testSyntheticPcm();
 	testScanVerdict();
 	testFlipRows();

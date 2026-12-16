@@ -89,6 +89,13 @@ enum Role {
 	LabelsRole,
 };
 
+// What labels are kept by (see presetPathKey): the same preset whichever
+// way its folder is spelled.
+QString labelKey(const QString &path)
+{
+	return fromUtf8(presetPathKey(toUtf8(path)));
+}
+
 // --- Settings ----------------------------------------------------------------------
 
 // Labels the browser starts with; the user can rename, delete and add.
@@ -97,7 +104,7 @@ const QStringList kDefaultLabels{"Classic MilkDrop", "Gimmick", "Inappropriate",
 struct BrowserSettings {
 	QSet<QString> favourites;           // preset paths
 	QStringList labels;                 // every label, in menu order
-	QHash<QString, QStringList> tagged; // preset path -> its labels
+	QHash<QString, QStringList> tagged; // labelKey(preset path) -> its labels
 	QSet<QString> hideLabels;           // filter: hide presets with any of these
 	QSet<QString> onlyLabels;           // filter: if any, show only presets with one of these
 	QString source;                     // the controlled source's UUID
@@ -153,7 +160,13 @@ BrowserSettings loadSettings()
 			}
 		}
 		if (!labels.isEmpty()) {
-			settings.tagged.insert(it.key(), labels);
+			// Merged, for files saved under paths spelled another way.
+			QStringList &merged = settings.tagged[labelKey(it.key())];
+			for (const QString &label : labels) {
+				if (!merged.contains(label)) {
+					merged.append(label);
+				}
+			}
 		}
 	}
 	for (const QString &label : stringList(root.value("hide_labels"))) {
@@ -308,6 +321,7 @@ public:
 		thumbState_.assign(folder_.names.size(), Unknown);
 		thumbs_.clear();
 		paths_.clear();
+		keys_.clear();
 		dirs_.clear();
 		baseNames_.clear();
 		rows_.clear();
@@ -316,6 +330,7 @@ public:
 			const QString path = fromUtf8(folder_.paths[i]);
 			const qsizetype cut = std::max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
 			paths_.push_back(path);
+			keys_.push_back(fromUtf8(presetPathKey(folder_.paths[i])));
 			dirs_.push_back(cut < 0 ? QString() : name.left(cut));
 			baseNames_.push_back(cut < 0 ? name : name.mid(cut + 1));
 			rows_.insert(path, (int)i);
@@ -343,7 +358,7 @@ public:
 	void setFavourites(const QSet<QString> *favourites) { favourites_ = favourites; }
 	void favouritesChanged() { allChanged(); }
 	void setLabels(const QHash<QString, QStringList> *tagged) { tagged_ = tagged; }
-	void labelsChanged() { allChanged(); }
+	const std::vector<QString> &labelKeys() const { return keys_; }
 
 	void setCurrent(const QString &path)
 	{
@@ -449,7 +464,7 @@ public:
 		case WhyRole:
 			return standing != standing_.end() ? fromUtf8(standing->second.why) : QString();
 		case LabelsRole:
-			return tagged_ ? tagged_->value(paths_[row]) : QStringList();
+			return tagged_ ? tagged_->value(keys_[row]) : QStringList();
 		case Qt::ToolTipRole: {
 			QString tip = QDir::toNativeSeparators(fromUtf8(folder_.names[row]));
 			if (standing != standing_.end()) {
@@ -461,7 +476,7 @@ public:
 							 .arg(QString::number(standing->second.strikes), why,
 							      QString::number(PresetLibrary::kStrikes)));
 			}
-			if (const QStringList labels = tagged_ ? tagged_->value(paths_[row]) : QStringList();
+			if (const QStringList labels = tagged_ ? tagged_->value(keys_[row]) : QStringList();
 			    !labels.isEmpty()) {
 				if (standing == standing_.end()) {
 					tip = tip.toHtmlEscaped();
@@ -502,7 +517,7 @@ private:
 	std::shared_ptr<std::atomic<int>> liveGeneration_ = std::make_shared<std::atomic<int>>(0);
 
 	PresetFolder folder_;
-	std::vector<QString> paths_, dirs_, baseNames_;
+	std::vector<QString> paths_, keys_, dirs_, baseNames_; // keys_: labelKey of each path
 	QHash<QString, int> rows_;
 	mutable std::vector<ThumbState> thumbState_;
 	mutable QCache<int, QImage> thumbs_;
@@ -540,18 +555,9 @@ protected:
 		if (hideBlocked_ && index.data(BlockedRole).toBool()) {
 			return false;
 		}
-		if (!hideLabels_.isEmpty() || !onlyLabels_.isEmpty()) {
-			const QStringList labels = index.data(LabelsRole).toStringList();
-			bool wanted = onlyLabels_.isEmpty();
-			for (const QString &label : labels) {
-				if (hideLabels_.contains(label)) {
-					return false;
-				}
-				wanted = wanted || onlyLabels_.contains(label);
-			}
-			if (!wanted) {
-				return false;
-			}
+		if ((!hideLabels_.isEmpty() || !onlyLabels_.isEmpty()) &&
+		    !labelsPass(index.data(LabelsRole).toStringList(), hideLabels_, onlyLabels_)) {
+			return false;
 		}
 		if (!dir_.isNull()) {
 			const QString dir = index.data(DirRole).toString();
@@ -720,6 +726,12 @@ public:
 		full_ = text;
 		elide();
 	}
+	// A tooltip of its own; with none, an elided text shows in full there.
+	void setTip(const QString &tip)
+	{
+		tip_ = tip;
+		updateTip();
+	}
 	QSize sizeHint() const override { return {0, QLabel::sizeHint().height()}; }
 	QSize minimumSizeHint() const override { return {0, QLabel::minimumSizeHint().height()}; }
 
@@ -737,8 +749,16 @@ private:
 		if (text != QLabel::text()) {
 			setText(text);
 		}
+		updateTip();
 	}
-	QString full_;
+	void updateTip()
+	{
+		const QString tip = !tip_.isEmpty() ? tip_ : (QLabel::text() != full_ ? full_ : QString());
+		if (tip != toolTip()) {
+			setToolTip(tip);
+		}
+	}
+	QString full_, tip_;
 };
 
 class PresetBrowser : public QWidget {
@@ -752,6 +772,7 @@ public:
 			saveTimer_.stop();
 			saveSettings(settings_);
 		}
+		skipTimer_.stop(); // sources are going away too
 		stopped_ = true;
 	}
 
@@ -778,6 +799,7 @@ private:
 	void deleteLabel(const QString &label);
 	void labelsChanged(); // save, redraw, refilter, tell the sources
 	void publishSkipped();
+	void pruneLabels(const PresetFolder &folder);
 	void fillLabelFilterMenu();
 	void showMenu(const QPoint &pos);
 	void stepSource(int direction);
@@ -796,7 +818,8 @@ private:
 	ElidedLabel *status_;
 	QTimer poll_;
 	QTimer hoverTimer_;
-	QTimer saveTimer_; // settings changed by the size slider, saved when it rests
+	QTimer saveTimer_;  // settings changed (size slider, labels), saved when they rest
+	QTimer skipTimer_;  // hidden labels changed: the sources are told when edits rest
 	Hover hover_;
 	std::vector<SourceRef> sourceList_;
 	QString folderRoot_;   // the folder shown (or being scanned)
@@ -862,6 +885,8 @@ PresetBrowser::PresetBrowser(QWidget *parent) : QWidget(parent), settings_(loadS
 	hideBlocked_->setCheckable(true);
 	labelFilter_ = toolButton("btn-tool", "Labels", "Hide presets by label, or show only some labels");
 	labelFilter_->setPopupMode(QToolButton::InstantPopup);
+	// OBS's theme draws the menu arrow over the text of a tool button.
+	labelFilter_->setStyleSheet("QToolButton::menu-indicator { image: none; width: 0px; }");
 	labelFilter_->setMenu(new QMenu(labelFilter_));
 	connect(labelFilter_->menu(), &QMenu::aboutToShow, this, [this] { fillLabelFilterMenu(); });
 	// The search box gets a row of its own: in a narrow dock it would be
@@ -934,6 +959,9 @@ PresetBrowser::PresetBrowser(QWidget *parent) : QWidget(parent), settings_(loadS
 	saveTimer_.setSingleShot(true);
 	saveTimer_.setInterval(1000);
 	connect(&saveTimer_, &QTimer::timeout, this, [this] { saveSettings(settings_); });
+	skipTimer_.setSingleShot(true);
+	skipTimer_.setInterval(300);
+	connect(&skipTimer_, &QTimer::timeout, this, [this] { publishSkipped(); });
 	// Scrolling moves tiles under a still cursor.
 	connect(view_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { hoverUnderCursor(); });
 	connect(reload, &QToolButton::clicked, this, [this] {
@@ -977,6 +1005,7 @@ QString PresetBrowser::pathAt(const QModelIndex &proxyIndex) const
 void PresetBrowser::setFolder(PresetFolder folder)
 {
 	setHover(-1);
+	pruneLabels(folder);
 	model_->setFolder(std::move(folder));
 	model_->setCurrent(QString());
 	model_->setCurrent(currentPath_);
@@ -1038,16 +1067,16 @@ void PresetBrowser::pollSources()
 
 	if (uuid.isEmpty()) {
 		status_->setFullText("Add a MilkDrop Visualizer source to browse its presets.");
-		status_->setToolTip(QString());
+		status_->setTip(QString());
 	} else if (folderRoot_.isEmpty()) {
 		status_->setFullText("The source has no preset folder, or it has no presets.");
-		status_->setToolTip(QString());
+		status_->setTip(QString());
 	} else if (scanning_) {
 		status_->setFullText("Scanning " + QDir::toNativeSeparators(folderRoot_) + QString(QChar(0x2026)));
-		status_->setToolTip(QString());
+		status_->setTip(QString());
 	} else if (model_->rowCount() == 0) {
 		status_->setFullText("No presets in " + QDir::toNativeSeparators(folderRoot_));
-		status_->setToolTip(QString());
+		status_->setTip(QString());
 	} else {
 		const int row = model_->rowOf(path);
 		const QString now = row >= 0 ? model_->index(row).data().toString() : QString("-");
@@ -1055,7 +1084,7 @@ void PresetBrowser::pollSources()
 					 .arg(QString::number(filter_->rowCount()), QString::number(model_->rowCount()),
 					      QString(QChar(0x00B7)),
 					      showing ? QString("now") : QString("cued (source hidden)"), now));
-		status_->setToolTip(row >= 0 ? QDir::toNativeSeparators(model_->index(row).data(NameRole).toString())
+		status_->setTip(row >= 0 ? QDir::toNativeSeparators(model_->index(row).data(NameRole).toString())
 					     : QString());
 	}
 }
@@ -1112,14 +1141,24 @@ void PresetBrowser::applyFilter()
 	const QString dir = dirs_->currentIndex() > 0 ? dirs_->currentData().toString() : QString();
 	filter_->set(search_->text(), dir, favouritesOnly_->isChecked(), hideBlocked_->isChecked(), settings_.hideLabels,
 		     settings_.onlyLabels);
-	QStringList active;
-	if (!settings_.onlyLabels.isEmpty()) {
-		active.append(QString("only %1").arg(settings_.onlyLabels.size()));
-	}
+	// Short, to fit a narrow dock: the count of label filters on, and the
+	// detail in the tooltip.
+	auto names = [](const QSet<QString> &set) {
+		QStringList list(set.begin(), set.end());
+		list.sort();
+		return list.join(", ");
+	};
+	const qsizetype active = settings_.hideLabels.size() + settings_.onlyLabels.size();
+	labelFilter_->setText(active ? QString("Labels (%1)").arg(active) : QString("Labels"));
+	QStringList tip;
 	if (!settings_.hideLabels.isEmpty()) {
-		active.append(QString("%1 hidden").arg(settings_.hideLabels.size()));
+		tip.append("Hidden: " + names(settings_.hideLabels));
 	}
-	labelFilter_->setText(active.isEmpty() ? QString("Labels") : "Labels: " + active.join(", "));
+	if (!settings_.onlyLabels.isEmpty()) {
+		tip.append("Showing only: " + names(settings_.onlyLabels));
+	}
+	labelFilter_->setToolTip(tip.isEmpty() ? QString("Hide presets by label, or show only some labels")
+					       : tip.join("\n"));
 }
 
 void PresetBrowser::setHover(int row)
@@ -1228,8 +1267,10 @@ void PresetBrowser::play(const QString &path)
 		[](calldata_t *) {});
 	if (!sent) {
 		status_->setFullText("No MilkDrop source to play it on.");
+		status_->setTip(QString());
 	} else if (!sourceShowing_) {
 		status_->setFullText("Cued: the source is hidden, and plays it when shown.");
+		status_->setTip(QString());
 	}
 }
 
@@ -1281,11 +1322,15 @@ void PresetBrowser::toggleLabel(const QStringList &paths, const QString &label)
 	if (paths.isEmpty() || label.isEmpty()) {
 		return;
 	}
-	const bool all = std::all_of(paths.begin(), paths.end(), [&](const QString &path) {
-		return settings_.tagged.value(path).contains(label);
-	});
+	QStringList keys;
 	for (const QString &path : paths) {
-		QStringList labels = settings_.tagged.value(path);
+		keys.append(labelKey(path));
+	}
+	const bool all = std::all_of(keys.begin(), keys.end(), [&](const QString &key) {
+		return settings_.tagged.value(key).contains(label);
+	});
+	for (const QString &key : keys) {
+		QStringList labels = settings_.tagged.value(key);
 		if (all) {
 			labels.removeAll(label);
 		} else if (!labels.contains(label)) {
@@ -1296,9 +1341,9 @@ void PresetBrowser::toggleLabel(const QStringList &paths, const QString &label)
 			});
 		}
 		if (labels.isEmpty()) {
-			settings_.tagged.remove(path);
+			settings_.tagged.remove(key);
 		} else {
-			settings_.tagged.insert(path, labels);
+			settings_.tagged.insert(key, labels);
 		}
 	}
 	labelsChanged();
@@ -1363,12 +1408,44 @@ void PresetBrowser::deleteLabel(const QString &label)
 	labelsChanged();
 }
 
+// Settings are saved, and the sources told, once a burst of edits rests:
+// labelling with the number keys can change dozens of presets a second.
 void PresetBrowser::labelsChanged()
 {
-	saveSettings(settings_);
-	model_->labelsChanged();
-	applyFilter();
-	publishSkipped();
+	saveTimer_.start();
+	skipTimer_.start();
+	applyFilter();                // refilters every row once
+	view_->viewport()->update(); // and the chips are drawn from the model
+}
+
+// Labels of presets gone from a scanned folder (deleted or renamed) are
+// dropped. Not from an empty scan: a folder that is offline for now.
+void PresetBrowser::pruneLabels(const PresetFolder &folder)
+{
+	if (folder.paths.empty() || settings_.tagged.isEmpty()) {
+		return;
+	}
+	const QString prefix = fromUtf8(presetPathKey(folder.root)) + '/';
+	QSet<QString> present;
+	present.reserve((qsizetype)folder.paths.size());
+	for (const std::string &path : folder.paths) {
+		present.insert(fromUtf8(presetPathKey(path)));
+	}
+	qsizetype dropped = 0;
+	for (auto it = settings_.tagged.begin(); it != settings_.tagged.end();) {
+		if (it.key().startsWith(prefix) && !present.contains(it.key())) {
+			it = settings_.tagged.erase(it);
+			++dropped;
+		} else {
+			++it;
+		}
+	}
+	if (dropped > 0) {
+		blog(LOG_INFO, "%s dropped the labels of %lld presets no longer in '%s'", kLog, (long long)dropped,
+		     folder.root.c_str());
+		saveTimer_.start();
+		skipTimer_.start();
+	}
 }
 
 // Presets with a hidden label: the sources' own switching skips them too.
@@ -1378,7 +1455,7 @@ void PresetBrowser::publishSkipped()
 	for (auto it = settings_.tagged.begin(); it != settings_.tagged.end(); ++it) {
 		for (const QString &label : it.value()) {
 			if (settings_.hideLabels.contains(label)) {
-				paths.insert(toUtf8(it.key()));
+				paths.insert(toUtf8(it.key())); // a labelKey already
 				break;
 			}
 		}
@@ -1459,7 +1536,7 @@ void PresetBrowser::showMenu(const QPoint &pos)
 	for (qsizetype i = 0; i < settings_.labels.size(); ++i) {
 		const QString label = settings_.labels[i];
 		const bool all = std::all_of(targets.begin(), targets.end(), [&](const QString &p) {
-			return settings_.tagged.value(p).contains(label);
+			return settings_.tagged.value(labelKey(p)).contains(label);
 		});
 		QAction *action = labels->addAction(label, this, [this, targets, label] { toggleLabel(targets, label); });
 		action->setCheckable(true);

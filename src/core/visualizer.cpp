@@ -154,6 +154,22 @@ int PresetPicker::indexOf(std::string_view name) const
 	return -1;
 }
 
+std::string presetPathKey(std::string_view path)
+{
+	std::string key(path);
+	for (char &c : key) {
+		if (c == '\\') {
+			c = '/';
+		}
+#ifdef _WIN32
+		else if (c >= 'A' && c <= 'Z') {
+			c = char(c - 'A' + 'a');
+		}
+#endif
+	}
+	return key;
+}
+
 // --- Cache ---------------------------------------------------------------------
 
 namespace cache {

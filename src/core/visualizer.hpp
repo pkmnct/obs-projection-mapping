@@ -90,6 +90,28 @@ private:
 	uint64_t random_ = 0x9E3779B97F4A7C15ull;
 };
 
+// --- Preset labels ---------------------------------------------------------------
+
+// What presets are labelled by: the absolute path with '/' separators and,
+// on Windows (where paths ignore case), ASCII lowercased, so
+// "D:\\projectM\\x.milk" and "d:/projectm/x.milk" are the same preset.
+std::string presetPathKey(std::string_view path);
+
+// The label filter: a preset with any label in `hide` is out; when `only`
+// is not empty, a preset needs at least one label in it. For std::set and
+// QSet alike.
+template<typename Labels, typename Set> bool labelsPass(const Labels &labels, const Set &hide, const Set &only)
+{
+	bool wanted = only.empty();
+	for (const auto &label : labels) {
+		if (hide.find(label) != hide.end()) {
+			return false;
+		}
+		wanted = wanted || only.find(label) != only.end();
+	}
+	return wanted;
+}
+
 // --- Preset cache (OpenDrop VJ compatible) -------------------------------------
 
 namespace cache {

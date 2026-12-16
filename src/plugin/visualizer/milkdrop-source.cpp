@@ -129,6 +129,7 @@ struct Milkdrop {
 	gs_texture_t *texture = nullptr;
 
 	void applyBlocked();
+	std::set<std::string> hiddenByLabel; // names kept out only because a label is hidden
 	void makeRenderer();
 	void step(int direction);
 	void load(int index);
@@ -150,14 +151,6 @@ void Milkdrop::applyBlocked()
 			++failed;
 		}
 	}
-	// Hidden by the user's labels: never picked, like blocked presets.
-	size_t hidden = 0;
-	const std::set<std::string> skippedPaths = library.skippedPaths();
-	for (size_t i = 0; i < folder.paths.size() && !skippedPaths.empty(); ++i) {
-		if (skippedPaths.count(folder.paths[i]) && blocked.insert(folder.names[i]).second) {
-			++hidden;
-		}
-	}
 	size_t skipped = 0;
 	if (skipScanned) {
 		for (const auto &[index, verdict] : library.openDropVerdicts(folder)) {
@@ -167,6 +160,16 @@ void Milkdrop::applyBlocked()
 			}
 		}
 	}
+	// Hidden by the user's labels: never picked either. Last, so hiddenByLabel
+	// holds only presets that nothing else keeps out.
+	hiddenByLabel.clear();
+	const std::set<std::string> skippedKeys = library.skippedPaths();
+	for (size_t i = 0; i < folder.paths.size() && !skippedKeys.empty(); ++i) {
+		if (skippedKeys.count(presetPathKey(folder.paths[i])) && blocked.insert(folder.names[i]).second) {
+			hiddenByLabel.insert(folder.names[i]);
+		}
+	}
+	const size_t hidden = hiddenByLabel.size();
 	picker.setBlocked(std::move(blocked));
 	blog(LOG_INFO,
 	     "%s '%s': %zu presets, %zu blocked after crashing or failing, %zu skipped by OpenDrop VJ's scan, %zu by hidden labels",
@@ -770,7 +773,8 @@ bool onRenderPreviews(obs_properties_t *, obs_property_t *, void *data)
 	std::vector<PreviewRenderer::Job> jobs;
 	for (size_t i = 0; i < m->folder.names.size(); ++i) {
 		const std::string &name = m->folder.names[i];
-		if (m->picker.blocked(name)) {
+		// Presets kept out only by a hidden label still get previews.
+		if (m->picker.blocked(name) && !m->hiddenByLabel.count(name)) {
 			continue;
 		}
 		PreviewRenderer::Job job;

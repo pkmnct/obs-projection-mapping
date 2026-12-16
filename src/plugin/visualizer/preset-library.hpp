@@ -73,8 +73,8 @@ public:
 	void unblock(const std::string &path);
 
 	// Presets kept out of automatic switching because the user hid their
-	// labels (the preset browser sets them). Not blocked, and not saved
-	// here. Returns whether the set changed.
+	// labels (the preset browser sets them), by presetPathKey. Not blocked,
+	// and not saved here. Returns whether the set changed.
 	bool setSkipped(std::set<std::string> paths);
 	std::set<std::string> skippedPaths() const;
 
