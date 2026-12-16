@@ -237,6 +237,13 @@ static void testHap(const Codec &c)
 		std::ofstream sidecar(std::string(c.file) + ".vj.json");
 		sidecar << "{\"bpm\": 120.0, \"downbeat_start\": 1.0}";
 	}
+	// A previous run's outputs would make the conversion "skipped".
+	for (int k = 0; k < kHapKindCount; ++k) {
+		const std::string out = convertedPath(c.file, (HapKind)k);
+		std::error_code ignored;
+		std::filesystem::remove(out, ignored);
+		std::filesystem::remove(sidecarPathFor(out), ignored);
+	}
 	for (int k = 0; k < kHapKindCount; ++k) {
 		ConvertOptions options;
 		options.kind = (HapKind)k;
