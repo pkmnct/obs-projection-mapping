@@ -155,8 +155,12 @@ static void testPresetPathKey()
 #else
 	CHECK(presetPathKey("/presets/X.milk") == "/presets/X.milk");
 #endif
-	// Bytes past ASCII (UTF-8) are kept as they are.
+#ifdef _WIN32
+	// Every letter, not just A-Z: \u00c9 (UTF-8 c3 89) is \u00e9 (c3 a9).
+	CHECK(presetPathKey("D:/Pr\xc3\x89sets/\xc3\x9c.milk") == "d:/pr\xc3\xa9sets/\xc3\xbc.milk");
+#else
 	CHECK(presetPathKey("/\xc3\x89t\xc3\xa9.milk") == "/\xc3\x89t\xc3\xa9.milk");
+#endif
 }
 
 static void testLabelFilter()

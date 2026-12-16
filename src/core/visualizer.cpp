@@ -5,6 +5,16 @@
 #include <cstdio>
 #include <cstring>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace pm::viz {
 
 // --- AudioRing -----------------------------------------------------------------
@@ -157,17 +167,28 @@ int PresetPicker::indexOf(std::string_view name) const
 std::string presetPathKey(std::string_view path)
 {
 	std::string key(path);
-	for (char &c : key) {
-		if (c == '\\') {
-			c = '/';
-		}
+	std::replace(key.begin(), key.end(), '\\', '/');
 #ifdef _WIN32
-		else if (c >= 'A' && c <= 'Z') {
-			c = char(c - 'A' + 'a');
-		}
-#endif
+	// Windows ignores case in paths, for every letter: lowercased the way
+	// it does (invariant locale), not just A-Z.
+	const int wide = MultiByteToWideChar(CP_UTF8, 0, key.data(), (int)key.size(), nullptr, 0);
+	if (wide <= 0) {
+		return key;
 	}
+	std::wstring text((size_t)wide, L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, key.data(), (int)key.size(), text.data(), wide);
+	std::wstring lower((size_t)wide, L'\0');
+	if (LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, text.data(), wide, lower.data(), wide, nullptr,
+			  nullptr, 0) != wide) {
+		return key;
+	}
+	const int bytes = WideCharToMultiByte(CP_UTF8, 0, lower.data(), wide, nullptr, 0, nullptr, nullptr);
+	std::string folded((size_t)std::max(bytes, 0), '\0');
+	WideCharToMultiByte(CP_UTF8, 0, lower.data(), wide, folded.data(), bytes, nullptr, nullptr);
+	return folded;
+#else
 	return key;
+#endif
 }
 
 // --- Cache ---------------------------------------------------------------------

@@ -167,6 +167,10 @@ BrowserSettings loadSettings()
 					merged.append(label);
 				}
 			}
+			// In the order of the label list, as toggleLabel keeps them.
+			std::sort(merged.begin(), merged.end(), [&](const QString &a, const QString &b) {
+				return settings.labels.indexOf(a) < settings.labels.indexOf(b);
+			});
 		}
 	}
 	for (const QString &label : stringList(root.value("hide_labels"))) {
@@ -358,7 +362,6 @@ public:
 	void setFavourites(const QSet<QString> *favourites) { favourites_ = favourites; }
 	void favouritesChanged() { allChanged(); }
 	void setLabels(const QHash<QString, QStringList> *tagged) { tagged_ = tagged; }
-	const std::vector<QString> &labelKeys() const { return keys_; }
 
 	void setCurrent(const QString &path)
 	{
@@ -772,6 +775,11 @@ public:
 			saveTimer_.stop();
 			saveSettings(settings_);
 		}
+		labelSave_.stop();
+		if (labelsDirty_) {
+			labelsDirty_ = false;
+			saveSettings(settings_);
+		}
 		skipTimer_.stop(); // sources are going away too
 		stopped_ = true;
 	}
@@ -799,7 +807,7 @@ private:
 	void deleteLabel(const QString &label);
 	void labelsChanged(); // save, redraw, refilter, tell the sources
 	void publishSkipped();
-	void pruneLabels(const PresetFolder &folder);
+	void forgetMissingLabels();
 	void fillLabelFilterMenu();
 	void showMenu(const QPoint &pos);
 	void stepSource(int direction);
@@ -820,6 +828,8 @@ private:
 	QTimer hoverTimer_;
 	QTimer saveTimer_;  // settings changed (size slider, labels), saved when they rest
 	QTimer skipTimer_;  // hidden labels changed: the sources are told when edits rest
+	QTimer labelSave_;  // after a label save: later edits wait for it, then save once
+	bool labelsDirty_ = false; // edits since the last label save
 	Hover hover_;
 	std::vector<SourceRef> sourceList_;
 	QString folderRoot_;   // the folder shown (or being scanned)
@@ -959,6 +969,15 @@ PresetBrowser::PresetBrowser(QWidget *parent) : QWidget(parent), settings_(loadS
 	saveTimer_.setSingleShot(true);
 	saveTimer_.setInterval(1000);
 	connect(&saveTimer_, &QTimer::timeout, this, [this] { saveSettings(settings_); });
+	labelSave_.setSingleShot(true);
+	labelSave_.setInterval(500);
+	connect(&labelSave_, &QTimer::timeout, this, [this] {
+		if (labelsDirty_) {
+			labelsDirty_ = false;
+			saveSettings(settings_);
+			labelSave_.start(); // and edits still coming wait again
+		}
+	});
 	skipTimer_.setSingleShot(true);
 	skipTimer_.setInterval(300);
 	connect(&skipTimer_, &QTimer::timeout, this, [this] { publishSkipped(); });
@@ -1005,7 +1024,6 @@ QString PresetBrowser::pathAt(const QModelIndex &proxyIndex) const
 void PresetBrowser::setFolder(PresetFolder folder)
 {
 	setHover(-1);
-	pruneLabels(folder);
 	model_->setFolder(std::move(folder));
 	model_->setCurrent(QString());
 	model_->setCurrent(currentPath_);
@@ -1408,20 +1426,29 @@ void PresetBrowser::deleteLabel(const QString &label)
 	labelsChanged();
 }
 
-// Settings are saved, and the sources told, once a burst of edits rests:
-// labelling with the number keys can change dozens of presets a second.
+// The first edit is saved at once (OBS may not exit cleanly); a burst after
+// it is saved at most every half second. The sources are told once edits
+// rest: labelling with the number keys can change dozens a second.
 void PresetBrowser::labelsChanged()
 {
-	saveTimer_.start();
+	if (labelSave_.isActive()) {
+		labelsDirty_ = true;
+	} else {
+		labelsDirty_ = false;
+		saveSettings(settings_);
+		labelSave_.start();
+	}
 	skipTimer_.start();
 	applyFilter();                // refilters every row once
 	view_->viewport()->update(); // and the chips are drawn from the model
 }
 
-// Labels of presets gone from a scanned folder (deleted or renamed) are
-// dropped. Not from an empty scan: a folder that is offline for now.
-void PresetBrowser::pruneLabels(const PresetFolder &folder)
+// Labels of presets gone from the shown folder (deleted or renamed), only
+// when the user asks: a scan that misses some (a subfolder offline for
+// now) must not cost labels.
+void PresetBrowser::forgetMissingLabels()
 {
+	const PresetFolder &folder = model_->folder();
 	if (folder.paths.empty() || settings_.tagged.isEmpty()) {
 		return;
 	}
@@ -1431,21 +1458,31 @@ void PresetBrowser::pruneLabels(const PresetFolder &folder)
 	for (const std::string &path : folder.paths) {
 		present.insert(fromUtf8(presetPathKey(path)));
 	}
-	qsizetype dropped = 0;
-	for (auto it = settings_.tagged.begin(); it != settings_.tagged.end();) {
+	QStringList missing;
+	for (auto it = settings_.tagged.begin(); it != settings_.tagged.end(); ++it) {
 		if (it.key().startsWith(prefix) && !present.contains(it.key())) {
-			it = settings_.tagged.erase(it);
-			++dropped;
-		} else {
-			++it;
+			missing.append(it.key());
 		}
 	}
-	if (dropped > 0) {
-		blog(LOG_INFO, "%s dropped the labels of %lld presets no longer in '%s'", kLog, (long long)dropped,
-		     folder.root.c_str());
-		saveTimer_.start();
-		skipTimer_.start();
+	const QString root = QDir::toNativeSeparators(fromUtf8(folder.root));
+	if (missing.isEmpty()) {
+		QMessageBox::information(this, "Forget labels", QString("Every labelled preset in %1 is there.").arg(root));
+		return;
 	}
+	if (QMessageBox::question(this, "Forget labels",
+				  QString("%1 labelled preset%2 in %3 %4 missing (deleted, renamed, or in a subfolder "
+					  "that is offline). Forget %5 labels?")
+					  .arg(QString::number(missing.size()), missing.size() == 1 ? "" : "s", root,
+					       missing.size() == 1 ? "is" : "are",
+					       missing.size() == 1 ? "its" : "their")) != QMessageBox::Yes) {
+		return;
+	}
+	for (const QString &key : missing) {
+		settings_.tagged.remove(key);
+	}
+	blog(LOG_INFO, "%s forgot the labels of %lld missing presets in '%s'", kLog, (long long)missing.size(),
+	     folder.root.c_str());
+	labelsChanged();
 }
 
 // Presets with a hidden label: the sources' own switching skips them too.
@@ -1512,6 +1549,9 @@ void PresetBrowser::fillLabelFilterMenu()
 	}
 	rename->setEnabled(!settings_.labels.isEmpty());
 	remove->setEnabled(!settings_.labels.isEmpty());
+	menu->addSeparator();
+	menu->addAction(QString("Forget labels of missing presets") + QChar(0x2026), this, [this] { forgetMissingLabels(); })
+		->setEnabled(!model_->folder().paths.empty() && !settings_.tagged.isEmpty());
 }
 
 void PresetBrowser::showMenu(const QPoint &pos)
