@@ -150,6 +150,14 @@ void Milkdrop::applyBlocked()
 			++failed;
 		}
 	}
+	// Hidden by the user's labels: never picked, like blocked presets.
+	size_t hidden = 0;
+	const std::set<std::string> skippedPaths = library.skippedPaths();
+	for (size_t i = 0; i < folder.paths.size() && !skippedPaths.empty(); ++i) {
+		if (skippedPaths.count(folder.paths[i]) && blocked.insert(folder.names[i]).second) {
+			++hidden;
+		}
+	}
 	size_t skipped = 0;
 	if (skipScanned) {
 		for (const auto &[index, verdict] : library.openDropVerdicts(folder)) {
@@ -160,8 +168,9 @@ void Milkdrop::applyBlocked()
 		}
 	}
 	picker.setBlocked(std::move(blocked));
-	blog(LOG_INFO, "%s '%s': %zu presets, %zu blocked after crashing or failing, %zu skipped by OpenDrop VJ's scan",
-	     kLog, obs_source_get_name(source), folder.names.size(), failed, skipped);
+	blog(LOG_INFO,
+	     "%s '%s': %zu presets, %zu blocked after crashing or failing, %zu skipped by OpenDrop VJ's scan, %zu by hidden labels",
+	     kLog, obs_source_get_name(source), folder.names.size(), failed, skipped, hidden);
 }
 
 void Milkdrop::makeRenderer()
@@ -295,6 +304,9 @@ void Milkdrop::tick(float seconds)
 	if (!showing) {
 		// A preset picked (or stepped to) while hidden is cued: it becomes
 		// the current one now, and is loaded once the source is shown.
+		if (flags->reblock.exchange(false)) {
+			applyBlocked(); // so a step while hidden skips what it should
+		}
 		int index = takeRequested();
 		if (const int m = manual.exchange(0)) {
 			const int from = index >= 0 ? index : current;

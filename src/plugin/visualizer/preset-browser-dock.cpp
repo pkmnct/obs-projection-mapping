@@ -776,7 +776,8 @@ private:
 	QString newLabel();
 	void renameLabel(const QString &label);
 	void deleteLabel(const QString &label);
-	void labelsChanged(); // save, redraw, refilter
+	void labelsChanged(); // save, redraw, refilter, tell the sources
+	void publishSkipped();
 	void fillLabelFilterMenu();
 	void showMenu(const QPoint &pos);
 	void stepSource(int direction);
@@ -958,6 +959,7 @@ PresetBrowser::PresetBrowser(QWidget *parent) : QWidget(parent), settings_(loadS
 	connect(&poll_, &QTimer::timeout, this, [this] { pollSources(); });
 	poll_.start();
 	applyFilter();
+	publishSkipped();
 	QTimer::singleShot(0, this, [this] { pollSources(); });
 }
 
@@ -1366,6 +1368,24 @@ void PresetBrowser::labelsChanged()
 	saveSettings(settings_);
 	model_->labelsChanged();
 	applyFilter();
+	publishSkipped();
+}
+
+// Presets with a hidden label: the sources' own switching skips them too.
+void PresetBrowser::publishSkipped()
+{
+	std::set<std::string> paths;
+	for (auto it = settings_.tagged.begin(); it != settings_.tagged.end(); ++it) {
+		for (const QString &label : it.value()) {
+			if (settings_.hideLabels.contains(label)) {
+				paths.insert(toUtf8(it.key()));
+				break;
+			}
+		}
+	}
+	if (PresetLibrary::instance().setSkipped(std::move(paths))) {
+		refreshEverySource();
+	}
 }
 
 void PresetBrowser::fillLabelFilterMenu()

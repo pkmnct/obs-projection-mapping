@@ -72,6 +72,12 @@ public:
 	// Unblocks one preset and forgets its strikes.
 	void unblock(const std::string &path);
 
+	// Presets kept out of automatic switching because the user hid their
+	// labels (the preset browser sets them). Not blocked, and not saved
+	// here. Returns whether the set changed.
+	bool setSkipped(std::set<std::string> paths);
+	std::set<std::string> skippedPaths() const;
+
 	void beginLoad(const std::string &path);
 	void endLoad(const std::string &path);
 
@@ -116,6 +122,7 @@ private:
 		std::string why; // the latest
 	};
 	std::map<std::string, Strikes> strikes_;
+	std::set<std::string> skipped_;
 	// Under mutex_; true when it is now blocked.
 	bool strikeLocked(const std::string &path, const std::string &why);
 	std::set<std::string> loading_;

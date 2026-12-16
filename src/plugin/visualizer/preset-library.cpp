@@ -184,6 +184,22 @@ bool PresetLibrary::blocked(const std::string &path) const
 	return blocked_.count(path) != 0;
 }
 
+bool PresetLibrary::setSkipped(std::set<std::string> paths)
+{
+	std::lock_guard lock(mutex_);
+	if (paths == skipped_) {
+		return false;
+	}
+	skipped_ = std::move(paths);
+	return true;
+}
+
+std::set<std::string> PresetLibrary::skippedPaths() const
+{
+	std::lock_guard lock(mutex_);
+	return skipped_;
+}
+
 std::set<std::string> PresetLibrary::blockedPaths() const
 {
 	std::lock_guard lock(mutex_);
