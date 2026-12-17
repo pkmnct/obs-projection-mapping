@@ -214,13 +214,20 @@ to it. Otherwise find them under **Docks**.
   show under it. Snapshots save the key with the other channel effects.
 - **Crossfade on swap**: with a crossfade time set, loading a source fades
   it in over the old one using scene item show/hide transitions.
-- **Library** (its own dock): live tiles of the sources and scenes you have added. **+** creates a new source of any type or
-  adds an existing source or scene; the trash can removes the selected one
+- **Library** (its own dock): live tiles of the sources and scenes you have
+  added, in collapsible groups: **Clips** (your clip folders, see
+  [Browsing clips](#browsing-clips), and clip and media sources),
+  **Generative & visualizers**, **Cameras & captures**, **Scenes** and
+  **Other**. The filter searches every group. **+** creates a new source of
+  any type, adds an existing source or scene, or adds a clip folder; the
+  trash can removes the selected one
   (a source used in no other scene is deleted, after asking; one loaded in a
   channel must be unloaded first); the gear and filter buttons open its
   properties and filters. Right-click a tile to load it into a channel or
   rename it. Drag a tile onto a lane, or select a lane and double-click the
-  tile. A badge shows the channels a source is loaded in. Turn off **Live
+  tile. Loads wait for the Tempo dock's **Launch** setting (next beat, next
+  bar...): the tile shows an amber "next CH n" badge until then. A blue
+  badge shows the channels a source is loaded in. Turn off **Live
   library previews** to save GPU; tiles then refresh about once a second.
 - **Master**: a master fader (the `Master` filter, always last on the mix
   scene) and **Blackout**, which fades to black over the blackout time
@@ -584,6 +591,28 @@ and **Previous** move one bar; seeking (the media slider) moves the lock's
 phase.
 
 Audio is not played: VJ clips are usually silent.
+
+### Browsing clips
+
+The VJ Library's **Clips** group browses folders of video files: right-click
+**Clips** (or **+ > Clip folder...**) to add one. Each folder lists its
+clips, with its subfolders nested below, as thumbnails (the downbeat frame,
+cached in `plugin_config/obs-projection-mapping/clip-thumbnails`) with
+their tempo (BPM x multiplier) from the sidecar. The folders are kept per
+computer, in `clip-library.json`, and rescanned when they change.
+
+Drag a clip onto a lane, double-click it to load it into the selected lane,
+or right-click it for **Load into**. The first load makes a Clip source for
+it in the library (named after the file); later loads reuse it, so its
+settings stay with the clip. The load waits for the Tempo dock's
+**Launch** boundary: the clip starts decoding at once, holds its downbeat
+frame, and drops into the channel with its downbeat on that beat or bar.
+
+Clips showing **? BPM** have no tempo yet. Right-click **Clips** or a
+folder and choose **Analyse clips without a tempo** to analyse them in the
+background (the bar under the tiles shows progress and can cancel); the
+results are written to each clip's sidecar, so the Python player sees them
+too. **Analyse tempo** on a clip analyses one again.
 
 ### Codecs and memory
 

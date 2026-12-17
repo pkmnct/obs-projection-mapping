@@ -113,6 +113,14 @@ public:
 	// Milliseconds from now until the next launch boundary; 0 when
 	// launches are immediate.
 	int msUntilLaunch() const;
+	// The next launch boundary: its beat, its time (now() clock) and how
+	// far off it is. With launches immediate, the beat now.
+	struct LaunchPoint {
+		double beat = 0.0;
+		uint64_t ns = 0;
+		int ms = 0;
+	};
+	LaunchPoint nextLaunch() const;
 
 	// UI thread.
 	const std::vector<std::unique_ptr<TempoInput>> &inputs() const { return inputs_; }

@@ -126,6 +126,14 @@ public:
 
 	void assign(int channel, const std::string &sourceUuid);
 	void clearChannel(int channel);
+	// Loads a source as a performer does: on the Tempo dock's launch
+	// quantize boundary (at once if that is off). A Clip source not on air
+	// is pre-rolled so it is decoding by then, launched with its downbeat
+	// on that beat, and swapped in once its first frame is out. A newer
+	// load into the channel replaces a waiting one.
+	void load(int channel, const std::string &sourceUuid);
+	// Loads waiting for their boundary: channel -> source.
+	std::map<int, std::string> pendingLoads() const;
 
 	void setOpacity(int channel, double opacity);
 	void setVisible(int channel, bool visible);
@@ -184,6 +192,15 @@ public:
 	// A name not used by any source: `base`, or `base 2`, `base 3`, ...
 	static std::string uniqueSourceName(const std::string &base);
 
+	// The library's Clip source playing `path` (the first, if several do),
+	// or null.
+	OBSSource clipSourceFor(const QString &path) const;
+	// A Clip source for `path`, named after the file and added to the
+	// library (its properties are not opened). Null if it cannot be made.
+	OBSSource createClipSource(const QString &path);
+	// The file a Clip source plays; empty for other sources.
+	static QString clipFile(obs_source_t *source);
+
 	struct LibraryRemoval {
 		std::vector<int> loadedIn;  // channels (shown or not) using it
 		bool deletesSource = false; // in no scene but the library: OBS frees it
@@ -237,8 +254,19 @@ signals:
 	void masterChanged();
 	void snapshotsChanged();
 	void canvasChanged(QSize size);
+	void pendingLoadsChanged();
 
 private:
+	struct PendingLoad {
+		std::string uuid;
+		OBSSource preroll; // a Clip source held showing until it is loaded
+		uint64_t dueNs = 0;
+		QTimer *timer = nullptr;
+	};
+	void cancelPendingLoad(int channel);
+	void cancelPendingLoads();
+	void checkPendingLoad(int channel);
+
 	struct PendingSwap {
 		int64_t outgoingItem = 0;
 		QTimer *timer = nullptr;
@@ -295,6 +323,7 @@ private:
 	std::atomic<bool> refreshQueued_ = false;
 	std::atomic<bool> structureQueued_ = false;
 	std::map<int, PendingSwap> pendingSwaps_;
+	std::map<int, PendingLoad> pendingLoads_;
 	QTimer *saveTimer_;
 	QTimer *canvasTimer_;
 	QTimer *masterTimer_;

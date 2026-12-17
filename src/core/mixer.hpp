@@ -17,6 +17,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace pm {
@@ -200,5 +201,43 @@ struct ChannelRecall {
 // compared when the target has them.
 std::vector<ChannelRecall> snapshotRecallPlan(const Snapshot &current, const Snapshot &target,
 					      const std::function<bool(const std::string &)> &sourceExists);
+
+// --- Library groups ------------------------------------------------------------
+
+// The VJ Library groups its sources by what they are.
+enum class LibraryGroup {
+	Clips,      // clip and media sources (clip folders are listed here too)
+	Generative, // shaders, visualizers, browser sources
+	Captures,   // cameras, screen, window and game capture, NDI, Spout, Syphon
+	Scenes,
+	Other,
+};
+constexpr int kLibraryGroupCount = 5;
+
+const char *libraryGroupKey(LibraryGroup group); // stable, for saved UI state
+const char *libraryGroupLabel(LibraryGroup group);
+
+// Mirrors obs_icon_type; the plugin static_asserts that they match.
+enum class SourceIcon {
+	Unknown = 0,
+	Image = 1,
+	Color = 2,
+	Slideshow = 3,
+	AudioInput = 4,
+	AudioOutput = 5,
+	DesktopCapture = 6,
+	WindowCapture = 7,
+	GameCapture = 8,
+	Camera = 9,
+	Text = 10,
+	Media = 11,
+	Browser = 12,
+	Custom = 13,
+	ProcessAudioOutput = 14,
+};
+
+// The group of a source of type `typeId` (its unversioned id is fine) with
+// the type's icon. Scenes and groups pass isScene.
+LibraryGroup classifyLibrarySource(std::string_view typeId, SourceIcon icon, bool isScene);
 
 } // namespace pm

@@ -2,6 +2,7 @@
 #include "core/blend.hpp"
 #include "plugin/flow-layout.hpp"
 #include "plugin/mixer/channel-manager.hpp"
+#include "plugin/mixer/clip-library.hpp"
 #include "plugin/mixer/preview-atlas.hpp"
 #include "plugin/midi/midi-dialog.hpp"
 #include "plugin/midi/midi-router.hpp"
@@ -15,11 +16,13 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QContextMenuEvent>
 #include <QDial>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFileInfo>
 #include <QDrag>
 #include <QDropEvent>
 #include <QFileDialog>
@@ -47,10 +50,13 @@
 #include <QStackedWidget>
 #include <QTimer>
 #include <QToolButton>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
+#include <map>
 #include <functional>
 #include <optional>
 
@@ -59,6 +65,10 @@ namespace pm {
 namespace {
 
 constexpr const char *kSourceMime = "application/x-vj-mixer-source";
+constexpr const char *kClipMime = "application/x-vj-mixer-clip"; // a clip file's path
+constexpr int kSectionIndent = 12;
+const QColor kSelectedColor(33, 150, 243);
+const QColor kPendingColor(255, 160, 0);
 constexpr int kLanePreviewWidth = 320; // atlas box; drawn smaller in the lane
 constexpr QSize kTileBox(160, 120);
 constexpr int kLaneWidth = 200;
@@ -72,6 +82,34 @@ QColor colorFromObs(uint32_t c)
 uint32_t colorToObs(const QColor &c)
 {
 	return (uint32_t)c.red() | ((uint32_t)c.green() << 8) | ((uint32_t)c.blue() << 16);
+}
+
+// Pills in a tile's top corners: loaded channels (blue) and a load waiting
+// for its beat (amber) on the right, `left` (e.g. a clip's tempo) on the
+// left.
+void paintBadges(QPainter &p, const QRect &rect, const QString &loaded, const QString &pending, const QString &left,
+		 const QColor &leftColor)
+{
+	const QFontMetrics fm = p.fontMetrics();
+	int right = rect.right() - 2;
+	for (const auto &[text, color] : {std::pair{loaded, kSelectedColor}, std::pair{pending, kPendingColor}}) {
+		if (text.isEmpty()) {
+			continue;
+		}
+		const int w = fm.horizontalAdvance(text) + 8;
+		const QRect badge(right - w + 1, rect.top() + 2, w, fm.height() + 2);
+		p.fillRect(badge, color);
+		p.setPen(Qt::white);
+		p.drawText(badge, Qt::AlignCenter, text);
+		right -= w + 2;
+	}
+	if (!left.isEmpty()) {
+		const int w = std::min(fm.horizontalAdvance(left) + 8, std::max(0, right - rect.left() - 4));
+		const QRect badge(rect.left() + 2, rect.top() + 2, w, fm.height() + 2);
+		p.fillRect(badge, leftColor);
+		p.setPen(Qt::white);
+		p.drawText(badge, Qt::AlignCenter, fm.elidedText(left, Qt::ElideRight, w - 4));
+	}
 }
 
 QIcon swatchIcon(const QColor &color)
@@ -166,10 +204,13 @@ public:
 		update();
 	}
 
-	void setBadge(const QString &badge)
+	void setBadge(const QString &badge, const QString &pending = {})
 	{
-		badge_ = badge;
-		update();
+		if (badge != badge_ || pending != pending_) {
+			badge_ = badge;
+			pending_ = pending;
+			update();
+		}
 	}
 	void setEmptyText(const QString &text) { empty_ = text; }
 
@@ -211,14 +252,7 @@ protected:
 			p.drawText(band.adjusted(4, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft,
 				   p.fontMetrics().elidedText(caption_, Qt::ElideRight, width() - 8));
 		}
-		if (!badge_.isEmpty()) {
-			QFontMetrics fm = p.fontMetrics();
-			QRect badge(width() - fm.horizontalAdvance(badge_) - 10, 2, fm.horizontalAdvance(badge_) + 8,
-				    fm.height() + 2);
-			p.fillRect(badge, QColor(33, 150, 243));
-			p.setPen(Qt::white);
-			p.drawText(badge, Qt::AlignCenter, badge_);
-		}
+		paintBadges(p, rect(), badge_, pending_, {}, {});
 		paintExtra(p);
 	}
 
@@ -245,6 +279,7 @@ private:
 	uint64_t readyFrame_ = 0;
 	QString caption_;
 	QString badge_;
+	QString pending_;
 	QString empty_;
 	bool showing_ = false;
 };
@@ -261,12 +296,16 @@ public:
 		setSource(source);
 		setCaption(name_);
 		setFixedSize(kTileBox);
-		setToolTip(name_ + "\nDrag onto a lane, or double-click to load into the selected lane");
+		setToolTip(name_ + "\nDrag onto a lane, or double-click to load into the selected lane (on the Tempo "
+				   "dock's launch quantize)");
 		setCursor(Qt::OpenHandCursor);
 	}
 
 	const std::string &uuid() const { return uuid_; }
 	const QString &name() const { return name_; }
+	// Matches the filter and every section above it is open: previewed.
+	bool listed() const { return listed_; }
+	void setListed(bool listed) { listed_ = listed; }
 
 protected:
 	void mousePressEvent(QMouseEvent *event) override
@@ -290,8 +329,8 @@ protected:
 
 	void paintExtra(QPainter &p) override
 	{
-		if (dock_ && dock_->selectedSource() == uuid_) {
-			p.setPen(QPen(QColor(33, 150, 243), 3));
+		if (dock_ && dock_->selectedSource() == uuid_ && dock_->selectedClip().isEmpty()) {
+			p.setPen(QPen(kSelectedColor, 3));
 			p.setBrush(Qt::NoBrush);
 			p.drawRect(rect().adjusted(1, 1, -2, -2));
 		}
@@ -323,6 +362,235 @@ private:
 	std::string uuid_;
 	QString name_;
 	QPoint pressPos_;
+	bool listed_ = false;
+};
+
+// --- Clip tile ---------------------------------------------------------------
+
+// A clip file in a clip folder: its thumbnail, name and tempo. Loading it
+// makes (or reuses) a Clip source in the library.
+class ClipTile : public QWidget {
+public:
+	ClipTile(MixerDock *dock, const ClipFile &clip, QWidget *parent = nullptr)
+		: QWidget(parent),
+		  dock_(dock),
+		  path_(clip.path),
+		  name_(clip.name)
+	{
+		setFixedSize(kTileBox);
+		setCursor(Qt::OpenHandCursor);
+		setAttribute(Qt::WA_OpaquePaintEvent);
+	}
+
+	const QString &path() const { return path_; }
+	const QString &name() const { return name_; }
+	// The library's Clip source for this file, if there is one.
+	const std::string &sourceUuid() const { return sourceUuid_; }
+	void setSourceUuid(const std::string &uuid) { sourceUuid_ = uuid; }
+
+	void setThumbnail(const QImage &image)
+	{
+		thumbnail_ = image;
+		update();
+	}
+	void setTempo(const QString &text, const QColor &color, const QString &tip)
+	{
+		if (text != tempo_ || color != tempoColor_) {
+			tempo_ = text;
+			tempoColor_ = color;
+			update();
+		}
+		setToolTip(path_ + "\n" + tip +
+			   "\nDrag onto a lane, or double-click to load into the selected lane (on the Tempo dock's "
+			   "launch quantize)");
+	}
+	void setBadge(const QString &loaded, const QString &pending)
+	{
+		if (loaded != loaded_ || pending != pending_) {
+			loaded_ = loaded;
+			pending_ = pending;
+			update();
+		}
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override
+	{
+		QPainter p(this);
+		p.fillRect(rect(), Qt::black);
+		if (!thumbnail_.isNull()) {
+			const QSize size = thumbnail_.size().scaled(this->size(), Qt::KeepAspectRatio);
+			p.setRenderHint(QPainter::SmoothPixmapTransform);
+			p.drawImage(QRect(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size),
+				    thumbnail_);
+		} else {
+			p.setPen(palette().color(QPalette::Disabled, QPalette::Text));
+			p.drawText(rect(), Qt::AlignCenter, QFileInfo(path_).suffix().toUpper());
+		}
+		const QRect band(0, height() - 18, width(), 18);
+		p.fillRect(band, QColor(0, 0, 0, 160));
+		p.setPen(Qt::white);
+		p.drawText(band.adjusted(4, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft,
+			   p.fontMetrics().elidedText(name_, Qt::ElideRight, width() - 8));
+		paintBadges(p, rect(), loaded_, pending_, tempo_, tempoColor_);
+		if (dock_ && dock_->selectedClip() == path_) {
+			p.setPen(QPen(kSelectedColor, 3));
+			p.setBrush(Qt::NoBrush);
+			p.drawRect(rect().adjusted(1, 1, -2, -2));
+		}
+	}
+
+	void mousePressEvent(QMouseEvent *event) override
+	{
+		if (dock_) {
+			dock_->selectClip(path_);
+		}
+		if (event->button() == Qt::LeftButton) {
+			pressPos_ = event->position().toPoint();
+		}
+	}
+
+	void contextMenuEvent(QContextMenuEvent *event) override
+	{
+		if (dock_) {
+			dock_->selectClip(path_);
+			dock_->showClipMenu(path_, event->globalPos());
+		}
+	}
+
+	void mouseMoveEvent(QMouseEvent *event) override
+	{
+		if (!(event->buttons() & Qt::LeftButton) ||
+		    (event->position().toPoint() - pressPos_).manhattanLength() < QApplication::startDragDistance()) {
+			return;
+		}
+		auto *mime = new QMimeData;
+		mime->setData(kClipMime, path_.toUtf8());
+		mime->setText(name_);
+		auto *drag = new QDrag(this);
+		drag->setMimeData(mime);
+		drag->setPixmap(grab().scaled(width() / 2, height() / 2));
+		drag->exec(Qt::CopyAction);
+	}
+
+	void mouseDoubleClickEvent(QMouseEvent *) override
+	{
+		if (dock_) {
+			dock_->loadClip(dock_->selectedChannel(), path_);
+		}
+	}
+
+private:
+	QPointer<MixerDock> dock_;
+	QString path_;
+	QString name_;
+	std::string sourceUuid_;
+	QImage thumbnail_;
+	QString tempo_;
+	QColor tempoColor_;
+	QString loaded_;
+	QString pending_;
+	QPoint pressPos_;
+};
+
+// --- Library section -----------------------------------------------------------
+
+// A collapsible group of library tiles, with nested groups below its own
+// tiles: the source types, clip folders and their subfolders.
+class LibrarySection : public QWidget {
+public:
+	LibrarySection(MixerDock *dock, const QString &key, const QString &title, int depth, QWidget *parent = nullptr)
+		: QWidget(parent),
+		  key(key),
+		  title(title),
+		  depth(depth),
+		  header_(new QToolButton),
+		  body_(new QWidget)
+	{
+		auto *layout = new QVBoxLayout(this);
+		layout->setContentsMargins(depth > 0 ? kSectionIndent : 0, 0, 0, 0);
+		layout->setSpacing(2);
+		header_->setAutoRaise(true);
+		header_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+		header_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		header_->setContextMenuPolicy(Qt::CustomContextMenu);
+		QFont font = header_->font();
+		font.setBold(depth == 0);
+		header_->setFont(font);
+		layout->addWidget(header_);
+		auto *bodyLayout = new QVBoxLayout(body_);
+		bodyLayout->setContentsMargins(0, 0, 0, 0);
+		bodyLayout->setSpacing(2);
+		hint_ = new QLabel;
+		hint_->setWordWrap(true);
+		hint_->setEnabled(false);
+		hint_->hide();
+		bodyLayout->addWidget(hint_);
+		grid = new QGridLayout;
+		grid->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+		bodyLayout->addLayout(grid);
+		children_ = new QVBoxLayout;
+		children_->setSpacing(2);
+		bodyLayout->addLayout(children_);
+		layout->addWidget(body_);
+		QPointer<MixerDock> guarded(dock); // the library dock can outlive the mixer dock
+		connect(header_, &QToolButton::clicked, this, [this, dock = guarded] {
+			if (dock) {
+				dock->toggleSection(this);
+			}
+		});
+		connect(header_, &QToolButton::customContextMenuRequested, this, [this, dock = guarded](const QPoint &pos) {
+			if (dock) {
+				dock->showSectionMenu(this, header_->mapToGlobal(pos));
+			}
+		});
+	}
+
+	void addChild(LibrarySection *child)
+	{
+		children_->addWidget(child);
+		children.push_back(child);
+	}
+	void setHint(const QString &text)
+	{
+		hint_->setText(text);
+		hint_->setVisible(!text.isEmpty());
+	}
+	bool hasHint() const { return !hint_->text().isEmpty(); }
+	void setHeaderTip(const QString &tip) { header_->setToolTip(tip); }
+
+	bool expanded() const { return expanded_; }
+	// `open`: expanded, or forced open while filtering.
+	void showState(bool open, int count)
+	{
+		header_->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+		// "&&": a single "&" would be a mnemonic and vanish.
+		QString text = title;
+		text.replace('&', "&&");
+		header_->setText(count > 0 ? QString("%1  (%2)").arg(text).arg(count) : text);
+		body_->setVisible(open);
+	}
+	void setExpanded(bool expanded) { expanded_ = expanded; }
+
+	const QString key;
+	const QString title;
+	const int depth;
+	// Clip folders: the folder, and the subfolder under it ("" for the
+	// folder itself). Empty for other sections.
+	QString root;
+	QString subfolder;
+	bool alwaysShown = false; // shown even with nothing in it (Clips)
+	QGridLayout *grid;
+	int columns = 0;
+	std::vector<QWidget *> items; // tiles, in order
+	std::vector<LibrarySection *> children;
+
+private:
+	QToolButton *header_;
+	QWidget *body_;
+	QLabel *hint_;
+	QVBoxLayout *children_;
+	bool expanded_ = true;
 };
 
 // --- Library and master panels ---------------------------------------------
@@ -375,10 +643,14 @@ public:
 	QLabel *empty = nullptr;
 	QScrollArea *scroll = nullptr;
 	QWidget *host = nullptr;
-	QGridLayout *grid = nullptr;
-	int columns = 0;
-	std::vector<LibraryTile *> tiles;
-	std::vector<std::string> keys; // uuid + name, to skip needless rebuilds
+	QVBoxLayout *sectionsLayout = nullptr;
+	std::vector<LibrarySection *> sections; // top level, by type
+	std::vector<LibraryTile *> tiles;       // every source tile, in any section
+	std::vector<ClipTile *> clipTiles;
+	std::vector<std::string> keys; // sources and clips, to skip needless rebuilds
+	QWidget *analysisBar = nullptr;
+	QLabel *analysisLabel = nullptr;
+	QPushButton *analysisButton = nullptr;
 };
 
 class MasterPanel : public VjPanel {
@@ -669,7 +941,7 @@ public:
 		sourceFx_ = sourceFx;
 
 		connect(source_, &QComboBox::activated, this, [this](int index) {
-			mixer_->assign(channel_, source_->itemData(index).toString().toStdString());
+			mixer_->load(channel_, source_->itemData(index).toString().toStdString());
 		});
 		connect(fitGroup_, &QButtonGroup::idClicked, this,
 			[this](int id) { mixer_->setFit(channel_, (FitMode)id); });
@@ -986,16 +1258,19 @@ protected:
 
 	void dragEnterEvent(QDragEnterEvent *event) override
 	{
-		if (event->mimeData()->hasFormat(kSourceMime)) {
+		if (event->mimeData()->hasFormat(kSourceMime) || event->mimeData()->hasFormat(kClipMime)) {
 			event->acceptProposedAction();
 		}
 	}
 
 	void dropEvent(QDropEvent *event) override
 	{
-		const std::string uuid = event->mimeData()->data(kSourceMime).toStdString();
 		dock_->selectChannel(channel_);
-		mixer_->assign(channel_, uuid);
+		if (event->mimeData()->hasFormat(kClipMime)) {
+			dock_->loadClip(channel_, QString::fromUtf8(event->mimeData()->data(kClipMime)));
+		} else {
+			mixer_->load(channel_, event->mimeData()->data(kSourceMime).toStdString());
+		}
 		event->acceptProposedAction();
 	}
 
@@ -1051,7 +1326,8 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	  midi_(midi),
 	  atlas_(std::make_unique<PreviewAtlas>()),
 	  repaintTimer_(new QTimer(this)),
-	  hideTimer_(new QTimer(this))
+	  hideTimer_(new QTimer(this)),
+	  clips_(new ClipLibrary(this))
 {
 	auto *root = new QVBoxLayout(this);
 	root->setContentsMargins(4, 4, 4, 4);
@@ -1283,8 +1559,8 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 		[this] { mixer_->openSourceFiltersByUuid(selectedSource_); });
 	libraryLayout->addLayout(libraryTop);
 
-	lib->empty = new QLabel("The library is empty. Use + to add a new source, or an existing source or "
-				   "scene, then drag it onto a lane.");
+	lib->empty = new QLabel("The library is empty. Use + to add a new source, an existing source or scene, "
+				   "or a folder of clips, then drag it onto a lane.");
 	lib->empty->setWordWrap(true);
 	lib->empty->setEnabled(false);
 	libraryLayout->addWidget(lib->empty);
@@ -1296,8 +1572,10 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 	lib->scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
 	lib->scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	lib->host = new QWidget;
-	lib->grid = new QGridLayout(lib->host);
-	lib->grid->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+	lib->sectionsLayout = new QVBoxLayout(lib->host);
+	lib->sectionsLayout->setContentsMargins(2, 2, 2, 2);
+	lib->sectionsLayout->setSpacing(4);
+	lib->sectionsLayout->addStretch();
 	lib->scroll->setWidget(lib->host);
 	// Always room for one whole tile across (so it never scrolls sideways)
 	// and down, which is also how tall the library opens.
@@ -1308,6 +1586,42 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 				       kTileBox.height() + 2 * lib->scroll->frameWidth() + kGridSlackY);
 	lib->scroll->viewport()->installEventFilter(this);
 	libraryLayout->addWidget(lib->scroll, 1);
+
+	// Batch analysis progress, under the tiles.
+	lib->analysisBar = new QWidget;
+	auto *analysisLayout = new QHBoxLayout(lib->analysisBar);
+	analysisLayout->setContentsMargins(0, 0, 0, 0);
+	lib->analysisLabel = new QLabel;
+	lib->analysisLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+	lib->analysisButton = new QPushButton("Cancel");
+	analysisLayout->addWidget(lib->analysisLabel, 1);
+	analysisLayout->addWidget(lib->analysisButton);
+	lib->analysisBar->hide();
+	libraryLayout->addWidget(lib->analysisBar);
+	// Cancel while analysing; afterwards, dismiss the failures shown.
+	connect(lib->analysisButton, &QPushButton::clicked, this, [this] {
+		if (clips_->analysing()) {
+			clips_->cancelAnalysis();
+		} else {
+			clips_->dismissAnalysisErrors();
+		}
+	});
+
+	connect(clips_, &ClipLibrary::filesChanged, this, &MixerDock::rebuildLibrary);
+	connect(clips_, &ClipLibrary::thumbnailReady, this, [this](const QString &path) {
+		if (ClipTile *tile = clipTile(path)) {
+			tile->setThumbnail(clips_->thumbnail(path));
+		}
+	});
+	connect(clips_, &ClipLibrary::fileUpdated, this, [this](const QString &path) {
+		// A Clip source of the file takes the new sidecar as its defaults.
+		if (OBSSource source = mixer_->clipSourceFor(path)) {
+			obs_source_update(source, nullptr);
+		}
+		refreshClipTiles();
+	});
+	connect(clips_, &ClipLibrary::analysisChanged, this, &MixerDock::updateAnalysisStatus);
+	connect(mixer_, &ChannelManager::pendingLoadsChanged, this, &MixerDock::refreshLibraryBadges);
 	connect(lib->filter, &QLineEdit::textChanged, this, [this] {
 		layoutLibrary(true);
 		updatePreviewRequests();
@@ -1356,7 +1670,7 @@ MixerDock::MixerDock(ChannelManager *mixer, MidiRouter *midi, QWidget *parent)
 			lane->preview()->update();
 		}
 		for (LibraryTile *tile : tiles()) {
-			if (tile->isVisible()) {
+			if (tile->listed()) {
 				tile->update();
 			}
 		}
@@ -1508,7 +1822,25 @@ void MixerDock::selectChannel(int channel)
 
 void MixerDock::loadIntoSelected(const std::string &uuid)
 {
-	mixer_->assign(selected_, uuid);
+	mixer_->load(selected_, uuid);
+}
+
+void MixerDock::loadClip(int channel, const QString &path)
+{
+	OBSSource source = mixer_->clipSourceFor(path);
+	if (!source) {
+		source = mixer_->createClipSource(path);
+	}
+	if (!source) {
+		QMessageBox::warning(this, "VJ Library", "Could not make a Clip source for " + path);
+		return;
+	}
+	const std::string uuid = obs_source_get_uuid(source);
+	if (selectedClip_ == path) {
+		selectedSource_ = uuid;
+		updateLibraryButtons();
+	}
+	mixer_->load(channel, uuid);
 }
 
 void MixerDock::runSetup()
@@ -1665,42 +1997,353 @@ bool MixerDock::anyPicking() const
 	return std::any_of(lanes_.begin(), lanes_.end(), [](const MixerLane *lane) { return lane->picking(); });
 }
 
+namespace {
+
+LibraryGroup groupOf(obs_source_t *source)
+{
+	const char *id = obs_source_get_unversioned_id(source);
+	const bool scene = obs_source_get_type(source) == OBS_SOURCE_TYPE_SCENE;
+	const SourceIcon icon = id ? (SourceIcon)obs_source_get_icon_type(id) : SourceIcon::Unknown;
+	return classifyLibrarySource(id ? id : "", icon, scene);
+}
+
+// Windows and macOS file systems ignore case (by default, on macOS).
+#if defined(_WIN32) || defined(__APPLE__)
+QString pathKey(const QString &path)
+{
+	return path.toLower();
+}
+#else
+QString pathKey(const QString &path)
+{
+	return path;
+}
+#endif
+
+} // namespace
+
+static_assert((int)SourceIcon::ProcessAudioOutput == OBS_ICON_TYPE_PROCESS_AUDIO_OUTPUT &&
+		      (int)SourceIcon::Media == OBS_ICON_TYPE_MEDIA && (int)SourceIcon::Camera == OBS_ICON_TYPE_CAMERA,
+	      "SourceIcon must mirror obs_icon_type");
+
 void MixerDock::rebuildLibrary()
+{
+	// On the next event loop turn: a rebuild deletes tiles, and the load
+	// that asked for it (a new Clip source) may come from a tile's own
+	// mouse or menu handler.
+	if (libraryRebuildQueued_) {
+		return;
+	}
+	libraryRebuildQueued_ = true;
+	QMetaObject::invokeMethod(
+		this,
+		[this] {
+			libraryRebuildQueued_ = false;
+			if (libraryMenus_ > 0) {
+				libraryRebuildWaiting_ = true; // runs when the menu closes
+				return;
+			}
+			rebuildLibraryNow();
+			updatePreviewRequests();
+			updateShowing();
+		},
+		Qt::QueuedConnection);
+}
+
+void MixerDock::rebuildLibraryNow()
 {
 	LibraryPanel *lib = libraryPanel_;
 	if (!lib) {
 		return;
 	}
-	const std::vector<OBSSource> sources = mixer_->configured() ? mixer_->librarySources() : std::vector<OBSSource>{};
+	const bool configured = mixer_->configured();
+	const std::vector<OBSSource> sources = configured ? mixer_->librarySources() : std::vector<OBSSource>{};
+	const std::vector<ClipFile> &files = clips_->files();
 	std::vector<std::string> keys;
 	for (const OBSSource &source : sources) {
-		keys.push_back(std::string(obs_source_get_uuid(source)) + "\n" + obs_source_get_name(source));
+		keys.push_back(std::string(obs_source_get_uuid(source)) + "\n" + obs_source_get_name(source) + "\n" +
+			       ChannelManager::clipFile(source).toStdString());
+	}
+	for (const QString &folder : clips_->folders()) {
+		keys.push_back("folder\n" + folder.toStdString());
+	}
+	for (const ClipFile &file : files) {
+		keys.push_back("clip\n" + file.path.toStdString());
 	}
 	if (keys != lib->keys) {
+		lib->keys = keys;
 		for (LibraryTile *tile : lib->tiles) {
 			tile->setShowing(false);
-			delete tile;
 		}
+		for (LibrarySection *section : lib->sections) {
+			// Later, with its tiles: a rebuild can run inside a tile's or
+			// header's context menu (QMenu::exec's nested loop), which
+			// returns into that widget.
+			section->hide();
+			lib->sectionsLayout->removeWidget(section);
+			section->deleteLater();
+		}
+		lib->sections.clear();
 		lib->tiles.clear();
-		lib->keys = keys;
+		lib->clipTiles.clear();
+
+		std::array<LibrarySection *, kLibraryGroupCount> groups{};
+		for (int g = 0; g < kLibraryGroupCount; ++g) {
+			const LibraryGroup group = (LibraryGroup)g;
+			auto *section = new LibrarySection(this, libraryGroupKey(group), libraryGroupLabel(group), 0);
+			groups[(size_t)g] = section;
+			lib->sections.push_back(section);
+			lib->sectionsLayout->insertWidget(lib->sectionsLayout->count() - 1, section);
+		}
+		LibrarySection *clipsSection = groups[(size_t)LibraryGroup::Clips];
+		clipsSection->alwaysShown = true;
+		clipsSection->setHeaderTip("Clips from your clip folders, and clip and media sources. Right-click to add "
+					   "a folder or analyse clips without a tempo.");
+
+		// Clip folders, then their subfolders, nested.
+		std::map<QString, LibrarySection *> folderSections; // root + "\n" + subfolder
+		auto folderSection = [&](const QString &root, const QString &subfolder) {
+			std::function<LibrarySection *(const QString &)> get = [&](const QString &sub) {
+				auto it = folderSections.find(root + "\n" + sub);
+				if (it != folderSections.end()) {
+					return it->second;
+				}
+				LibrarySection *parent = clipsSection;
+				QString title = QFileInfo(root).fileName();
+				if (title.isEmpty()) {
+					title = root; // a drive root
+				}
+				if (!sub.isEmpty()) {
+					const int slash = sub.lastIndexOf('/');
+					parent = get(slash < 0 ? QString() : sub.left(slash));
+					title = sub.mid(slash + 1);
+				}
+				auto *section = new LibrarySection(this, "clips:" + root + (sub.isEmpty() ? "" : "/" + sub),
+								   title, parent->depth + 1);
+				section->root = root;
+				section->subfolder = sub;
+				section->setHeaderTip(QDir::toNativeSeparators(sub.isEmpty() ? root : root + "/" + sub));
+				parent->addChild(section);
+				folderSections[root + "\n" + sub] = section;
+				return section;
+			};
+			return get(subfolder);
+		};
+		for (const QString &root : clips_->folders()) {
+			LibrarySection *section = folderSection(root, {});
+			if (!QFileInfo(root).isDir()) {
+				section->setHint("Folder not found.");
+			}
+		}
+
+		// Library Clip sources that play a listed file are shown as its clip.
+		std::map<QString, std::string> clipSources; // path key -> source uuid
+		std::map<QString, const ClipFile *> filesByKey;
+		for (const ClipFile &file : files) {
+			filesByKey.emplace(pathKey(file.path), &file);
+		}
+		std::vector<OBSSource> unclaimed;
 		for (const OBSSource &source : sources) {
-			lib->tiles.push_back(new LibraryTile(this, source, lib->host));
+			const QString key = pathKey(ChannelManager::clipFile(source));
+			if (!key.isEmpty() && filesByKey.count(key) && !clipSources.count(key)) {
+				clipSources[key] = obs_source_get_uuid(source);
+			} else {
+				unclaimed.push_back(source);
+			}
+		}
+		for (const ClipFile &file : files) {
+			LibrarySection *section = folderSection(file.root, file.subfolder);
+			auto *tile = new ClipTile(this, file);
+			auto it = clipSources.find(pathKey(file.path));
+			if (it != clipSources.end()) {
+				tile->setSourceUuid(it->second);
+			}
+			tile->setProperty("filterText", file.name + " " + file.subfolder);
+			section->items.push_back(tile);
+			lib->clipTiles.push_back(tile);
+		}
+
+		LibrarySection *otherClips = nullptr;
+		for (const OBSSource &source : unclaimed) {
+			const LibraryGroup group = groupOf(source);
+			LibrarySection *section = groups[(size_t)group];
+			if (group == LibraryGroup::Clips) {
+				if (!otherClips) {
+					otherClips = new LibrarySection(this, "clips:sources", "Clip and media sources", 1);
+					otherClips->setHeaderTip("Clip and media sources in the library whose file is not in a "
+								 "clip folder");
+					clipsSection->addChild(otherClips);
+				}
+				section = otherClips;
+			}
+			auto *tile = new LibraryTile(this, source);
+			tile->setProperty("filterText", tile->name());
+			section->items.push_back(tile);
+			lib->tiles.push_back(tile);
+		}
+		if (clips_->folders().isEmpty()) {
+			clipsSection->setHint("Right-click Clips, or use + > Add clip folder, to browse a folder of "
+					      "video clips.");
+		}
+
+		// Collapsed state, and parent widgets for the tiles.
+		std::function<void(LibrarySection *)> init = [&](LibrarySection *section) {
+			section->setExpanded(!clips_->collapsed(section->key));
+			for (QWidget *item : section->items) {
+				item->setParent(section);
+			}
+			for (LibrarySection *child : section->children) {
+				init(child);
+			}
+		};
+		for (LibrarySection *section : lib->sections) {
+			init(section);
 		}
 		layoutLibrary(true);
 	}
-	if (std::none_of(lib->tiles.begin(), lib->tiles.end(), [this](LibraryTile *t) { return t->uuid() == selectedSource_; })) {
+	// Tempos and thumbnails change without the list changing.
+	refreshClipTiles();
+	if (selectedClip_.isEmpty() &&
+	    std::none_of(lib->tiles.begin(), lib->tiles.end(), [this](LibraryTile *t) { return t->uuid() == selectedSource_; })) {
 		selectedSource_.clear();
 	}
-	lib->empty->setVisible(mixer_->configured() && lib->tiles.empty());
-	updateLibraryButtons();
-	// Badges: which channels each source is loaded in.
-	for (LibraryTile *tile : lib->tiles) {
-		QStringList channels;
-		for (int ch : mixer_->channelsWithSource(tile->uuid())) {
-			channels << QString::number(ch);
+	if (!selectedClip_.isEmpty()) {
+		ClipTile *tile = clipTile(selectedClip_);
+		if (!tile) {
+			selectedClip_.clear();
+			selectedSource_.clear();
+		} else {
+			selectedSource_ = tile->sourceUuid();
 		}
-		tile->setBadge(channels.isEmpty() ? QString() : "CH " + channels.join(","));
 	}
+	lib->empty->setVisible(configured && lib->tiles.empty() && lib->clipTiles.empty() && clips_->folders().isEmpty());
+	updateLibraryButtons();
+	refreshLibraryBadges();
+}
+
+void MixerDock::refreshLibraryBadges()
+{
+	LibraryPanel *lib = libraryPanel_;
+	if (!lib) {
+		return;
+	}
+	const std::map<int, std::string> pending = mixer_->pendingLoads();
+	// Which channels each source is loaded in, and which it is waiting for.
+	auto badges = [&](const std::string &uuid, QString &loaded, QString &waiting) {
+		QStringList channels, next;
+		if (!uuid.empty()) {
+			for (int ch : mixer_->channelsWithSource(uuid)) {
+				channels << QString::number(ch);
+			}
+			for (const auto &[ch, id] : pending) {
+				if (id == uuid) {
+					next << QString::number(ch);
+				}
+			}
+		}
+		loaded = channels.isEmpty() ? QString() : "CH " + channels.join(",");
+		waiting = next.isEmpty() ? QString() : "next CH " + next.join(",");
+	};
+	QString loaded, waiting;
+	for (LibraryTile *tile : lib->tiles) {
+		badges(tile->uuid(), loaded, waiting);
+		tile->setBadge(loaded, waiting);
+	}
+	for (ClipTile *tile : lib->clipTiles) {
+		badges(tile->sourceUuid(), loaded, waiting);
+		tile->setBadge(loaded, waiting);
+	}
+}
+
+ClipTile *MixerDock::clipTile(const QString &path) const
+{
+	if (!libraryPanel_) {
+		return nullptr;
+	}
+	for (ClipTile *tile : libraryPanel_->clipTiles) {
+		if (tile->path() == path) {
+			return tile;
+		}
+	}
+	return nullptr;
+}
+
+void MixerDock::refreshClipTiles()
+{
+	LibraryPanel *lib = libraryPanel_;
+	if (!lib) {
+		return;
+	}
+	for (ClipTile *tile : lib->clipTiles) {
+		const ClipFile *file = clips_->file(tile->path());
+		if (!file) {
+			continue;
+		}
+		tile->setThumbnail(clips_->thumbnail(file->path));
+		// Values set on a Clip source win over the sidecar. Only those: the
+		// source's defaults come from the sidecar too, but obs_source_update
+		// applies them on the next video tick, so right after an analysis
+		// they are still the old ones, and the library already has the new.
+		double bpm = file->bpm, multiplier = file->multiplier;
+		bool known = file->analysed;
+		if (!tile->sourceUuid().empty()) {
+			OBSSourceAutoRelease source = obs_get_source_by_uuid(tile->sourceUuid().c_str());
+			if (source) {
+				OBSDataAutoRelease settings = obs_source_get_settings(source);
+				if (obs_data_has_user_value(settings, "bpm")) {
+					bpm = obs_data_get_double(settings, "bpm");
+				}
+				if (obs_data_has_user_value(settings, "bpm_multiplier")) {
+					multiplier = obs_data_get_double(settings, "bpm_multiplier");
+				}
+				known = known || bpm > 0.0;
+			}
+		}
+		const double effective = bpm * multiplier;
+		if (clips_->queuedForAnalysis(file->path)) {
+			tile->setTempo(clips_->analysisCurrent() == file->path ? "analysing..." : "queued", kPendingColor,
+				       "Waiting for analysis");
+		} else if (effective > 0.0) {
+			const QString tip = multiplier == 1.0
+						    ? QString("%1 BPM").arg(bpm, 0, 'f', 2)
+						    : QString("%1 BPM (%2 x %3)").arg(effective, 0, 'f', 2).arg(bpm, 0, 'f', 2).arg(multiplier);
+			tile->setTempo(QString::number(effective, 'f', 1) + " BPM", QColor(0, 0, 0, 170), tip);
+		} else if (known) {
+			tile->setTempo("no tempo", QColor(0, 0, 0, 170), "Analysed: no tempo found; plays free");
+		} else {
+			tile->setTempo("? BPM", QColor(90, 90, 90, 200), "No tempo yet: right-click to analyse");
+		}
+	}
+}
+
+void MixerDock::updateAnalysisStatus()
+{
+	if (LibraryPanel *lib = libraryPanel_) {
+		const bool analysing = clips_->analysing();
+		const QStringList &errors = clips_->analysisErrors();
+		lib->analysisBar->setVisible(analysing || !errors.isEmpty());
+		QString text;
+		if (analysing) {
+			text = QString("Analysing %1 of %2")
+				       .arg(std::min(clips_->analysisDone() + 1, clips_->analysisTotal()))
+				       .arg(clips_->analysisTotal());
+			const QString current = clips_->analysisCurrent();
+			if (!current.isEmpty()) {
+				text += ": " + QFileInfo(current).completeBaseName();
+			}
+			if (!errors.isEmpty()) {
+				text += QString(" (%1 failed)").arg(errors.size());
+			}
+		} else {
+			text = errors.size() == 1 ? "Could not analyse " + errors.front()
+						  : QString("%1 clips could not be analysed (hover for why)").arg(errors.size());
+		}
+		lib->analysisLabel->setText(text);
+		lib->analysisLabel->setToolTip(errors.join("\n"));
+		lib->analysisButton->setText(analysing ? "Cancel" : "Dismiss");
+		lib->analysisButton->setToolTip(analysing ? "Stop analysing clips" : "Hide this message");
+	}
+	refreshClipTiles();
 }
 
 void MixerDock::layoutLibrary(bool force)
@@ -1710,28 +2353,61 @@ void MixerDock::layoutLibrary(bool force)
 		return;
 	}
 	// Columns from the viewport, which (with fixed scroll bars) does not
-	// depend on the grid's own size; regrid only when the count changes.
-	const QMargins margins = lib->grid->contentsMargins();
-	const int spacing = std::max(0, lib->grid->spacing());
-	const int available = lib->scroll->viewport()->width() - margins.left() - margins.right();
-	const int columns = std::max(1, (available + spacing) / (kTileBox.width() + spacing));
-	if (!force && columns == lib->columns) {
-		return;
-	}
-	lib->columns = columns;
-
-	while (lib->grid->count() > 0) {
-		delete lib->grid->takeAt(0);
-	}
-	const QString filter = libraryFilterText();
-	int index = 0;
-	for (LibraryTile *tile : lib->tiles) {
-		const bool match = filter.isEmpty() || tile->name().contains(filter, Qt::CaseInsensitive);
-		tile->setVisible(match);
-		if (match) {
-			lib->grid->addWidget(tile, index / columns, index % columns);
-			++index;
+	// depend on the sections' own size; regrid only when a count changes.
+	const QMargins margins = lib->sectionsLayout->contentsMargins();
+	const int viewport = lib->scroll->viewport()->width() - margins.left() - margins.right();
+	auto columnsAt = [&](const LibrarySection *section) {
+		const int spacing = std::max(0, section->grid->spacing());
+		const QMargins m = section->grid->contentsMargins();
+		const int available = viewport - section->depth * kSectionIndent - m.left() - m.right();
+		return std::max(1, (available + spacing) / (kTileBox.width() + spacing));
+	};
+	if (!force) {
+		std::function<bool(const LibrarySection *)> changed = [&](const LibrarySection *section) {
+			if (columnsAt(section) != section->columns) {
+				return true;
+			}
+			return std::any_of(section->children.begin(), section->children.end(), changed);
+		};
+		if (std::none_of(lib->sections.begin(), lib->sections.end(), changed)) {
+			return;
 		}
+	}
+
+	const QString filter = libraryFilterText();
+	const bool filtering = !filter.isEmpty();
+	// Lays a section out; returns how many of its tiles (and its
+	// children's) match the filter.
+	std::function<int(LibrarySection *, bool)> place = [&](LibrarySection *section, bool parentOpen) {
+		const int columns = columnsAt(section);
+		section->columns = columns;
+		while (section->grid->count() > 0) {
+			delete section->grid->takeAt(0);
+		}
+		const bool open = parentOpen && (section->expanded() || filtering);
+		int index = 0;
+		for (QWidget *item : section->items) {
+			const bool match = !filtering || item->property("filterText").toString().contains(filter, Qt::CaseInsensitive);
+			item->setVisible(match);
+			if (match) {
+				section->grid->addWidget(item, index / columns, index % columns);
+				++index;
+			}
+			if (auto *tile = dynamic_cast<LibraryTile *>(item)) {
+				tile->setListed(match && open);
+			}
+		}
+		int count = index;
+		for (LibrarySection *child : section->children) {
+			count += place(child, open);
+		}
+		const bool folder = !section->root.isEmpty() && section->subfolder.isEmpty();
+		section->setVisible(count > 0 || (!filtering && (section->alwaysShown || folder || section->hasHint())));
+		section->showState(section->expanded() || filtering, count);
+		return count;
+	};
+	for (LibrarySection *section : lib->sections) {
+		place(section, true);
 	}
 }
 
@@ -1752,9 +2428,8 @@ void MixerDock::updatePreviewRequests()
 		requests.push_back({lane->preview()->source(), QSize(kLanePreviewWidth, laneHeight), true});
 		views.push_back(lane->preview());
 	}
-	const QString filter = libraryFilterText();
 	for (LibraryTile *tile : tiles()) {
-		if (libraryShown_ && (filter.isEmpty() || tile->name().contains(filter, Qt::CaseInsensitive))) {
+		if (libraryShown_ && tile->listed()) {
 			requests.push_back({tile->source(), kTileBox, live});
 			views.push_back(tile);
 		} else {
@@ -1773,13 +2448,11 @@ void MixerDock::updatePreviewRequests()
 void MixerDock::updateShowing()
 {
 	const bool live = mixer_->state().settings.livePreviews;
-	const QString filter = libraryFilterText();
 	for (MixerLane *lane : lanes_) {
 		lane->preview()->setShowing(lanesShown_);
 	}
 	for (LibraryTile *tile : tiles()) {
-		const bool match = filter.isEmpty() || tile->name().contains(filter, Qt::CaseInsensitive);
-		tile->setShowing(libraryShown_ && live && match);
+		tile->setShowing(libraryShown_ && live && tile->listed());
 	}
 }
 
@@ -1807,14 +2480,8 @@ void MixerDock::refreshControls()
 		updateLanePreviews(); // a pick that lost its source ends
 	}
 	refreshMidi();
-	// Badges follow assignments.
-	for (LibraryTile *tile : tiles()) {
-		QStringList channels;
-		for (int ch : mixer_->channelsWithSource(tile->uuid())) {
-			channels << QString::number(ch);
-		}
-		tile->setBadge(channels.isEmpty() ? QString() : "CH " + channels.join(","));
-	}
+	// Badges follow assignments (and keep loads still waiting).
+	refreshLibraryBadges();
 }
 
 void MixerDock::rebuildMaster()
@@ -2063,14 +2730,148 @@ void MixerDock::openSettings()
 
 void MixerDock::selectLibrarySource(const std::string &uuid)
 {
-	if (selectedSource_ == uuid) {
+	if (selectedSource_ == uuid && selectedClip_.isEmpty()) {
 		return;
 	}
 	selectedSource_ = uuid;
+	selectedClip_.clear();
+	repaintSelection();
+}
+
+void MixerDock::selectClip(const QString &path)
+{
+	ClipTile *tile = clipTile(path);
+	if (!tile || selectedClip_ == path) {
+		return;
+	}
+	selectedClip_ = path;
+	// Remove, properties and filters act on its Clip source, if it has one.
+	selectedSource_ = tile->sourceUuid();
+	repaintSelection();
+}
+
+void MixerDock::repaintSelection()
+{
 	for (LibraryTile *tile : tiles()) {
 		tile->update();
 	}
+	if (libraryPanel_) {
+		for (ClipTile *tile : libraryPanel_->clipTiles) {
+			tile->update();
+		}
+	}
 	updateLibraryButtons();
+}
+
+void MixerDock::toggleSection(LibrarySection *section)
+{
+	section->setExpanded(!section->expanded());
+	clips_->setCollapsed(section->key, !section->expanded());
+	layoutLibrary(true);
+	updatePreviewRequests();
+	updateShowing();
+}
+
+void MixerDock::addClipFolder()
+{
+	const QString start = clips_->folders().isEmpty() ? QString() : clips_->folders().constLast();
+	const QString folder = QFileDialog::getExistingDirectory(this, "Add clip folder", start);
+	if (!folder.isEmpty()) {
+		clips_->addFolder(folder);
+	}
+}
+
+void MixerDock::analyseWithoutTempo(const QString &root, const QString &subfolder)
+{
+	QStringList paths;
+	for (const ClipFile &file : clips_->files()) {
+		const bool inside = root.isEmpty() ||
+				    (file.root == root && (subfolder.isEmpty() || file.subfolder == subfolder ||
+							   file.subfolder.startsWith(subfolder + "/")));
+		if (inside && !file.analysed) {
+			paths << file.path;
+		}
+	}
+	if (paths.isEmpty()) {
+		QMessageBox::information(this, "VJ Library", "Every clip here has a tempo (or was analysed without finding one).");
+		return;
+	}
+	clips_->analyze(paths);
+}
+
+void MixerDock::showSectionMenu(LibrarySection *section, const QPoint &globalPos)
+{
+	QMenu menu;
+	const bool clips = section->key == libraryGroupKey(LibraryGroup::Clips);
+	const bool folder = !section->root.isEmpty();
+	if (clips || folder) {
+		int missing = 0;
+		for (const ClipFile &file : clips_->files()) {
+			const bool inside = clips || (file.root == section->root &&
+						      (section->subfolder.isEmpty() || file.subfolder == section->subfolder ||
+						       file.subfolder.startsWith(section->subfolder + "/")));
+			missing += inside && !file.analysed ? 1 : 0;
+		}
+		const QString root = section->root, subfolder = section->subfolder;
+		menu.addAction(QString("Analyse clips without a tempo (%1)").arg(missing), this,
+			       [this, root, subfolder] { analyseWithoutTempo(root, subfolder); })
+			->setEnabled(missing > 0);
+	}
+	if (clips) {
+		menu.addAction("Add clip folder...", this, &MixerDock::addClipFolder);
+		menu.addAction("Rescan clip folders", clips_, &ClipLibrary::rescan);
+	}
+	if (folder) {
+		const QString path = section->subfolder.isEmpty() ? section->root : section->root + "/" + section->subfolder;
+		menu.addAction("Open folder", this, [path] { QDesktopServices::openUrl(QUrl::fromLocalFile(path)); });
+		if (section->subfolder.isEmpty()) {
+			const QString root = section->root;
+			menu.addAction("Rescan", clips_, &ClipLibrary::rescan);
+			menu.addSeparator();
+			menu.addAction("Remove folder from the library", this, [this, root] { clips_->removeFolder(root); });
+		}
+	}
+	if (menu.isEmpty()) {
+		return;
+	}
+	execLibraryMenu(menu, globalPos);
+}
+
+void MixerDock::showClipMenu(const QString &path, const QPoint &globalPos)
+{
+	ClipTile *tile = clipTile(path);
+	if (!tile) {
+		return;
+	}
+	const std::string uuid = tile->sourceUuid();
+	QMenu menu;
+	QMenu *load = menu.addMenu("Load into");
+	for (int ch : laneOrder_) {
+		load->addAction(QString::fromStdString(channelSceneName(ch)), this, [this, ch, path] { loadClip(ch, path); });
+	}
+	load->setEnabled(!laneOrder_.empty());
+	menu.addAction(clips_->file(path) && clips_->file(path)->analysed ? "Analyse again" : "Analyse tempo", this,
+		       [this, path] { clips_->analyze({path}); })
+		->setEnabled(!clips_->queuedForAnalysis(path));
+	menu.addAction("Properties...", this, [this, path] {
+		// Makes the Clip source first, so its mode and loop can be set
+		// before it is loaded.
+		OBSSource source = mixer_->clipSourceFor(path);
+		if (!source) {
+			source = mixer_->createClipSource(path);
+		}
+		if (source) {
+			mixer_->openSourceProperties(obs_source_get_uuid(source));
+		}
+	});
+	menu.addAction("Show in folder", this, [path] {
+		QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
+	});
+	if (!uuid.empty()) {
+		menu.addSeparator();
+		menu.addAction("Remove Clip source from library...", this, [this, uuid] { removeFromLibrary(uuid); });
+	}
+	execLibraryMenu(menu, globalPos);
 }
 
 void MixerDock::updateLibraryButtons()
@@ -2092,6 +2893,8 @@ void MixerDock::populateAddMenu()
 		return;
 	}
 	lib->addMenu->clear();
+	lib->addMenu->addAction("Clip folder...", this, &MixerDock::addClipFolder);
+	lib->addMenu->addSeparator();
 
 	// New inputs, by type, as in OBS's Add Source menu.
 	struct Type {
@@ -2205,7 +3008,7 @@ void MixerDock::showLibraryMenu(const std::string &uuid, const QPoint &globalPos
 	QMenu *load = menu.addMenu("Load into");
 	for (int ch : laneOrder_) {
 		load->addAction(QString::fromStdString(channelSceneName(ch)), this,
-				[this, ch, uuid] { mixer_->assign(ch, uuid); });
+				[this, ch, uuid] { mixer_->load(ch, uuid); });
 	}
 	menu.addSeparator();
 	menu.addAction("Rename...", this, [this, uuid] { renameSource(uuid); });
@@ -2213,7 +3016,20 @@ void MixerDock::showLibraryMenu(const std::string &uuid, const QPoint &globalPos
 	menu.addAction("Filters...", this, [this, uuid] { mixer_->openSourceFiltersByUuid(uuid); });
 	menu.addSeparator();
 	menu.addAction("Remove from library...", this, [this, uuid] { removeFromLibrary(uuid); });
+	execLibraryMenu(menu, globalPos);
+}
+
+void MixerDock::execLibraryMenu(QMenu &menu, const QPoint &globalPos)
+{
+	// The menu's tile or header is on the stack below exec's nested event
+	// loop: no rebuild may delete it until the menu is done.
+	++libraryMenus_;
 	menu.exec(globalPos);
+	--libraryMenus_;
+	if (libraryMenus_ == 0 && libraryRebuildWaiting_) {
+		libraryRebuildWaiting_ = false;
+		rebuildLibrary(); // queued: after the tile's event handler returns
+	}
 }
 
 

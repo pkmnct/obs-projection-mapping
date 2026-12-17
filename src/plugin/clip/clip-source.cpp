@@ -4,6 +4,7 @@
 #include "plugin/clip/clip-analyzer.hpp"
 #include "plugin/clip/clip-cache.hpp"
 #include "plugin/clip/clip-convert.hpp"
+#include "plugin/clip/clip-sidecar.hpp"
 #include "plugin/tempo/tempo-service.hpp"
 
 #include <obs-module.h>
@@ -54,7 +55,6 @@ constexpr const char *kConvertFolderRun = "convert_folder_run";
 constexpr const char *kConvertCancel = "convert_cancel";
 constexpr const char *kConvertStatus = "convert_status";
 
-constexpr const char *kSidecarSuffix = ".vj.json";
 constexpr int kDefaultCacheMb = 1024;
 constexpr int kDefaultQuantizeBeats = 8;
 
@@ -78,12 +78,15 @@ struct Clip {
 	bool allowCompressed = true; // false once the GPU path failed here (for this file)
 	bool cpuForced = false;      // PM_CLIP_CPU
 
-	// Graphics thread only: tick, show/hide, activate and the media
-	// actions all run there.
+	// Graphics thread only: tick, activate and the media actions run
+	// there.
 	Playhead playhead;
 	double duration = 0.0;
-	bool launchPending = true;
-	bool showing = false;
+	// Atomic: show/hide run on whichever thread changes the showing count
+	// (the UI thread for previews and pre-roll), and the media actions on
+	// theirs.
+	std::atomic<bool> launchPending{true};
+	std::atomic<bool> showing{false};
 	FramePtr shown;
 	double lastBeat = 0.0;
 	// A HAP frame being shown, drawn from `texture`; graphics thread.
@@ -99,6 +102,15 @@ struct Clip {
 	std::atomic<int64_t> timeMs{0};
 	std::atomic<int64_t> durationMs{0};
 	std::atomic<int> mediaState{OBS_MEDIA_STATE_NONE};
+
+	// An explicit launch (the clip browser's "launch_at" proc): the beat
+	// the downbeat lands on, applied once frames are coming. Going on air
+	// before `explicitUntil` does not relaunch.
+	std::atomic<bool> launchRequested{false};
+	std::atomic<double> launchAt{0.0};
+	std::atomic<uint64_t> explicitUntil{0};
+	// A frame of the current file has been output since it was opened.
+	std::atomic<bool> hasFrame{false};
 
 	std::thread analysis;
 	std::atomic<bool> analyzing{false};
@@ -153,10 +165,7 @@ bool saveSidecar(obs_data_t *settings, const std::string &path, std::string &wri
 	if (path.empty()) {
 		return false;
 	}
-	written = sidecarFor(path);
-	if (written.empty()) {
-		written = path + kSidecarSuffix;
-	}
+	written = sidecarForWriting(path);
 	obs_data_t *data = obs_data_create();
 	for (const char *key : {kBpm, kMultiplier, kLoopStart, kLoopEnd, kDownbeat}) {
 		obs_data_set_double(data, key, obs_data_get_double(settings, key));
@@ -164,6 +173,7 @@ bool saveSidecar(obs_data_t *settings, const std::string &path, std::string &wri
 	if (obs_data_get_int(settings, kLoopBeats) > 0) {
 		obs_data_set_int(data, kLoopBeats, obs_data_get_int(settings, kLoopBeats));
 	}
+	// An explicit save replaces the whole file: keep the old one as .bak.
 	const bool ok = obs_data_save_json_pretty_safe(data, written.c_str(), "tmp", "bak");
 	obs_data_release(data);
 	return ok;
@@ -546,6 +556,30 @@ void update(void *data, obs_data_t *settings)
 	clip->changed = true;
 }
 
+// proc void launch_at(in float beat): starts the clip with its downbeat on
+// `beat` of the tempo clock (now or later), as soon as its frames are
+// ready. Going on air within a few seconds of that beat does not relaunch.
+void procLaunchAt(void *data, calldata_t *params)
+{
+	auto *clip = static_cast<Clip *>(data);
+	const double beat = calldata_float(params, "beat");
+	const uint64_t now = os_gettime_ns();
+	const tempo::Snapshot snap = clockAt(now);
+	const double wait = snap.bpm > 0.0 ? std::max(0.0, beat - snap.beat) * 60.0 / snap.bpm : 0.0;
+	clip->launchAt = beat;
+	clip->explicitUntil = now + (uint64_t)((wait + 5.0) * 1e9);
+	clip->launchRequested = true;
+}
+
+// proc void is_ready(out bool ready): the requested launch is applied and
+// a frame is showing, or the file failed to open (nothing to wait for).
+void procIsReady(void *data, calldata_t *params)
+{
+	auto *clip = static_cast<Clip *>(data);
+	const bool failed = clip->cache.status().phase == FrameCache::Phase::Failed;
+	calldata_set_bool(params, "ready", failed || (!clip->launchRequested && clip->hasFrame));
+}
+
 void *create(obs_data_t *settings, obs_source_t *source)
 {
 	auto *clip = new Clip();
@@ -565,6 +599,9 @@ void *create(obs_data_t *settings, obs_source_t *source)
 	clip->allowCompressed = !clip->cpuForced;
 	clip->pictures = obs_source_create_private(kPicturesId, "clip pictures", nullptr);
 	obs_source_set_async_unbuffered(clip->pictures, true);
+	proc_handler_t *procs = obs_source_get_proc_handler(source);
+	proc_handler_add(procs, "void launch_at(in float beat)", procLaunchAt, clip);
+	proc_handler_add(procs, "void is_ready(out bool ready)", procIsReady, clip);
 	update(clip, settings);
 	return clip;
 }
@@ -601,13 +638,19 @@ void hide(void *data)
 	// Frees the decoded frames; showing again decodes them again.
 	auto *clip = static_cast<Clip *>(data);
 	clip->showing = false;
+	// Shown again, it is ready only once the reopened cache has a frame out.
+	clip->hasFrame = false;
 	clip->cache.close();
 }
 
 void activate(void *data)
 {
-	// Going on air (re)launches on the next quantize boundary.
-	static_cast<Clip *>(data)->launchPending = true;
+	// Going on air (re)launches on the next quantize boundary, unless it
+	// was just launched for this.
+	auto *clip = static_cast<Clip *>(data);
+	if (os_gettime_ns() > clip->explicitUntil) {
+		clip->launchPending = true;
+	}
 }
 
 void launch(Clip *clip, const tempo::Snapshot &now, Quantize quantize, int beats)
@@ -652,6 +695,7 @@ void videoTick(void *data, float seconds)
 				clip->hapFrame = nullptr;
 				clip->width = clip->height = 0;
 				obs_source_output_video(clip->pictures, nullptr);
+				clip->hasFrame = false;
 			}
 			if (clip->showing && !(clip->cacheConfig == clip->cache.config())) {
 				clip->cache.open(clip->cacheConfig);
@@ -670,6 +714,12 @@ void videoTick(void *data, float seconds)
 		clip->durationMs = (int64_t)std::llround(clip->duration * 1000.0);
 	}
 
+	if (clip->launchRequested && status.phase == FrameCache::Phase::Ready) {
+		clip->launchRequested = false;
+		clip->launchPending = false;
+		clip->playhead.launch(snap.beat, clip->launchAt);
+		obs_source_media_started(clip->source);
+	}
 	if (clip->launchPending && status.phase == FrameCache::Phase::Ready) {
 		clip->launchPending = false;
 		launch(clip, snap, quantize, quantizeBeats);
@@ -700,6 +750,7 @@ void videoTick(void *data, float seconds)
 			clip->height = out.height;
 		}
 		clip->shown = frame;
+		clip->hasFrame = true;
 	}
 
 	if (std::floor(snap.beat) != std::floor(clip->lastBeat)) {
@@ -814,18 +865,15 @@ void applyAnalysis(void *param)
 	if (source) {
 		obs_data_t *settings = obs_source_get_settings(source);
 		if (done->ok) {
-			const Analysis &r = done->analysis.result;
+			const AnalysisSettings r = analysisSettings(done->analysis);
 			obs_data_t *changes = obs_data_create();
-			if (r.bpm > 0.0) {
-				obs_data_set_double(changes, kBpm, std::round(r.bpm * 1000.0) / 1000.0);
+			if (r.hasTempo) {
+				obs_data_set_double(changes, kBpm, r.bpm);
 				obs_data_set_double(changes, kMultiplier, r.multiplier);
-				obs_data_set_double(changes, kDownbeat, std::round(r.downbeat * 1000.0) / 1000.0);
+				obs_data_set_double(changes, kDownbeat, r.downbeat);
 			}
-			// A loop to the end of the media is "to the end" (0).
-			const double frame = 1.0 / std::max(1.0, done->analysis.sampleRate);
-			const bool toEnd = r.loopEnd >= done->analysis.duration - 1.5 * frame;
 			obs_data_set_double(changes, kLoopStart, r.loopStart);
-			obs_data_set_double(changes, kLoopEnd, toEnd ? 0.0 : std::round(r.loopEnd * 1000.0) / 1000.0);
+			obs_data_set_double(changes, kLoopEnd, r.loopEnd);
 			obs_data_set_default_string(settings, kAnalysisStatus, analysisText(done->analysis).c_str());
 			obs_source_update(source, changes);
 			obs_data_release(changes);
