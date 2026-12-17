@@ -124,7 +124,7 @@ jobs:
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
-          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" "/DPluginDir=$PWD\release\obs-projection-mapping" "/DShaderFilterDir=$PWD\release\shaderfilter" "/DOutputDir=$PWD\release" installer/windows/obs-projection-mapping.iss
+          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" "/DPluginDir=$PWD\release\obs-projection-mapping" "/DShaderFilterDir=$PWD\release\shaderfilter" "/DOutputDir=$PWD\release" installer/windows/obs-projection-mapping.iss 2>&1 | ForEach-Object { Write-Host $_ }
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
 
       - name: Sign the installer

@@ -39,12 +39,20 @@ fi
 
 # The bundle must install where the installer says, not wherever another
 # copy happens to be, and a newer one replaces an older one.
+component_plist=()
 pkgbuild --analyze --root "$work/root" "$work/components.plist" >/dev/null
-/usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$work/components.plist"
-/usr/libexec/PlistBuddy -c "Set :0:BundleOverwriteAction upgrade" "$work/components.plist" || true
+# `--analyze` lists the bundles it finds; without one there is nothing to edit
+# (and pkgbuild then installs the folder as is).
+if /usr/libexec/PlistBuddy -c "Print :0:RootRelativeBundlePath" "$work/components.plist" >/dev/null 2>&1; then
+  /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$work/components.plist"
+  /usr/libexec/PlistBuddy -c "Set :0:BundleOverwriteAction upgrade" "$work/components.plist" || true
+  component_plist=(--component-plist "$work/components.plist")
+else
+  echo "pkgbuild --analyze found no bundle in the root; building without a component plist"
+fi
 
 pkgbuild --root "$work/root" \
-  --component-plist "$work/components.plist" \
+  ${component_plist[@]+"${component_plist[@]}"} \
   --identifier com.pkmnct.obs-projection-mapping.pkg \
   --version "$version" \
   --install-location "/Library/Application Support/obs-studio/plugins" \

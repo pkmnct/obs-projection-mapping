@@ -72,7 +72,6 @@ Source: "{#ShaderFilterDir}\data\*"; DestDir: "{code:ShaderDataDir}"; Components
 #endif
 
 [Icons]
-Name: "{autoprograms}\OBS Projection Mapping\Quick-start guide"; Filename: "https://github.com/pkmnct/obs-projection-mapping/blob/main/docs/first-show.md"
 Name: "{autoprograms}\OBS Projection Mapping\Uninstall"; Filename: "{uninstallexe}"
 
 [Run]
@@ -106,8 +105,9 @@ begin
   Result := ExpandConstant('{commonappdata}') + '\obs-studio\plugins\obs-projection-mapping';
 end;
 
-{ Where each part goes. A normal OBS reads ProgramData\obs-studio\plugins\<name>\{bin\64bit,data};
-  a portable OBS reads only its own obs-plugins\64bit and data\obs-plugins\<name>. }
+// Where each part goes. A normal OBS reads
+// ProgramData\obs-studio\plugins\<name>\bin\64bit and ...\data; a portable
+// OBS reads only its own obs-plugins\64bit and data\obs-plugins\<name>.
 function PluginBinDir(Param: String): String;
 begin
   if IsPortable() then Result := PortableRoot() + '\obs-plugins\64bit'
