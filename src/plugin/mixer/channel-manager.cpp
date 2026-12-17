@@ -332,30 +332,6 @@ void setDistortSettings(obs_data_t *settings, double amount, bool threshold)
 	}
 }
 
-// A channel's Grid or Distort filter made from the old one-machine default
-// file (MixerSettings::kLegacy*) moves to `builtIn`, keeping its settings;
-// a distort's threshold becomes the amount on the stock VHS sliders.
-void repointLegacyShader(int ch, obs_source_t *f, const char *legacy, const std::string &builtIn, bool distort)
-{
-	if (!f || builtIn.empty()) {
-		return;
-	}
-	OBSDataAutoRelease settings = obs_source_get_settings(f);
-	if (std::string(obs_data_get_string(settings, "shader_file_name")) != legacy) {
-		return;
-	}
-	OBSDataAutoRelease changes = obs_data_create();
-	obs_data_set_string(changes, "shader_file_name", builtIn.c_str());
-	if (distort) {
-		const double amount = obs_data_has_user_value(settings, kDistortAmount)
-					      ? obs_data_get_double(settings, kDistortAmount)
-					      : obs_data_get_double(settings, "threshold");
-		setDistortSettings(changes, std::clamp(amount, 0.0, 100.0), shaderHasThreshold(builtIn));
-	}
-	obs_source_update(f, changes);
-	blog(LOG_INFO, "[projection-mapping] mixer: CH %d %s now uses %s", ch, obs_source_get_name(f), builtIn.c_str());
-}
-
 // Filters made before kDistortAmount existed kept it in `threshold`.
 double distortAmountOf(obs_source_t *distort)
 {
@@ -364,6 +340,37 @@ double distortAmountOf(obs_source_t *distort)
 		return obs_data_get_double(settings, kDistortAmount);
 	}
 	return settingDouble(distort, "threshold", 0.0);
+}
+
+// A channel's Grid or Distort filter follows the shader the mixer uses now:
+// the path in the settings or the built-in one. A filter made earlier can
+// point elsewhere: the old one-machine default (MixerSettings::kLegacy*), a
+// path since changed in the settings, or a built-in file that has moved (a
+// portable OBS opened by an installed one). It keeps its other settings; a
+// distort's amount is rewritten for the new shader, which also repairs a
+// stock VHS filter saved with noiseQuality 0 (it divides by it: all black).
+void followShaderPath(int ch, obs_source_t *f, const std::string &path, bool distort)
+{
+	if (!f || path.empty()) {
+		return;
+	}
+	OBSDataAutoRelease settings = obs_source_get_settings(f);
+	const bool moved = path != obs_data_get_string(settings, "shader_file_name");
+	const bool threshold = shaderHasThreshold(path);
+	const bool broken = distort && !threshold && obs_data_get_double(settings, "noiseQuality") < 1.0;
+	if (!moved && !broken) {
+		return;
+	}
+	OBSDataAutoRelease changes = obs_data_create();
+	obs_data_set_string(changes, "shader_file_name", path.c_str());
+	if (distort) {
+		setDistortSettings(changes, std::clamp(distortAmountOf(f), 0.0, 100.0), threshold);
+	}
+	obs_source_update(f, changes);
+	if (moved) {
+		blog(LOG_INFO, "[projection-mapping] mixer: CH %d %s now uses %s", ch, obs_source_get_name(f),
+		     path.c_str());
+	}
 }
 
 } // namespace
@@ -666,6 +673,7 @@ void ChannelManager::ensureChannel(int ch)
 			obs_data_set_int(s, "gridWidth", 2);
 			obs_data_set_int(s, "gridHeight", 2);
 			grid = ensureFilter(fx, kGridFilter, kShaderFilterId, s, false);
+			followShaderPath(ch, grid, gridShaderPath(), false);
 		}
 		if (distortShaderFound()) {
 			OBSDataAutoRelease s = obs_data_create();
@@ -675,19 +683,8 @@ void ChannelManager::ensureChannel(int ch)
 			setDistortSettings(s, 0.0, shaderHasThreshold(path));
 			obs_data_set_double(s, "Alpha_Percentage", 100.0);
 			distort = ensureFilter(fx, kDistortFilter, kShaderFilterId, s, false);
+			followShaderPath(ch, distort, path, true);
 		}
-	}
-	if (state_.settings.gridShader.empty()) {
-		if (!grid) {
-			grid = filter(ch, kGridFilter);
-		}
-		repointLegacyShader(ch, grid, MixerSettings::kLegacyGridShader, gridShaderPath(), false);
-	}
-	if (state_.settings.distortShader.empty()) {
-		if (!distort) {
-			distort = filter(ch, kDistortFilter);
-		}
-		repointLegacyShader(ch, distort, MixerSettings::kLegacyDistortShader, distortShaderPath(), true);
 	}
 	size_t position = 0;
 	for (obs_source_t *f : {key.Get(), color.Get(), grid.Get(), distort.Get()}) {
