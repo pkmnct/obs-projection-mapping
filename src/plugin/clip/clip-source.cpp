@@ -370,35 +370,60 @@ bool drawTexture(Clip *clip)
 	const DecodedFrame &f = *clip->hapFrame;
 	const gs_color_format format = f.hapFormat == pm::hap::Format::Dxt1 ? GS_DXT1 : GS_DXT5;
 	const uint32_t tw = pm::hap::alignTo4(f.width), th = pm::hap::alignTo4(f.height);
-	if (!clip->texture || clip->textureFormat != format || clip->textureWidth != tw || clip->textureHeight != th) {
-		freeTexture(clip);
-		clip->texture = gs_texture_create(tw, th, format, 1, nullptr, GS_DYNAMIC);
-		clip->textureFormat = format;
-		clip->textureWidth = tw;
-		clip->textureHeight = th;
-		if (!clip->texture) {
-			return false;
+	// OBS's OpenGL backend (macOS) cannot update a compressed texture through
+	// map/unmap (it reports a pixel-row pitch and then fails the upload), and
+	// its Metal backend cannot hold one at all. OpenGL does take the blocks
+	// when the texture is created, so a new frame there is a new texture;
+	// Direct3D maps and fills one texture in place.
+	const bool recreate = gs_get_device_type() == GS_DEVICE_OPENGL;
+	if (recreate) {
+		if (clip->uploaded != clip->hapFrame || !clip->texture) {
+			const size_t row = pm::hap::rowBytes(f.hapFormat, f.width);
+			if (row * (th / 4) > f.blocks.size()) {
+				return false;
+			}
+			freeTexture(clip);
+			const uint8_t *data = f.blocks.data();
+			clip->texture = gs_texture_create(tw, th, format, 1, &data, 0);
+			if (!clip->texture) {
+				return false;
+			}
+			clip->textureFormat = format;
+			clip->textureWidth = tw;
+			clip->textureHeight = th;
+			clip->uploaded = clip->hapFrame;
 		}
-	}
-	if (clip->uploaded != clip->hapFrame) {
-		uint8_t *dst = nullptr;
-		uint32_t pitch = 0;
-		if (!gs_texture_map(clip->texture, &dst, &pitch)) {
-			return false;
+	} else {
+		if (!clip->texture || clip->textureFormat != format || clip->textureWidth != tw || clip->textureHeight != th) {
+			freeTexture(clip);
+			clip->texture = gs_texture_create(tw, th, format, 1, nullptr, GS_DYNAMIC);
+			clip->textureFormat = format;
+			clip->textureWidth = tw;
+			clip->textureHeight = th;
+			if (!clip->texture) {
+				return false;
+			}
 		}
-		// Rows of 4x4 blocks: the driver's pitch may be wider than ours, but
-		// not narrower (a backend that counts pitch in pixels would skew it).
-		const size_t row = pm::hap::rowBytes(f.hapFormat, f.width);
-		if (pitch < row) {
+		if (clip->uploaded != clip->hapFrame) {
+			uint8_t *dst = nullptr;
+			uint32_t pitch = 0;
+			if (!gs_texture_map(clip->texture, &dst, &pitch)) {
+				return false;
+			}
+			// Rows of 4x4 blocks: the driver's pitch may be wider than ours, but
+			// not narrower (a backend that counts pitch in pixels would skew it).
+			const size_t row = pm::hap::rowBytes(f.hapFormat, f.width);
+			if (pitch < row) {
+				gs_texture_unmap(clip->texture);
+				return false;
+			}
+			const size_t copy = row;
+			for (uint32_t r = 0; r < th / 4; ++r) {
+				std::memcpy(dst + (size_t)r * pitch, f.blocks.data() + r * row, copy);
+			}
 			gs_texture_unmap(clip->texture);
-			return false;
+			clip->uploaded = clip->hapFrame;
 		}
-		const size_t copy = row;
-		for (uint32_t r = 0; r < th / 4; ++r) {
-			std::memcpy(dst + (size_t)r * pitch, f.blocks.data() + r * row, copy);
-		}
-		gs_texture_unmap(clip->texture);
-		clip->uploaded = clip->hapFrame;
 	}
 	gs_effect_t *effect = hapEffect();
 	if (!effect) {
