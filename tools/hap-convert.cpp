@@ -59,8 +59,12 @@ static int synth(int argc, char **argv)
 	}
 	avcodec_parameters_from_context(stream->codecpar, ctx);
 	stream->time_base = ctx->time_base;
-	avio_open(&fmt->pb, file, AVIO_FLAG_WRITE);
-	avformat_write_header(fmt, nullptr);
+	if (avio_open(&fmt->pb, file, AVIO_FLAG_WRITE) < 0) {
+		return 1;
+	}
+	if (avformat_write_header(fmt, nullptr) < 0) {
+		return 1;
+	}
 	std::vector<uint8_t> rgb((size_t)width * height * (alpha ? 4 : 3));
 	AVFrame *frame = av_frame_alloc();
 	frame->format = ctx->pix_fmt;
