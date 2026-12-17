@@ -336,6 +336,7 @@ bool obs_module_load(void)
 		blog(LOG_ERROR, "[projection-mapping] could not add the Tempo dock");
 		delete tempoDock;
 	}
+	pm::tempo::addTempoStatusBar(mainWindow);
 
 	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("Projection Mapping Editor"));
 	QObject::connect(action, &QAction::triggered, [mainWindow] {

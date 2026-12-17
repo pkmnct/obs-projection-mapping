@@ -31,6 +31,12 @@ Tap, resync and nudge are hotkeys (**Settings > Hotkeys**, "Tempo: ...")
 and MIDI targets (**MIDI... > Mappings**). A tap sent by MIDI is timed
 from when the message arrived.
 
+The tempo also shows in OBS's **status bar**, at the bottom of the
+window: the beat boxes and the BPM, so it stays visible with the dock
+closed. Click it to open the Tempo dock. To hide it, right-click it, or
+untick **Show the tempo in OBS's status bar** under **Settings... >
+Display**.
+
 Tempo settings are per machine
 (`plugin_config/obs-projection-mapping/tempo.json`).
 

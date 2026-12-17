@@ -7,6 +7,7 @@
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
+class QMainWindow;
 class QSpinBox;
 class QTimer;
 class QVBoxLayout;
@@ -49,5 +50,10 @@ private:
 
 // The input settings dialog: one section per input.
 void showTempoSettings(QWidget *parent);
+
+// The tempo in OBS's status bar: BPM and the beat boxes, small. A click
+// opens the Tempo dock; a setting in Tempo Settings (and the widget's
+// right-click menu) hides it. Call once, after the Tempo dock is added.
+void addTempoStatusBar(QMainWindow *mainWindow);
 
 } // namespace pm::tempo
