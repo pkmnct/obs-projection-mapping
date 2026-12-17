@@ -21,6 +21,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 #ifdef Q_OS_MACOS
@@ -274,17 +275,40 @@ std::vector<ClipFile> ClipLibrary::scanFolders(const QStringList &folders, QStri
 
 void ClipLibrary::scanWorker()
 {
+	// Which folders existed at the last scan. A volume that is plugged in or
+	// ejected raises no directory-changed event, so while idle the worker
+	// looks every few seconds (here, not on the UI thread: a stalled network
+	// volume can block a stat for a long time) and scans when that changed.
+	QSet<QString> present;
+	auto presentNow = [](const QStringList &folders) {
+		QSet<QString> now;
+		for (const QString &f : folders) {
+			if (QFileInfo(f).isDir()) {
+				now.insert(f);
+			}
+		}
+		return now;
+	};
 	for (;;) {
 		QStringList folders;
 		{
 			std::unique_lock lock(mutex_);
-			wake_.wait(lock, [this] { return stop_ || scanRequested_; });
+			const bool requested = wake_.wait_for(lock, std::chrono::seconds(4),
+							      [this] { return stop_ || scanRequested_; });
 			if (stop_) {
 				return;
 			}
-			scanRequested_ = false;
 			folders = scanFolders_;
+			if (!requested) {
+				lock.unlock();
+				if (folders.isEmpty() || presentNow(folders) == present) {
+					continue;
+				}
+				lock.lock();
+			}
+			scanRequested_ = false;
 		}
+		present = presentNow(folders);
 		const QDateTime started = QDateTime::currentDateTimeUtc();
 		QStringList dirs;
 		std::vector<ClipFile> files = scanFolders(folders, dirs);
