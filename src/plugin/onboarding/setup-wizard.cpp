@@ -4,7 +4,6 @@
 #include "plugin/dock-layouts.hpp"
 #include "plugin/midi/midi-input.hpp"
 #include "plugin/mixer/channel-manager.hpp"
-#include "plugin/module-paths.hpp"
 #include "plugin/tempo/tempo-service.hpp"
 
 #include <obs-frontend-api.h>
@@ -105,29 +104,6 @@ QLabel *wrapped(const QString &text)
 	label->setTextFormat(Qt::RichText);
 	label->setOpenExternalLinks(true);
 	return label;
-}
-
-// The mixer's default grid and distort shader paths belong to its author's
-// computer. When they are missing, use the ones that come with the plugin.
-void useBundledShaders(ChannelManager *mixer)
-{
-	MixerSettings settings = mixer->state().settings;
-	bool changed = false;
-	auto fix = [&changed](std::string &path, const char *bundled) {
-		if (QFileInfo::exists(QString::fromStdString(path))) {
-			return;
-		}
-		const QString file = moduleDataPath(bundled);
-		if (!file.isEmpty()) {
-			path = file.toStdString();
-			changed = true;
-		}
-	};
-	fix(settings.gridShader, "shaders/pm-grid.shader");
-	fix(settings.distortShader, "shaders/pm-distort.shader");
-	if (changed) {
-		mixer->setSettings(settings);
-	}
 }
 
 // A solid-colour source that pulses with the beat: the demo set.
@@ -419,7 +395,6 @@ private:
 
 		// 1. The mixer, through the same code as the dock's "Set up...".
 		if (!mixer_->configured()) {
-			useBundledShaders(mixer_);
 			QString setupReport;
 			if (!mixer_->setUp(&setupReport)) {
 				*report = "The VJ Mixer could not be set up:\n\n" + setupReport +
