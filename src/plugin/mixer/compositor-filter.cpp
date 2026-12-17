@@ -340,6 +340,7 @@ void render(void *data, gs_effect_t *)
 		return;
 	}
 
+	bool failed = false; // a layer could not be drawn: do not show a mix with a hole in it
 	for (const Layer &layer : layers) {
 		const uint32_t sw = obs_source_get_width(layer.source), sh = obs_source_get_height(layer.source);
 		if (!sw || !sh) {
@@ -348,6 +349,7 @@ void render(void *data, gs_effect_t *)
 
 		// The channel as OBS would render it into a scene item texture.
 		if (!beginTarget(c->layerTex, sw, sh, space)) {
+			failed = true;
 			continue;
 		}
 		clearTarget();
@@ -358,6 +360,7 @@ void render(void *data, gs_effect_t *)
 
 		if (layer.shaderMode == 0) {
 			if (!beginTarget(c->accum[cur], cx, cy, space)) {
+				failed = true;
 				continue;
 			}
 			const FixedBlend f = fixedBlend(layer.fixed);
@@ -372,6 +375,7 @@ void render(void *data, gs_effect_t *)
 		gs_texture_t *flat = layerTexture;
 		if (sw != cx || sh != cy || !isIdentity(layer.transform)) {
 			if (!beginTarget(c->placed, cx, cy, space)) {
+				failed = true;
 				continue;
 			}
 			clearTarget();
@@ -384,6 +388,7 @@ void render(void *data, gs_effect_t *)
 
 		const int next = 1 - cur;
 		if (!beginTarget(c->accum[next], cx, cy, space)) {
+			failed = true;
 			continue;
 		}
 		clearTarget();
@@ -405,6 +410,15 @@ void render(void *data, gs_effect_t *)
 
 	gs_blend_op(GS_BLEND_OP_ADD);
 	gs_blend_state_pop();
+
+	if (failed) {
+		warnOnce(c, 8, "a channel could not be drawn (render target unavailable)");
+		for (Layer &l : layers) {
+			obs_source_release(l.source);
+		}
+		obs_source_skip_video_filter(c->self);
+		return;
+	}
 
 	// The finished mix goes where the scene would have drawn: premultiplied
 	// over whatever is below.
