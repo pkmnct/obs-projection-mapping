@@ -67,6 +67,19 @@ if(DEFINED CMAKE_POLICY_VERSION_MINIMUM)
 endif()
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 FetchContent_MakeAvailable(snappy)
+# Third-party code: not held to our warnings, or to the -Werror and
+# -Wshorten-64-to-32 the OBS macOS build sets for every Xcode target.
+if(NOT MSVC)
+  target_compile_options(snappy PRIVATE -w)
+  set_target_properties(snappy PROPERTIES XCODE_ATTRIBUTE_GCC_TREAT_WARNINGS_AS_ERRORS NO
+                                          XCODE_ATTRIBUTE_GCC_WARN_64_TO_32_BIT_CONVERSION NO)
+  # Snappy's AVX copy runs whenever the compiler targets AVX (some Linux
+  # compilers do by default), but its header only comes with the BMI2 and
+  # CRC32 paths turned off above. Build it for plain x86-64, like Windows.
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    target_compile_options(snappy PRIVATE -mno-avx)
+  endif()
+endif()
 if(DEFINED _pm_policy_min)
   set(CMAKE_POLICY_VERSION_MINIMUM "${_pm_policy_min}")
 else()
