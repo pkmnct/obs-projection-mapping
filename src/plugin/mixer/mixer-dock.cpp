@@ -1546,12 +1546,11 @@ void MixerDock::onStructureChanged()
 	if (!mixer_->shaderFilterAvailable()) {
 		status << "obs-shaderfilter not installed: grid and distort are off";
 	} else {
-		const auto &settings = mixer_->state().settings;
 		if (!mixer_->gridShaderFound()) {
-			status << (settings.gridShader.empty() ? "grid shader not set" : "grid shader not found");
+			status << "grid shader not found";
 		}
 		if (!mixer_->distortShaderFound()) {
-			status << (settings.distortShader.empty() ? "distort shader not set" : "distort shader not found");
+			status << "distort shader not found";
 		}
 	}
 	statusLabel_->setText(status.join("; "));
@@ -1778,12 +1777,12 @@ void MixerDock::refreshControls()
 	if (!shaders) {
 		shaderTip = "Needs the obs-shaderfilter plugin";
 	} else {
-		const auto shown = [](const std::string &path) {
-			return path.empty() ? QString("(not set)") : QString::fromStdString(path);
+		const auto shown = [](const std::string &path, const char *builtIn) {
+			return path.empty() ? QString(builtIn) : QString::fromStdString(path);
 		};
 		shaderTip = QString("Shader file not found:\n%1\n%2\n(set the paths in the mixer settings)")
-				    .arg(shown(mixer_->state().settings.gridShader),
-					 shown(mixer_->state().settings.distortShader));
+				    .arg(shown(mixer_->gridShaderPath(), "(the plugin's repeat-grid.shader is missing)"),
+					 shown(mixer_->distortShaderPath(), "(obs-shaderfilter's VHS.shader is missing)"));
 	}
 	for (MixerLane *lane : lanes_) {
 		lane->refresh(mixer_->controls(lane->channel()), shaderTip);
@@ -1952,8 +1951,10 @@ void MixerDock::openSettings()
 	mixScene->setCurrentText(QString::fromStdString(s.mixScene));
 	form->addRow("Mix scene", mixScene);
 
-	auto pathRow = [&](const std::string &value) {
+	auto pathRow = [&](const std::string &value, const char *builtIn) {
 		auto *edit = new QLineEdit(QString::fromStdString(value));
+		edit->setPlaceholderText(builtIn);
+		edit->setToolTip("Leave empty for the built-in shader");
 		auto *browse = new QPushButton("Browse...");
 		auto *row = new QHBoxLayout;
 		row->addWidget(edit, 1);
@@ -1967,9 +1968,9 @@ void MixerDock::openSettings()
 		});
 		return std::make_pair(edit, row);
 	};
-	auto [grid, gridRow] = pathRow(s.gridShader);
+	auto [grid, gridRow] = pathRow(s.gridShader, "Built in (Repeat Grid)");
 	form->addRow("Grid shader", gridRow);
-	auto [distort, distortRow] = pathRow(s.distortShader);
+	auto [distort, distortRow] = pathRow(s.distortShader, "Built in (obs-shaderfilter's VHS)");
 	form->addRow("Distort shader", distortRow);
 
 	auto *count = new QSpinBox;

@@ -1,16 +1,20 @@
 #include "plugin/mixer/channel-manager.hpp"
+#include "plugin/module-paths.hpp"
 #include "plugin/tempo/tempo-service.hpp"
 
 #include <obs-frontend-api.h>
 
 #include <QDateTime>
+#include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QStringList>
 #include <QTimer>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 
 namespace pm {
 
@@ -274,6 +278,67 @@ double settingDouble(obs_source_t *source, const char *key, double fallback)
 	return obs_data_get_double(settings, key);
 }
 
+// --- Distort ----------------------------------------------------------------
+//
+// Distort's amount (0-100) is kept in the filter's settings under
+// kDistortAmount. A shader that declares its own `threshold` slider (an
+// older custom copy of VHS.shader) gets the amount there. obs-shaderfilter's
+// stock VHS.shader has none, so the amount scales its four strength sliders
+// from 0 to these values instead, which is what that custom copy's threshold
+// did. Wave size and alpha are left alone.
+
+constexpr const char *kDistortAmount = "pm_distort_amount";
+
+struct VhsStrength {
+	const char *key;
+	double full; // the stock shader's default
+};
+constexpr VhsStrength kVhsStrengths[] = {
+	{"offsetIntensity", 0.02},
+	{"noiseQuality", 250.0},
+	{"noiseIntensity", 0.88},
+	{"colorOffsetIntensity", 1.3},
+};
+
+// Whether the shader file declares a `threshold` uniform. Read once per path.
+bool shaderHasThreshold(const std::string &path)
+{
+	static std::map<std::string, bool> known;
+	if (path.empty()) {
+		return false;
+	}
+	if (auto it = known.find(path); it != known.end()) {
+		return it->second;
+	}
+	QFile file(QString::fromStdString(path));
+	const bool has = file.open(QIODevice::ReadOnly) &&
+			 QString::fromUtf8(file.readAll()).contains(QRegularExpression("uniform\\s+float\\s+threshold\\b"));
+	known[path] = has;
+	return has;
+}
+
+void setDistortSettings(obs_data_t *settings, double amount, bool threshold)
+{
+	obs_data_set_double(settings, kDistortAmount, amount);
+	if (threshold) {
+		obs_data_set_double(settings, "threshold", amount);
+		return;
+	}
+	for (const VhsStrength &s : kVhsStrengths) {
+		obs_data_set_double(settings, s.key, s.full * amount / 100.0);
+	}
+}
+
+// Filters made before kDistortAmount existed kept it in `threshold`.
+double distortAmountOf(obs_source_t *distort)
+{
+	OBSDataAutoRelease settings = obs_source_get_settings(distort);
+	if (obs_data_has_user_value(settings, kDistortAmount)) {
+		return obs_data_get_double(settings, kDistortAmount);
+	}
+	return settingDouble(distort, "threshold", 0.0);
+}
+
 } // namespace
 
 ChannelManager::ChannelManager(QObject *parent)
@@ -507,14 +572,36 @@ bool ChannelManager::shaderFilterAvailable() const
 	return obs_source_get_display_name(kShaderFilterId) != nullptr;
 }
 
+std::string ChannelManager::gridShaderPath() const
+{
+	if (!state_.settings.gridShader.empty()) {
+		return state_.settings.gridShader;
+	}
+	return moduleDataPath("shaders/repeat-grid.shader").toStdString();
+}
+
+std::string ChannelManager::distortShaderPath() const
+{
+	if (!state_.settings.distortShader.empty()) {
+		return state_.settings.distortShader;
+	}
+	obs_module_t *shaderFilter = obs_get_module("obs-shaderfilter");
+	char *path = shaderFilter ? obs_find_module_file(shaderFilter, "examples/VHS.shader") : nullptr;
+	std::string result = path ? path : "";
+	bfree(path);
+	return result;
+}
+
 bool ChannelManager::gridShaderFound() const
 {
-	return QFileInfo::exists(QString::fromStdString(state_.settings.gridShader));
+	const std::string path = gridShaderPath();
+	return !path.empty() && QFileInfo::exists(QString::fromStdString(path));
 }
 
 bool ChannelManager::distortShaderFound() const
 {
-	return QFileInfo::exists(QString::fromStdString(state_.settings.distortShader));
+	const std::string path = distortShaderPath();
+	return !path.empty() && QFileInfo::exists(QString::fromStdString(path));
 }
 
 void ChannelManager::ensureStructure()
@@ -548,7 +635,7 @@ void ChannelManager::ensureChannel(int ch)
 		if (gridShaderFound()) {
 			OBSDataAutoRelease s = obs_data_create();
 			obs_data_set_bool(s, "from_file", true);
-			obs_data_set_string(s, "shader_file_name", state_.settings.gridShader.c_str());
+			obs_data_set_string(s, "shader_file_name", gridShaderPath().c_str());
 			obs_data_set_int(s, "gridWidth", 2);
 			obs_data_set_int(s, "gridHeight", 2);
 			grid = ensureFilter(fx, kGridFilter, kShaderFilterId, s, false);
@@ -556,8 +643,9 @@ void ChannelManager::ensureChannel(int ch)
 		if (distortShaderFound()) {
 			OBSDataAutoRelease s = obs_data_create();
 			obs_data_set_bool(s, "from_file", true);
-			obs_data_set_string(s, "shader_file_name", state_.settings.distortShader.c_str());
-			obs_data_set_double(s, "threshold", 0.0);
+			const std::string path = distortShaderPath();
+			obs_data_set_string(s, "shader_file_name", path.c_str());
+			setDistortSettings(s, 0.0, shaderHasThreshold(path));
 			obs_data_set_double(s, "Alpha_Percentage", 100.0);
 			distort = ensureFilter(fx, kDistortFilter, kShaderFilterId, s, false);
 		}
@@ -1088,7 +1176,7 @@ ChannelControls ChannelManager::controls(int ch) const
 	c.distortAvailable = shaders && distort;
 	if (distort) {
 		c.distortEnabled = obs_source_enabled(distort);
-		c.distortAmount = settingDouble(distort, "threshold", 0.0);
+		c.distortAmount = distortAmountOf(distort);
 	}
 	OBSSourceAutoRelease key = keyFilter(ch);
 	c.keyAvailable = key;
@@ -1277,7 +1365,14 @@ void ChannelManager::setDistortEnabled(int ch, bool enabled)
 void ChannelManager::setDistortAmount(int ch, double amount)
 {
 	OBSSourceAutoRelease f = filter(ch, kDistortFilter);
-	updateFilter(f, "threshold", std::clamp(amount, 0.0, 100.0));
+	if (!f) {
+		return;
+	}
+	OBSDataAutoRelease settings = obs_source_get_settings(f);
+	OBSDataAutoRelease changes = obs_data_create();
+	setDistortSettings(changes, std::clamp(amount, 0.0, 100.0),
+			   shaderHasThreshold(obs_data_get_string(settings, "shader_file_name")));
+	obs_source_update(f, changes);
 }
 
 void ChannelManager::setKeyEnabled(int ch, bool enabled)

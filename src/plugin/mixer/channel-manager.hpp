@@ -223,6 +223,11 @@ public:
 	bool shaderFilterAvailable() const;
 	bool gridShaderFound() const;
 	bool distortShaderFound() const;
+	// The shader files the effects use: the path in the settings, or the
+	// built-in one (empty if that is missing, such as an obs-shaderfilter
+	// without its examples).
+	std::string gridShaderPath() const;
+	std::string distortShaderPath() const;
 	QSize canvasSize() const;
 
 signals:

@@ -144,9 +144,12 @@ VJ Library         holds every library source so none is destroyed
   canvas changes.
 - The channel scenes are ordinary scenes: the collection still opens
   without the plugin, and MIDI and obs-websocket can target them by name.
-- Grid and distort use obs-shaderfilter and two shader files (paths in the
-  mixer settings). Without them the mixer still works; those controls are
-  greyed out.
+- Grid and distort need the obs-shaderfilter plugin (the Windows installer
+  offers it). Grid uses the plugin's own `shaders/repeat-grid.shader`;
+  distort uses obs-shaderfilter's own `VHS.shader`, with the amount scaling
+  its strength. Another shader file can be set for either in the mixer
+  settings. Without obs-shaderfilter the mixer still works; those controls
+  are greyed out.
 
 ### Setting up
 
