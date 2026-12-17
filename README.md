@@ -399,7 +399,8 @@ it in the tempo settings under **Audio** (none by default, which is off).
    instead of external shader files.
 3. An Arena-style clip grid per channel, decks, per-clip presets and media
    cue points.
-4. More tempo: modulators on mixer controls (audio envelopes), tempo-synced
+4. More tempo: modulators on mixer controls (see docs/mixer-modulation.md;
+   the filter itself is in, see Audio modulation), tempo-synced
    crossfades and autopilot. (The clock, its inputs and Beat Modulate are
    in; see Tempo.)
 5. An A/B crossfader.
@@ -460,6 +461,45 @@ saw, square, pulse (a flash that decays) or random. It modulates:
   are then in that setting's own units.
 
 Stack several to combine them. Phase offsets let two filters alternate.
+
+### Audio modulation
+
+The same filter (now **Beat / Audio Modulate**) can be driven by the music
+instead of the beat: set **Driven by** to **Audio** and everything it can
+move (opacity, brightness, zoom, or any numeric setting of the source or a
+sibling filter) follows a band of the sound. Kick to zoom, mids to a hue,
+highs to a shader's glitch amount: one filter each, all reading the same
+analysis.
+
+- **Audio source**: any OBS audio source, or the **Master mix** (everything
+  OBS outputs). It is kept by its ID, analyzed whether or not it is muted,
+  and picked up again if it appears later. Each source is analyzed once, no
+  matter how many filters use it.
+- **Band**: **Lows** (kick, bass), **Mids**, **Highs** (hats, cymbals),
+  **Everything**, or a **Custom** frequency range. The crossovers (lows end
+  at 200 Hz, highs start at 2 kHz by default) are set per filter, so one
+  filter can listen to 40-90 Hz for a kick and another to 3-8 kHz.
+- **Follow**: the **level** (an envelope with **Attack** and **Release**)
+  or **peaks**: a hit fires 100% and fades over the release time, with a
+  **Peak sensitivity**.
+- **Gain** (dB) and **Gate / threshold** (%): the level scale is -60 dBFS
+  to 0, so quiet music wants some gain, and a gate keeps the noise floor
+  and the other instruments from moving the effect. Levels under the gate
+  are 0; the rest is stretched to fill 0-100%.
+- **Amount** (0-200%), **Curve** (positive keeps small values small,
+  negative lifts them) and **Smoothing** (ms) shape the result, for the
+  beat LFO too. **Low** and **High** are the values at no and full
+  modulation; swap them to invert.
+
+Filters saved as Beat Modulate before this keep working unchanged: they
+have no modulator setting and stay on the beat, with amount 100%, curve 0
+and no smoothing.
+
+For code: the analysis is `core/audio-analysis.hpp` (no OBS: spectrum,
+envelope, onsets, shaping, with tests) and `plugin/audio/audio-feed.hpp`
+(`Feed::acquire(uuid)`, or `""` for the master mix, then `read(cursor, fn)`
+for the frames since the last call). The mixer's design for modulating its
+controls is in `docs/mixer-modulation.md`.
 
 ### For other plugins and scripts
 

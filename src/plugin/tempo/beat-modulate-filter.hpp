@@ -9,7 +9,14 @@
 //                               another filter on it (a hue, a shader
 //                               parameter, a crop), written on each tick
 //
-// Several Beat Modulate filters can be stacked on one source.
+// The modulator is either that LFO or a band of audio (Driven by): lows,
+// mids, highs, everything or a custom range of an OBS audio source or the
+// master mix, followed as a level or as peaks, with attack, release, gain
+// and a gate (core/audio-analysis.hpp, plugin/audio/audio-feed.hpp). Amount,
+// curve and smoothing shape either. Filters saved before audio existed
+// have no "mod_source" and keep driving from the beat, unshaped.
+//
+// Several of these filters can be stacked on one source.
 
 namespace pm::tempo {
 
