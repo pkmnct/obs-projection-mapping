@@ -2264,16 +2264,22 @@ void MixerDock::refreshClipTiles()
 			continue;
 		}
 		tile->setThumbnail(clips_->thumbnail(file->path));
-		// A Clip source's own settings win over the sidecar (they start
-		// from it).
+		// Values set on a Clip source win over the sidecar. Only those: the
+		// source's defaults come from the sidecar too, but obs_source_update
+		// applies them on the next video tick, so right after an analysis
+		// they are still the old ones, and the library already has the new.
 		double bpm = file->bpm, multiplier = file->multiplier;
 		bool known = file->analysed;
 		if (!tile->sourceUuid().empty()) {
 			OBSSourceAutoRelease source = obs_get_source_by_uuid(tile->sourceUuid().c_str());
 			if (source) {
 				OBSDataAutoRelease settings = obs_source_get_settings(source);
-				bpm = obs_data_get_double(settings, "bpm");
-				multiplier = obs_data_get_double(settings, "bpm_multiplier");
+				if (obs_data_has_user_value(settings, "bpm")) {
+					bpm = obs_data_get_double(settings, "bpm");
+				}
+				if (obs_data_has_user_value(settings, "bpm_multiplier")) {
+					multiplier = obs_data_get_double(settings, "bpm_multiplier");
+				}
 				known = known || bpm > 0.0;
 			}
 		}
