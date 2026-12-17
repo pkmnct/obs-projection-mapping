@@ -67,6 +67,22 @@ if(EXISTS "${_pm_projectm_stamp}")
   file(READ "${_pm_projectm_stamp}" _pm_projectm_old_stamp)
 endif()
 
+# The end of a failed step's log, in the configure output (on CI, the
+# log file itself is gone with the runner).
+function(_pm_show_log log)
+  if(EXISTS "${log}")
+    file(STRINGS "${log}" _lines)
+    list(LENGTH _lines _count)
+    math(EXPR _from "${_count} - 60")
+    if(_from LESS 0)
+      set(_from 0)
+    endif()
+    list(SUBLIST _lines ${_from} -1 _tail)
+    list(JOIN _tail "\n" _text)
+    message(STATUS "--- end of ${log} ---\n${_text}")
+  endif()
+endfunction()
+
 # _pm_build_external(<name> <source> <binary> <config> <prefix> <cmake args>...)
 function(_pm_build_external name source binary config prefix)
   set(_generator_args -G "${CMAKE_GENERATOR}")
@@ -90,6 +106,7 @@ function(_pm_build_external name source binary config prefix)
     ERROR_FILE "${binary}-configure.log"
   )
   if(NOT _result EQUAL 0)
+    _pm_show_log("${binary}-configure.log")
     message(FATAL_ERROR "Configuring ${name} failed; see ${binary}-configure.log")
   endif()
   execute_process(
@@ -99,6 +116,7 @@ function(_pm_build_external name source binary config prefix)
     ERROR_FILE "${binary}-build.log"
   )
   if(NOT _result EQUAL 0)
+    _pm_show_log("${binary}-build.log")
     message(FATAL_ERROR "Building ${name} failed; see ${binary}-build.log")
   endif()
 endfunction()

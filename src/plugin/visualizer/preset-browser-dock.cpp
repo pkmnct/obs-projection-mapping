@@ -539,13 +539,20 @@ public:
 	void set(const QString &text, const QString &dir, bool favouritesOnly, bool hideBlocked,
 		 const QSet<QString> &hideLabels, const QSet<QString> &onlyLabels)
 	{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+		beginFilterChange();
+#endif
 		words_ = text.split(' ', Qt::SkipEmptyParts);
 		dir_ = dir;
 		favouritesOnly_ = favouritesOnly;
 		hideBlocked_ = hideBlocked;
 		hideLabels_ = hideLabels;
 		onlyLabels_ = onlyLabels;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+		endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
 		invalidateRowsFilter();
+#endif
 	}
 
 protected:
