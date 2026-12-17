@@ -271,7 +271,7 @@ void FrameCache::Worker::run()
 {
 	Decoder decoder;
 	std::string error;
-	if (!decoder.open(config_.path, error)) {
+	if (!decoder.open(config_.path, error, config_.compressed)) {
 		fail(error);
 		return;
 	}
@@ -318,9 +318,10 @@ void FrameCache::Worker::run()
 	}
 	blog(LOG_INFO,
 	     "[projection-mapping] clip: %s: %s %s %dx%d %.3f fps, %.3f s, loop %.3f-%.3f s (%zu frames, "
-	     "%zu MB decoded): %s",
+	     "%zu MB %s): %s",
 	     config_.path.c_str(), info.codec.c_str(), info.pixelFormat.c_str(), info.width, info.height,
 	     info.frameRate, info.duration, start, end, loopFrames, needed >> 20,
+	     info.compressed ? "of compressed textures" : "decoded",
 	     whole ? "caching the whole loop" : "streaming a window around the playhead");
 
 	const double seekAhead = info.intraOnly ? kIntraSeekFrames * frameTime : kLongGopSeekSeconds;

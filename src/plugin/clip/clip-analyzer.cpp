@@ -44,7 +44,7 @@ AVPixelFormat plainFormat(int format, bool &fullRange)
 bool analyzeFile(const std::string &path, const std::atomic<bool> &cancel, FileAnalysis &out, std::string &error)
 {
 	Decoder decoder;
-	if (!decoder.open(path, error)) {
+	if (!decoder.open(path, error, false) /* needs decoded pictures */) {
 		return false;
 	}
 	const MediaInfo &info = decoder.info();

@@ -162,6 +162,12 @@ DecodedFrame::DecodedFrame(AVFrame *f, double t, double d) : frame(f), time(t), 
 	}
 }
 
+DecodedFrame::DecodedFrame(std::vector<uint8_t> b, pm::hap::Format f, uint32_t w, uint32_t h, double t, double d)
+	: frame(nullptr), blocks(std::move(b)), hapFormat(f), width(w), height(h), time(t), duration(d), bytes(0)
+{
+	bytes = blocks.size();
+}
+
 DecodedFrame::~DecodedFrame()
 {
 	av_frame_free(&frame);
@@ -204,8 +210,9 @@ void Decoder::close()
 	stream_ = -1;
 }
 
-bool Decoder::open(const std::string &path, std::string &error)
+bool Decoder::open(const std::string &path, std::string &error, bool allowCompressed)
 {
+	compressed_ = false;
 	close();
 	info_ = {};
 	eof_ = false;
@@ -229,30 +236,44 @@ bool Decoder::open(const std::string &path, std::string &error)
 	}
 	AVStream *stream = format_->streams[stream_];
 	const AVCodec *codec = avcodec_find_decoder(stream->codecpar->codec_id);
-	if (!codec) {
-		error = std::string("no decoder for ") + avcodec_get_name(stream->codecpar->codec_id);
-		return false;
-	}
-	codec_ = avcodec_alloc_context3(codec);
-	if (!codec_ || avcodec_parameters_to_context(codec_, stream->codecpar) < 0) {
-		error = "could not set up the decoder";
-		return false;
-	}
-	const AVCodecDescriptor *desc = avcodec_descriptor_get(stream->codecpar->codec_id);
-	info_.intraOnly = desc && (desc->props & AV_CODEC_PROP_INTRA_ONLY);
-	// Frame threading delays output by a frame per thread, which slows
-	// random access; intra-only codecs thread within the frame instead.
-	codec_->thread_count = 0;
-	codec_->thread_type = info_.intraOnly ? FF_THREAD_SLICE : FF_THREAD_FRAME | FF_THREAD_SLICE;
-	codec_->pkt_timebase = stream->time_base;
-	ret = avcodec_open2(codec_, codec, nullptr);
-	if (ret < 0) {
-		error = "could not open the decoder (" + errorText(ret) + ")";
-		return false;
+	// HAP (Hap, Hap Alpha, Hap Q) is not decoded: its packets are textures.
+	const uint32_t tag = stream->codecpar->codec_tag;
+	const bool hap = stream->codecpar->codec_id == AV_CODEC_ID_HAP && allowCompressed &&
+			 (tag == MKTAG('H', 'a', 'p', '1') || tag == MKTAG('H', 'a', 'p', '5') ||
+			  tag == MKTAG('H', 'a', 'p', 'Y'));
+	if (hap) {
+		compressed_ = true;
+		info_.compressed = true;
+		info_.intraOnly = true;
+		info_.hapFormat = tag == MKTAG('H', 'a', 'p', '1')   ? pm::hap::Format::Dxt1
+				  : tag == MKTAG('H', 'a', 'p', '5') ? pm::hap::Format::Dxt5
+								     : pm::hap::Format::YCoCg5;
+	} else {
+		if (!codec) {
+			error = std::string("no decoder for ") + avcodec_get_name(stream->codecpar->codec_id);
+			return false;
+		}
+		codec_ = avcodec_alloc_context3(codec);
+		if (!codec_ || avcodec_parameters_to_context(codec_, stream->codecpar) < 0) {
+			error = "could not set up the decoder";
+			return false;
+		}
+		const AVCodecDescriptor *desc = avcodec_descriptor_get(stream->codecpar->codec_id);
+		info_.intraOnly = desc && (desc->props & AV_CODEC_PROP_INTRA_ONLY);
+		// Frame threading delays output by a frame per thread, which slows
+		// random access; intra-only codecs thread within the frame instead.
+		codec_->thread_count = 0;
+		codec_->thread_type = info_.intraOnly ? FF_THREAD_SLICE : FF_THREAD_FRAME | FF_THREAD_SLICE;
+		codec_->pkt_timebase = stream->time_base;
+		ret = avcodec_open2(codec_, codec, nullptr);
+		if (ret < 0) {
+			error = "could not open the decoder (" + errorText(ret) + ")";
+			return false;
+		}
+		frame_ = av_frame_alloc();
 	}
 	packet_ = av_packet_alloc();
-	frame_ = av_frame_alloc();
-	if (!packet_ || !frame_) {
+	if (!packet_ || (!hap && !frame_)) {
 		error = "out of memory";
 		return false;
 	}
@@ -278,9 +299,38 @@ bool Decoder::open(const std::string &path, std::string &error)
 	}
 	info_.width = stream->codecpar->width;
 	info_.height = stream->codecpar->height;
-	info_.codec = codec->name;
-	const char *pixFmt = av_get_pix_fmt_name((AVPixelFormat)stream->codecpar->format);
-	info_.pixelFormat = pixFmt ? pixFmt : "?";
+	if (hap) {
+		// A file whose first frame this cannot unpack (another HAP variant, a
+		// format that differs from its tag) is left to FFmpeg's decoder.
+		bool good = false;
+		while (av_read_frame(format_, packet_) >= 0) {
+			if (packet_->stream_index == stream_) {
+				pm::hap::Format f;
+				std::vector<uint8_t> blocks;
+				std::string why;
+				good = pm::hap::parseFrame(packet_->data, (size_t)packet_->size,
+							   pm::hap::textureBytes(info_.hapFormat, (uint32_t)info_.width,
+										 (uint32_t)info_.height),
+							   f, blocks, why) &&
+				       f == info_.hapFormat;
+				av_packet_unref(packet_);
+				break;
+			}
+			av_packet_unref(packet_);
+		}
+		if (!good) {
+			blog(LOG_INFO, "[projection-mapping] clip: %s: HAP frames not playable from the GPU; decoding on the CPU",
+			     path.c_str());
+			return open(path, error, false);
+		}
+		avformat_seek_file(format_, stream_, INT64_MIN, startPts_, startPts_, 0);
+		info_.codec = "hap";
+		info_.pixelFormat = pm::hap::formatName(info_.hapFormat);
+	} else {
+		info_.codec = codec->name;
+		const char *pixFmt = av_get_pix_fmt_name((AVPixelFormat)stream->codecpar->format);
+		info_.pixelFormat = pixFmt ? pixFmt : "?";
+	}
 	return true;
 }
 
@@ -295,17 +345,64 @@ bool Decoder::seek(double time)
 		// Some formats only seek forwards from a timestamp; start over.
 		ret = avformat_seek_file(format_, stream_, INT64_MIN, startPts_, startPts_, 0);
 	}
-	avcodec_flush_buffers(codec_);
+	if (codec_) {
+		avcodec_flush_buffers(codec_);
+	}
 	draining_ = false;
 	eof_ = false;
 	position_ = time;
 	return ret >= 0;
 }
 
+// The next frame of a HAP stream: the packet's texture, unpacked, not decoded.
+FramePtr Decoder::nextTexture(double skipBefore)
+{
+	const AVCodecParameters *par = format_->streams[stream_]->codecpar;
+	const auto width = (uint32_t)std::max(0, par->width);
+	const auto height = (uint32_t)std::max(0, par->height);
+	const double frameTime = 1.0 / info_.frameRate;
+	for (;;) {
+		if (av_read_frame(format_, packet_) < 0) {
+			eof_ = true;
+			return nullptr;
+		}
+		if (packet_->stream_index != stream_) {
+			av_packet_unref(packet_);
+			continue;
+		}
+		const int64_t pts = packet_->pts != AV_NOPTS_VALUE ? packet_->pts : packet_->dts;
+		const double time = pts != AV_NOPTS_VALUE ? (double)(pts - startPts_) * timeBase_ : position_;
+		const double duration = packet_->duration > 0 ? (double)packet_->duration * timeBase_ : frameTime;
+		if (time + duration <= skipBefore + 1e-6) {
+			av_packet_unref(packet_);
+			continue;
+		}
+		pm::hap::Format format;
+		std::vector<uint8_t> blocks;
+		std::string error;
+		const bool ok = pm::hap::parseFrame(packet_->data, (size_t)packet_->size,
+						    pm::hap::textureBytes(info_.hapFormat, width, height), format, blocks,
+						    error) &&
+				format == info_.hapFormat;
+		av_packet_unref(packet_);
+		if (!ok) {
+			// A broken frame: skip it.
+			blog(LOG_DEBUG, "[projection-mapping] clip: bad HAP frame at %.3f s (%s)", time,
+			     error.empty() ? "format changed" : error.c_str());
+			continue;
+		}
+		position_ = time + duration;
+		return std::make_shared<const DecodedFrame>(std::move(blocks), format, width, height, time, duration);
+	}
+}
+
 FramePtr Decoder::next(double skipBefore)
 {
-	if (!codec_ || eof_) {
+	if (eof_ || (!codec_ && !compressed_)) {
 		return nullptr;
+	}
+	if (compressed_) {
+		return nextTexture(skipBefore);
 	}
 	const double frameTime = 1.0 / info_.frameRate;
 	for (;;) {

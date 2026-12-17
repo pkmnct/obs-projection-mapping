@@ -42,6 +42,9 @@ public:
 		double loopEnd = 0.0; // 0 = the end of the media
 		double downbeat = 0.0;
 		size_t limitBytes = size_t(1024) << 20;
+		// HAP stays compressed for the GPU (a fraction of the memory);
+		// false decodes it to pictures like other codecs.
+		bool compressed = true;
 
 		bool operator==(const Config &) const = default;
 	};
