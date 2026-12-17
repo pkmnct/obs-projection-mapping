@@ -559,7 +559,7 @@ void Feed::onAudio(const audio_data *audio)
 
 void Feed::work()
 {
-	const ComScope com;
+	[[maybe_unused]] const ComScope com;
 	SpectrumAnalyzer analyzer((double)sampleRate_.load());
 	frameSeconds_ = analyzer.frameSeconds();
 	std::vector<float> samples;
