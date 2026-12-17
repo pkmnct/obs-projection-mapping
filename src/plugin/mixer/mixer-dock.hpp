@@ -47,6 +47,12 @@ public:
 	QWidget *libraryPanel() const;
 	QWidget *masterPanel() const;
 
+	// OBS is closing: it is about to clear the scene collection, which
+	// empties the mixer and would show the setup page for a moment. The
+	// three panels stop repainting, so they keep their last picture until
+	// OBS removes them.
+	void freezeForExit();
+
 	// The latest atlas frame; previews paint their slice of it.
 	const QImage &frame() const { return frame_; }
 	// Number of the atlas readback frame() holds; a request change shows

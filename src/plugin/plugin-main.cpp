@@ -53,6 +53,7 @@ constexpr int kSnapshotHotkeys = 8;
 // pointer.
 QPointer<pm::MappingController> controller;
 QPointer<pm::ChannelManager> mixer;
+QPointer<pm::MixerDock> mixerDock;
 QPointer<pm::MidiRouter> midiRouter;
 
 // Global hotkeys. Output windows are frameless, topmost and hide the
@@ -236,6 +237,13 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
 		pm::showSplitDocksOnce(static_cast<QMainWindow *>(obs_frontend_get_main_window()));
 		break;
+	case OBS_FRONTEND_EVENT_SCRIPTING_SHUTDOWN:
+		// The first event of OBS closing, just before it clears the scene
+		// collection: keep the VJ panels from flashing their setup page.
+		if (mixerDock) {
+			mixerDock->freezeForExit();
+		}
+		break;
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
 		controller->resetForCollectionChange();
 		if (mixer) {
@@ -305,7 +313,7 @@ bool obs_module_load(void)
 	mixer = new pm::ChannelManager(mainWindow);
 	midiRouter = new pm::MidiRouter(mixer, mainWindow);
 	midiRouter->load();
-	auto *mixerDock = new pm::MixerDock(mixer, midiRouter, mainWindow);
+	mixerDock = new pm::MixerDock(mixer, midiRouter, mainWindow);
 	// A dock OBS refuses (its id taken) is not OBS's to delete; the panels
 	// would otherwise live on, holding their sources as showing.
 	QWidget *libraryPanel = mixerDock->libraryPanel();

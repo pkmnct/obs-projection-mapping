@@ -1403,6 +1403,15 @@ void MixerDock::hideEvent(QHideEvent *event)
 	hideTimer_->start();
 }
 
+void MixerDock::freezeForExit()
+{
+	for (QWidget *w : {static_cast<QWidget *>(this), libraryPanel(), masterPanel()}) {
+		if (w) {
+			w->setUpdatesEnabled(false);
+		}
+	}
+}
+
 QWidget *MixerDock::libraryPanel() const
 {
 	return libraryPanel_;
