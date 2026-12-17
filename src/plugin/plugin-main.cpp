@@ -238,6 +238,11 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		pm::showSplitDocksOnce(static_cast<QMainWindow *>(obs_frontend_get_main_window()));
 		pm::onboarding::showSetupWizardOnce(mixer, static_cast<QMainWindow *>(obs_frontend_get_main_window()));
 		break;
+	case OBS_FRONTEND_EVENT_SCRIPTING_SHUTDOWN:
+		// The first event of OBS's close, before it clears the scene data
+		// (and with it the mixer state the first-run check reads).
+		pm::onboarding::closeSetupWizard();
+		break;
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
 		controller->resetForCollectionChange();
 		if (mixer) {
@@ -245,6 +250,7 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		}
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
+		pm::onboarding::closeSetupWizard();
 		// Displays, textures and the effect must be released while
 		// graphics is alive. The frontend drops save callbacks after
 		// this, so unhook here.

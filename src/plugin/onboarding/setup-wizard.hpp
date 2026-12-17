@@ -22,4 +22,8 @@ void showSetupWizard(ChannelManager *mixer, QMainWindow *mainWindow);
 // this collection. Used up whether the user finishes or cancels.
 void showSetupWizardOnce(ChannelManager *mixer, QMainWindow *mainWindow);
 
+// OBS is closing: cancels the first run's pending check, closes an open
+// wizard without applying it, and keeps the wizard from opening again.
+void closeSetupWizard();
+
 } // namespace pm::onboarding

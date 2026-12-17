@@ -576,11 +576,18 @@ private:
 };
 
 QPointer<SetupWizard> openWizard;
+// The first run's delayed check, while it waits.
+QPointer<QTimer> pendingFirstRun;
+// Set once OBS starts closing: from then on the wizard never opens.
+bool closing = false;
 
 } // namespace
 
 void showSetupWizard(ChannelManager *mixer, QMainWindow *mainWindow)
 {
+	if (closing) {
+		return;
+	}
 	if (openWizard) {
 		openWizard->raise();
 		openWizard->activateWindow();
@@ -607,13 +614,34 @@ void showSetupWizardOnce(ChannelManager *mixer, QMainWindow *mainWindow)
 	QPointer<ChannelManager> guard(mixer);
 	QPointer<QMainWindow> window(mainWindow);
 	// The collection's saved mixer state is applied just after loading.
-	QTimer::singleShot(1500, mainWindow, [guard, window] {
+	// Kept so closeSetupWizard can stop it: OBS runs timers while it closes,
+	// after it has cleared the mixer, which would read as "not set up".
+	delete pendingFirstRun;
+	pendingFirstRun = new QTimer(mainWindow);
+	pendingFirstRun->setSingleShot(true);
+	pendingFirstRun->setInterval(1500);
+	QObject::connect(pendingFirstRun, &QTimer::timeout, mainWindow, [guard, window] {
+		pendingFirstRun->deleteLater();
+		if (closing) {
+			return;
+		}
 		blog(LOG_INFO, "[projection-mapping] first-run wizard check: mixer %s, configured %d", guard ? "ok" : "gone",
 		     guard ? (int)guard->configured() : -1);
 		if (guard && window && !guard->configured()) {
 			showSetupWizard(guard, window);
 		}
 	});
+	pendingFirstRun->start();
+}
+
+void closeSetupWizard()
+{
+	closing = true;
+	delete pendingFirstRun;
+	if (openWizard) {
+		// Rejected: nothing is applied. WA_DeleteOnClose deletes it.
+		openWizard->close();
+	}
 }
 
 } // namespace pm::onboarding
