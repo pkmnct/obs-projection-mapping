@@ -136,6 +136,13 @@ Windows and Linux. The main job builds the OBS SDK (cached until
 warnings as errors, runs all the tests, and uploads the release zip as a
 workflow artifact, so any PR build can be downloaded and tried.
 
+A third job builds and tests the plugin against the newest OBS, pinned in
+`ci/buildspec-obs33.json`. Releases are built against `buildspec.json`, the
+oldest OBS we support, because OBS refuses a plugin built for a newer
+libobs; the extra job catches APIs that newer OBS deprecates or removes
+(deprecation warnings are errors there). Keep that file at the latest OBS
+release.
+
 ## Releasing
 
 1. Bump `VERSION` in the `project()` call in `CMakeLists.txt` and merge it
@@ -154,8 +161,16 @@ notes generated from the merged pull requests. A tag with a suffix, such as
 
 ## Updating OBS
 
-Set `version` in `buildspec.json` to the new OBS tag and `commit` to the
+Two files pin OBS: `buildspec.json`, the oldest OBS the plugin supports and
+the one releases build against, and `ci/buildspec-obs33.json`, the newest,
+which CI only checks against. Moving `buildspec.json` forward drops support
+for older OBS, so do it deliberately and update the README's requirement.
+Rename the CI file when its major version changes.
+
+In either file, set `version` to the new OBS tag and `commit` to the
 commit it points at: the `refs/tags/<version>^{}` line of
 `git ls-remote https://github.com/obsproject/obs-studio.git "refs/tags/<version>*"`.
+Build a spec other than `buildspec.json` with
+`scripts/setup-obs-sdk.ps1 -Buildspec <file>` (or `--buildspec` on macOS).
 The setup script refuses a tag that doesn't match the commit, and reads
 the matching dependency versions and hashes from that release.

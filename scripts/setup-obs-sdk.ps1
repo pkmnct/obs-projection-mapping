@@ -10,11 +10,16 @@ prefix paths in .deps/prefix-path.txt, which CMakeLists.txt picks up, so
 `cmake --preset windows-x64` works without a full OBS build.
 
 Rerunning it is a no-op once the SDK matches buildspec.json.
+
+-Buildspec names another spec file, such as ci/buildspec-obs33.json, to build
+the SDK of a different OBS release (CI checks the plugin against the newest
+OBS with it).
 #>
 [CmdletBinding()]
 param(
     [string]$DepsDir,
-    [string]$Configuration = 'RelWithDebInfo'
+    [string]$Configuration = 'RelWithDebInfo',
+    [string]$Buildspec
 )
 
 $ErrorActionPreference = 'Stop'
@@ -58,7 +63,8 @@ function Invoke-Native([string]$Exe, [string[]]$Arguments) {
 # -File, so the default directory is resolved here.
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $DepsDir) { $DepsDir = Join-Path $root '.deps' }
-$spec = (Get-Content (Join-Path $root 'buildspec.json') -Raw | ConvertFrom-Json).'obs-studio'
+if (-not $Buildspec) { $Buildspec = Join-Path $root 'buildspec.json' }
+$spec = (Get-Content $Buildspec -Raw | ConvertFrom-Json).'obs-studio'
 $DepsDir = (New-Item -ItemType Directory -Force $DepsDir).FullName
 $sdkDir = Join-Path $DepsDir 'obs-sdk'
 $stampFile = Join-Path $sdkDir 'buildspec.stamp'
