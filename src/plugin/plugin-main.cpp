@@ -13,6 +13,8 @@
 #include "plugin/tempo/tempo-dock.hpp"
 #include "plugin/tempo/tempo-service.hpp"
 #include "plugin/clip/clip-source.hpp"
+#include "plugin/visualizer/milkdrop-source.hpp"
+#include "plugin/visualizer/preset-browser-dock.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-hotkey.h>
@@ -263,6 +265,8 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		if (mixer) {
 			mixer->shutdown();
 		}
+		pm::viz::shutdownPresetBrowser();
+		pm::viz::shutdownMilkdrop();
 		pm::tempo::Service::shutdown();
 		// Line-in capture sources go while libobs still has its sources.
 		pm::audio::Feed::shutdownAll();
@@ -308,6 +312,7 @@ bool obs_module_load(void)
 	pm::tempo::registerBeatModulateFilter();
 	pm::mixer::registerCompositorFilter();
 	pm::clip::registerSource();
+	pm::viz::registerMilkdropSource();
 
 	auto *mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	controller = new pm::MappingController(mainWindow);
@@ -349,6 +354,12 @@ bool obs_module_load(void)
 	}
 	pm::tempo::addTempoStatusBar(mainWindow);
 
+	QWidget *presetDock = pm::viz::createPresetBrowserDock(mainWindow);
+	if (!obs_frontend_add_dock_by_id("pm-milkdrop-presets", "MilkDrop Presets", presetDock)) {
+		blog(LOG_ERROR, "[projection-mapping] could not add the MilkDrop Presets dock");
+		delete presetDock;
+	}
+
 	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("Projection Mapping Editor"));
 	QObject::connect(action, &QAction::triggered, [mainWindow] {
 		if (controller) {
@@ -383,4 +394,5 @@ void obs_module_unload(void)
 	pm::audio::Feed::shutdownAll();
 	pm::render::shutdown();
 	pm::clip::shutdownSources();
+	pm::viz::unloadMilkdrop();
 }
