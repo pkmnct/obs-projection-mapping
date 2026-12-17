@@ -93,6 +93,10 @@ function(_pm_build_external name source binary config prefix)
     list(APPEND _generator_args -T "${CMAKE_GENERATOR_TOOLSET}")
   endif()
   message(STATUS "Building ${name} (${config}; once, takes a few minutes)")
+  # The logs go next to the build folder: make it first (with no folder,
+  # execute_process drops the log on Windows and fails on macOS).
+  get_filename_component(_log_dir "${binary}" DIRECTORY)
+  file(MAKE_DIRECTORY "${_log_dir}")
   execute_process(
     COMMAND ${CMAKE_COMMAND} -S "${source}" -B "${binary}" ${_generator_args}
             -DCMAKE_BUILD_TYPE=${config}
@@ -107,7 +111,7 @@ function(_pm_build_external name source binary config prefix)
   )
   if(NOT _result EQUAL 0)
     _pm_show_log("${binary}-configure.log")
-    message(FATAL_ERROR "Configuring ${name} failed; see ${binary}-configure.log")
+    message(FATAL_ERROR "Configuring ${name} failed (${_result}); see ${binary}-configure.log")
   endif()
   execute_process(
     COMMAND ${CMAKE_COMMAND} --build "${binary}" --config ${config} --target install --parallel
@@ -117,7 +121,7 @@ function(_pm_build_external name source binary config prefix)
   )
   if(NOT _result EQUAL 0)
     _pm_show_log("${binary}-build.log")
-    message(FATAL_ERROR "Building ${name} failed; see ${binary}-build.log")
+    message(FATAL_ERROR "Building ${name} failed (${_result}); see ${binary}-build.log")
   endif()
 endfunction()
 
