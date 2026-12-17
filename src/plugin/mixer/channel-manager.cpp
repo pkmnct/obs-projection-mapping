@@ -284,20 +284,23 @@ double settingDouble(obs_source_t *source, const char *key, double fallback)
 // kDistortAmount. A shader that declares its own `threshold` slider (an
 // older custom copy of VHS.shader) gets the amount there. obs-shaderfilter's
 // stock VHS.shader has none, so the amount scales its four strength sliders
-// from 0 to these values instead, which is what that custom copy's threshold
+// from none to full instead, which is what that custom copy's threshold
 // did. Wave size and alpha are left alone.
 
 constexpr const char *kDistortAmount = "pm_distort_amount";
 
 struct VhsStrength {
 	const char *key;
-	double full; // the stock shader's default
+	double none; // the value at amount 0
+	double full; // the stock shader's default, at amount 100
 };
+// noiseQuality is a line count the shader divides by (its slider starts at
+// 1), so it starts at 1 and not 0: at 0 the whole channel went black.
 constexpr VhsStrength kVhsStrengths[] = {
-	{"offsetIntensity", 0.02},
-	{"noiseQuality", 250.0},
-	{"noiseIntensity", 0.88},
-	{"colorOffsetIntensity", 1.3},
+	{"offsetIntensity", 0.0, 0.02},
+	{"noiseQuality", 1.0, 250.0},
+	{"noiseIntensity", 0.0, 0.88},
+	{"colorOffsetIntensity", 0.0, 1.3},
 };
 
 // Whether the shader file declares a `threshold` uniform. Read once per path.
@@ -325,7 +328,7 @@ void setDistortSettings(obs_data_t *settings, double amount, bool threshold)
 		return;
 	}
 	for (const VhsStrength &s : kVhsStrengths) {
-		obs_data_set_double(settings, s.key, s.full * amount / 100.0);
+		obs_data_set_double(settings, s.key, s.none + (s.full - s.none) * amount / 100.0);
 	}
 }
 
