@@ -124,6 +124,10 @@ struct MixerSettings {
 	// obs-shaderfilter's examples/VHS.shader. A path saved here wins.
 	std::string gridShader;
 	std::string distortShader;
+	// The defaults before the built-in shaders: one machine's files. Loaded
+	// settings and channel filters with these paths move to the built-ins.
+	static constexpr const char *kLegacyGridShader = "D:/OBS Config/Shaders/Repeat Grid.shader";
+	static constexpr const char *kLegacyDistortShader = "D:/OBS Config/Shaders/Custom VHS.shader";
 	int channelCount = kHardwareStrips; // channels shown; extra ones are kept
 	int transitionMs = 0;               // default crossfade on swap, 0 = cut
 	int blackoutMs = 500;

@@ -329,6 +329,30 @@ void setDistortSettings(obs_data_t *settings, double amount, bool threshold)
 	}
 }
 
+// A channel's Grid or Distort filter made from the old one-machine default
+// file (MixerSettings::kLegacy*) moves to `builtIn`, keeping its settings;
+// a distort's threshold becomes the amount on the stock VHS sliders.
+void repointLegacyShader(int ch, obs_source_t *f, const char *legacy, const std::string &builtIn, bool distort)
+{
+	if (!f || builtIn.empty()) {
+		return;
+	}
+	OBSDataAutoRelease settings = obs_source_get_settings(f);
+	if (std::string(obs_data_get_string(settings, "shader_file_name")) != legacy) {
+		return;
+	}
+	OBSDataAutoRelease changes = obs_data_create();
+	obs_data_set_string(changes, "shader_file_name", builtIn.c_str());
+	if (distort) {
+		const double amount = obs_data_has_user_value(settings, kDistortAmount)
+					      ? obs_data_get_double(settings, kDistortAmount)
+					      : obs_data_get_double(settings, "threshold");
+		setDistortSettings(changes, std::clamp(amount, 0.0, 100.0), shaderHasThreshold(builtIn));
+	}
+	obs_source_update(f, changes);
+	blog(LOG_INFO, "[projection-mapping] mixer: CH %d %s now uses %s", ch, obs_source_get_name(f), builtIn.c_str());
+}
+
 // Filters made before kDistortAmount existed kept it in `threshold`.
 double distortAmountOf(obs_source_t *distort)
 {
@@ -649,6 +673,18 @@ void ChannelManager::ensureChannel(int ch)
 			obs_data_set_double(s, "Alpha_Percentage", 100.0);
 			distort = ensureFilter(fx, kDistortFilter, kShaderFilterId, s, false);
 		}
+	}
+	if (state_.settings.gridShader.empty()) {
+		if (!grid) {
+			grid = filter(ch, kGridFilter);
+		}
+		repointLegacyShader(ch, grid, MixerSettings::kLegacyGridShader, gridShaderPath(), false);
+	}
+	if (state_.settings.distortShader.empty()) {
+		if (!distort) {
+			distort = filter(ch, kDistortFilter);
+		}
+		repointLegacyShader(ch, distort, MixerSettings::kLegacyDistortShader, distortShaderPath(), true);
 	}
 	size_t position = 0;
 	for (obs_source_t *f : {key.Get(), color.Get(), grid.Get(), distort.Get()}) {

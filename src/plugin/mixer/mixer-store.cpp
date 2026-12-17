@@ -97,6 +97,12 @@ MixerSettings settingsFromData(obs_data_t *d)
 	s.mixScene = getString(d, "mix_scene");
 	s.gridShader = getString(d, "grid_shader");
 	s.distortShader = getString(d, "distort_shader");
+	if (s.gridShader == MixerSettings::kLegacyGridShader) {
+		s.gridShader.clear();
+	}
+	if (s.distortShader == MixerSettings::kLegacyDistortShader) {
+		s.distortShader.clear();
+	}
 	s.channelCount = std::clamp((int)obs_data_get_int(d, "channel_count"), 1, kMaxChannels);
 	s.transitionMs = std::max(0, (int)obs_data_get_int(d, "transition_ms"));
 	s.blackoutMs = std::max(0, (int)obs_data_get_int(d, "blackout_ms"));
