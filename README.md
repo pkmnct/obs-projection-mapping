@@ -4,7 +4,7 @@ An OBS Studio plugin that maps regions of the OBS canvas onto physical
 displays and projectors. Compose content in ordinary OBS scenes; the plugin
 renders slices of the program canvas into its own fullscreen output windows.
 
-Runs on Windows and macOS. Targets the latest OBS release (currently 32.2.2).
+Runs on Windows and macOS, in OBS 32.2 and newer (checked against OBS 33).
 
 ## Install
 

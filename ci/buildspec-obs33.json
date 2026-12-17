@@ -1,0 +1,7 @@
+{
+  "obs-studio": {
+    "version": "33.0.3",
+    "repository": "https://github.com/obsproject/obs-studio.git",
+    "commit": "f2aa9ce69caa7239ef26660b5889de4f53d9880e"
+  }
+}

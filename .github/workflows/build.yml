@@ -40,6 +40,39 @@ jobs:
       - name: Test
         run: ctest --preset ci-core
 
+  # Releases build against the OBS in buildspec.json, the oldest OBS we
+  # support, since OBS refuses a plugin built for a newer libobs. This job
+  # builds and tests against the newest OBS too, so an API that OBS removes or
+  # changes shows up here (deprecations fail the build, as warnings are errors).
+  check-newest-obs:
+    name: Check (Windows x64, OBS 33)
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Restore OBS SDK
+        id: obs-sdk
+        uses: actions/cache@v6
+        with:
+          path: |
+            .deps/obs-sdk
+            .deps/obs-studio-*/.deps/obs-deps-*-x64
+            .deps/prefix-path.txt
+          key: obs-sdk-windows-x64-${{ hashFiles('ci/buildspec-obs33.json', 'scripts/setup-obs-sdk.ps1') }}
+
+      - name: Build OBS SDK
+        if: steps.obs-sdk.outputs.cache-hit != 'true'
+        run: ./scripts/setup-obs-sdk.ps1 -Buildspec ci/buildspec-obs33.json
+
+      - name: Configure
+        run: cmake --preset windows-x64 -DPM_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build --preset windows-x64
+
+      - name: Test
+        run: ctest --test-dir build_x64 -C RelWithDebInfo --output-on-failure
+
   build:
     name: Build (Windows x64)
     runs-on: windows-2025-vs2026
