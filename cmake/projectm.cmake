@@ -86,6 +86,12 @@ endfunction()
 # _pm_build_external(<name> <source> <binary> <config> <prefix> <cmake args>...)
 function(_pm_build_external name source binary config prefix)
   set(_generator_args -G "${CMAKE_GENERATOR}")
+  if(APPLE)
+    # projectm-eval attaches one generated source to two targets, which the
+    # Xcode generator's build system refuses. The dependency is built on its
+    # own, so it need not use the plugin's generator.
+    set(_generator_args -G "Unix Makefiles")
+  endif()
   if(CMAKE_GENERATOR_PLATFORM)
     list(APPEND _generator_args -A "${CMAKE_GENERATOR_PLATFORM}")
   endif()
