@@ -19,6 +19,7 @@
 #include <iterator>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <thread>
 
 namespace pm::viz {
@@ -91,13 +92,88 @@ HANDLE helperJob()
 		HANDLE h = CreateJobObjectW(nullptr, nullptr);
 		JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
 		limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-		if (h) {
-			SetInformationJobObject(h, JobObjectExtendedLimitInformation, &limits, sizeof limits);
+		if (!h || !SetInformationJobObject(h, JobObjectExtendedLimitInformation, &limits, sizeof limits)) {
+			blog(LOG_WARNING,
+			     "%s can't make a job object for the helpers (error %lu): a helper may outlive an OBS "
+			     "that crashes",
+			     kLog, GetLastError());
+			if (h) {
+				CloseHandle(h);
+			}
+			return HANDLE(nullptr);
 		}
 		return h;
 	}();
 	return job;
 }
+
+// A pipe name nobody else can guess before we make it.
+std::string pipeName(const char *direction)
+{
+	static std::atomic<uint32_t> counter{0};
+	std::random_device random;
+	char name[128];
+	std::snprintf(name, sizeof name, "\\\\.\\pipe\\pm-milkdrop-%lu-%u-%08x%08x-%s", GetCurrentProcessId(),
+		      ++counter, random(), random(), direction);
+	return name;
+}
+
+HANDLE makePipe(const std::string &name, DWORD direction)
+{
+	const HANDLE h = CreateNamedPipeA(name.c_str(), direction | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+					  PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1 << 20, 1 << 20, 0,
+					  nullptr);
+	return h == INVALID_HANDLE_VALUE ? nullptr : h;
+}
+
+// One overlapped read or write on a pipe end of ours, waited for. False
+// once the pipe is broken (the helper is gone).
+bool transfer(HANDLE pipe, HANDLE event, bool write, void *data, DWORD size, DWORD &done)
+{
+	OVERLAPPED ov = {};
+	ov.hEvent = event;
+	const BOOL ok = write ? WriteFile(pipe, data, size, nullptr, &ov) : ReadFile(pipe, data, size, nullptr, &ov);
+	if (!ok && GetLastError() != ERROR_IO_PENDING) {
+		return false;
+	}
+	return GetOverlappedResult(pipe, &ov, &done, TRUE) != FALSE;
+}
+
+// Waits for the helper to open `pipe`; false if it ends first or someone
+// else opened it.
+bool connectPipe(HANDLE pipe, HANDLE event, HANDLE process, DWORD processId)
+{
+	OVERLAPPED ov = {};
+	ov.hEvent = event;
+	bool connected = ConnectNamedPipe(pipe, &ov) != FALSE;
+	if (!connected) {
+		const DWORD error = GetLastError();
+		if (error == ERROR_PIPE_CONNECTED) {
+			connected = true;
+		} else if (error == ERROR_IO_PENDING) {
+			HANDLE waits[2] = {event, process};
+			DWORD n = 0;
+			if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0) {
+				connected = GetOverlappedResult(pipe, &ov, &n, FALSE) != FALSE;
+			} else {
+				CancelIoEx(pipe, &ov);
+				GetOverlappedResult(pipe, &ov, &n, TRUE);
+			}
+		}
+	}
+	ULONG client = 0;
+	return connected && GetNamedPipeClientProcessId(pipe, &client) && client == processId;
+}
+
+struct Event {
+	HANDLE h = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	~Event()
+	{
+		if (h) {
+			CloseHandle(h);
+		}
+	}
+};
 
 // One helper process: two pipes, a thread writing to it (so a helper that
 // stops reading never blocks OBS), one reading from it.
@@ -110,64 +186,48 @@ public:
 
 	~Helper() { stop(); }
 
-	bool start(const std::vector<uint8_t> &config, OnMessage onMessage, OnExit onExit, AudioHook audio,
-		   std::string &error)
+	// `config` makes the first message, given the helper's process (to
+	// duplicate handles into it).
+	using MakeConfig = std::function<std::vector<uint8_t>(HANDLE process)>;
+
+	bool start(const MakeConfig &config, OnMessage onMessage, OnExit onExit, AudioHook audio, std::string &error)
 	{
 		onMessage_ = std::move(onMessage);
 		onExit_ = std::move(onExit);
 		audio_ = std::move(audio);
 
-		SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
-		HANDLE childIn = nullptr, childOut = nullptr;
-		if (!CreatePipe(&childIn, &toHelper_, &sa, 1 << 20) ||
-		    !CreatePipe(&fromHelper_, &childOut, &sa, 1 << 20)) {
+		const std::string inName = pipeName("in"), outName = pipeName("out");
+		toHelper_ = makePipe(inName, PIPE_ACCESS_OUTBOUND);
+		fromHelper_ = makePipe(outName, PIPE_ACCESS_INBOUND);
+		if (!toHelper_ || !fromHelper_) {
 			error = "can't make pipes (error " + std::to_string(GetLastError()) + ")";
-			closeAll(childIn, childOut);
+			closeAll();
 			return false;
 		}
-		SetHandleInformation(toHelper_, HANDLE_FLAG_INHERIT, 0);
-		SetHandleInformation(fromHelper_, HANDLE_FLAG_INHERIT, 0);
 
-		// Only the two pipe ends are inherited, none of OBS's handles.
-		SIZE_T size = 0;
-		InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
-		std::vector<uint8_t> attributes(size);
-		auto *list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
-		HANDLE inherit[2] = {childIn, childOut};
-		STARTUPINFOEXW si = {};
-		si.StartupInfo.cb = sizeof si;
+		STARTUPINFOW si = {};
+		si.cb = sizeof si;
 		const std::wstring exe = helperPath();
-		std::wstring cmd = L"\"" + exe + L"\" --in " + std::to_wstring((uintptr_t)childIn) + L" --out " +
-				   std::to_wstring((uintptr_t)childOut);
+		std::wstring cmd = L"\"" + exe + L"\" --in " + std::wstring(inName.begin(), inName.end()) + L" --out " +
+				   std::wstring(outName.begin(), outName.end());
 		PROCESS_INFORMATION pi = {};
-		const bool made = InitializeProcThreadAttributeList(list, 1, 0, &size) &&
-				  UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit,
-							    sizeof inherit, nullptr, nullptr);
-		si.lpAttributeList = list;
-		const bool started =
-			made && CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
-					       EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_SUSPENDED,
-					       nullptr, nullptr, &si.StartupInfo, &pi);
-		const DWORD startError = GetLastError();
-		if (made) {
-			DeleteProcThreadAttributeList(list);
-		}
-		CloseHandle(childIn);
-		CloseHandle(childOut);
-		if (!started) {
-			error = "can't start " + std::string(hp::kExeName) + " (error " + std::to_string(startError) +
+		if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
+				    nullptr, nullptr, &si, &pi)) {
+			error = "can't start " + std::string(hp::kExeName) + " (error " + std::to_string(GetLastError()) +
 				")";
-			closeAll(nullptr, nullptr);
+			closeAll();
 			return false;
 		}
 		process_ = pi.hProcess;
-		if (HANDLE job = helperJob()) {
-			AssignProcessToJobObject(job, process_);
+		processId_ = pi.dwProcessId;
+		if (HANDLE job = helperJob(); job && !AssignProcessToJobObject(job, process_)) {
+			blog(LOG_WARNING, "%s can't put the helper in the job object (error %lu): it may outlive an OBS that crashes",
+			     kLog, GetLastError());
 		}
+		queue_.push_back(config(process_));
 		ResumeThread(pi.hThread);
 		CloseHandle(pi.hThread);
 
-		queue_.push_back(config);
 		writer_ = std::thread([this] { writeLoop(); });
 		reader_ = std::thread([this] { readLoop(); });
 		return true;
@@ -222,11 +282,11 @@ public:
 		if (reader_.joinable()) {
 			reader_.join();
 		}
-		closeAll(nullptr, nullptr);
+		closeAll();
 	}
 
 private:
-	void closeAll(HANDLE a, HANDLE b)
+	void closeAll()
 	{
 		for (HANDLE *h : {&toHelper_, &fromHelper_, &process_}) {
 			if (*h) {
@@ -234,19 +294,14 @@ private:
 				*h = nullptr;
 			}
 		}
-		for (HANDLE h : {a, b}) {
-			if (h) {
-				CloseHandle(h);
-			}
-		}
 	}
 
-	bool write(const std::vector<uint8_t> &bytes)
+	bool write(HANDLE event, std::vector<uint8_t> bytes)
 	{
 		size_t done = 0;
 		while (done < bytes.size()) {
 			DWORD wrote = 0;
-			if (!WriteFile(toHelper_, bytes.data() + done, (DWORD)(bytes.size() - done), &wrote, nullptr)) {
+			if (!transfer(toHelper_, event, true, bytes.data() + done, (DWORD)(bytes.size() - done), wrote)) {
 				return false;
 			}
 			done += wrote;
@@ -256,6 +311,11 @@ private:
 
 	void writeLoop()
 	{
+		Event event;
+		if (!event.h || !connectPipe(toHelper_, event.h, process_, processId_)) {
+			return;
+		}
+		auto write = [&](std::vector<uint8_t> bytes) { return this->write(event.h, std::move(bytes)); };
 		for (;;) {
 			std::deque<std::vector<uint8_t>> batch;
 			bool frame = false, closing = false;
@@ -266,8 +326,8 @@ private:
 				frame = std::exchange(frameWanted_, false);
 				closing = closing_;
 			}
-			for (const auto &message : batch) {
-				if (!write(message)) {
+			for (auto &message : batch) {
+				if (!write(std::move(message))) {
 					return;
 				}
 			}
@@ -289,12 +349,12 @@ private:
 		}
 	}
 
-	bool readExact(void *data, size_t size)
+	bool readExact(HANDLE event, void *data, size_t size)
 	{
 		auto *p = static_cast<uint8_t *>(data);
 		while (size) {
 			DWORD got = 0;
-			if (!ReadFile(fromHelper_, p, (DWORD)std::min<size_t>(size, 1u << 20), &got, nullptr) || !got) {
+			if (!transfer(fromHelper_, event, false, p, (DWORD)std::min<size_t>(size, 1u << 20), got) || !got) {
 				return false;
 			}
 			p += got;
@@ -305,14 +365,16 @@ private:
 
 	void readLoop()
 	{
+		Event event;
 		std::vector<uint8_t> payload;
-		for (;;) {
+		const bool connected = event.h && connectPipe(fromHelper_, event.h, process_, processId_);
+		while (connected) {
 			hp::Header header{};
-			if (!readExact(&header, sizeof header) || header.size > hp::kMaxMessage) {
+			if (!readExact(event.h, &header, sizeof header) || header.size > hp::kMaxMessage) {
 				break;
 			}
 			payload.resize(header.size);
-			if (!readExact(payload.data(), payload.size())) {
+			if (!readExact(event.h, payload.data(), payload.size())) {
 				break;
 			}
 			hp::Reader r(payload.data(), payload.size());
@@ -331,6 +393,7 @@ private:
 	OnExit onExit_;
 	AudioHook audio_;
 	HANDLE process_ = nullptr;
+	DWORD processId_ = 0;
 	HANDLE toHelper_ = nullptr;
 	HANDLE fromHelper_ = nullptr;
 	std::thread writer_, reader_;
@@ -371,7 +434,8 @@ struct ProjectMRenderer::Impl {
 
 	mutable std::mutex mutex;
 	hp::Status status;
-	std::string error; // ours: the helper can't start, or stopped
+	std::string loading; // see setLoading
+	std::string error;   // ours: the helper can't start, or stopped
 	std::shared_ptr<AudioTap> tap;
 	bool tapChanged = false;
 	uint64_t audioCursor = 0;
@@ -405,11 +469,13 @@ struct ProjectMRenderer::Impl {
 			}
 			switch (kind) {
 			case hp::EventKind::Loading:
+				setLoading(path);
 				if (events.presetLoading) {
 					events.presetLoading(path);
 				}
 				break;
 			case hp::EventKind::Failed:
+				doneLoading(path);
 				if (events.presetFailed) {
 					events.presetFailed(path, text);
 				}
@@ -418,18 +484,17 @@ struct ProjectMRenderer::Impl {
 				std::lock_guard lock(mutex);
 				sawCrash = true;
 			}
-				if (sessionDisconnecting()) {
-					blog(LOG_WARNING, (std::string("%s ") + kNotBlamed).c_str(), kLog, path.c_str());
-				} else if (events.presetCrashed) {
-					events.presetCrashed(path, text);
-				}
+				doneLoading(path);
+				blame(path, text);
 				break;
 			case hp::EventKind::Refused:
+				doneLoading(path);
 				if (events.presetRefused) {
 					events.presetRefused(path, text);
 				}
 				break;
 			case hp::EventKind::Settled:
+				doneLoading(path);
 				if (events.presetSettled) {
 					events.presetSettled(path);
 				}
@@ -438,29 +503,54 @@ struct ProjectMRenderer::Impl {
 		}
 	}
 
+	// The preset the helper said it is loading, until it says how that went.
+	// Sent before projectM sees it, so unlike the status (sent every 5 ms)
+	// it names a preset that crashes the helper right away.
+	void setLoading(const std::string &path)
+	{
+		std::lock_guard lock(mutex);
+		loading = path;
+	}
+	void doneLoading(const std::string &path)
+	{
+		std::lock_guard lock(mutex);
+		if (loading == path) {
+			loading.clear();
+		}
+	}
+
+	// A crash on `path`: a strike, unless the session is losing its
+	// display, when the driver crashes whatever runs.
+	void blame(const std::string &path, const std::string &what)
+	{
+		if (sessionDisconnecting()) {
+			blog(LOG_WARNING, (std::string("%s ") + kNotBlamed).c_str(), kLog, path.c_str());
+			if (events.presetExcused) {
+				events.presetExcused(path);
+			}
+		} else if (events.presetCrashed) {
+			events.presetCrashed(path, what);
+		}
+	}
+
 	void onExit(DWORD code)
 	{
 		if (silent) {
 			return;
 		}
-		std::string active;
+		std::string culprit;
 		bool crashed;
 		{
 			std::lock_guard lock(mutex);
-			active = status.active;
+			culprit = loading.empty() ? status.active : loading;
 			crashed = sawCrash;
 		}
 		if (crashed && code == hp::kExitAfterCrash) {
 			fail("the helper stopped after the crash; a new one takes over");
 			return;
 		}
-		if (!expectedExit(code) && !active.empty()) {
-			if (sessionDisconnecting()) {
-				blog(LOG_WARNING, (std::string("%s ") + kNotBlamed).c_str(), kLog, active.c_str());
-			} else if (events.presetCrashed) {
-				events.presetCrashed(active,
-						     "crashed the MilkDrop helper (exit code " + exitText(code) + ")");
-			}
+		if (!expectedExit(code) && !culprit.empty()) {
+			blame(culprit, "crashed the MilkDrop helper (exit code " + exitText(code) + ")");
 		}
 		fail("the MilkDrop helper stopped (exit code " + exitText(code) + ")");
 	}
@@ -493,12 +583,10 @@ ProjectMRenderer::ProjectMRenderer(RendererConfig config, Events events) : impl_
 	m.config = std::move(config);
 	m.events = std::move(events);
 
-	static std::atomic<uint32_t> counter{0};
-	const std::string name = "Local\\pm-milkdrop-" + std::to_string(GetCurrentProcessId()) + "-" +
-				 std::to_string(++counter);
+	// Unnamed: only the helper gets it (duplicated into it, see start).
 	const size_t size = hp::frameMemorySize(m.config.width, m.config.height);
-	m.mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, (DWORD)(uint64_t(size) >> 32),
-				       (DWORD)size, name.c_str());
+	m.mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, (DWORD)(uint64_t(size) >> 32),
+				       (DWORD)size, nullptr);
 	m.memory = m.mapping ? static_cast<uint8_t *>(MapViewOfFile(m.mapping, FILE_MAP_ALL_ACCESS, 0, 0, size))
 			     : nullptr;
 	if (!m.memory) {
@@ -519,14 +607,21 @@ ProjectMRenderer::ProjectMRenderer(RendererConfig config, Events events) : impl_
 	c.softCutSeconds = m.config.softCutSeconds;
 	c.beatSensitivity = m.config.beatSensitivity;
 	c.texturePaths = m.config.texturePaths;
-	c.frameMemory = name;
 	{
 		std::lock_guard lock(dumpMutex);
 		c.dumpFolder = dumpFolder;
 	}
+	const auto makeConfig = [&m, c](HANDLE process) mutable {
+		HANDLE remote = nullptr;
+		if (DuplicateHandle(GetCurrentProcess(), m.mapping, process, &remote, FILE_MAP_READ | FILE_MAP_WRITE,
+				    FALSE, 0)) {
+			c.frameMapping = (uint64_t)(uintptr_t)remote;
+		}
+		return c.write();
+	};
 	std::string error;
 	if (!m.helper.start(
-		    c.write(), [&m](hp::Msg type, hp::Reader &r) { m.onMessage(type, r); },
+		    makeConfig, [&m](hp::Msg type, hp::Reader &r) { m.onMessage(type, r); },
 		    [&m](DWORD code) { m.onExit(code); }, [&m](hp::Writer &w) { m.addAudio(w); }, error)) {
 		m.fail(error);
 	}
@@ -683,7 +778,7 @@ struct PreviewRenderer::Impl {
 		helper = std::make_unique<Helper>();
 		std::string error;
 		if (!helper->start(
-			    c.write(), [this](hp::Msg type, hp::Reader &r) { onMessage(type, r); },
+			    [&c](HANDLE) { return c.write(); }, [this](hp::Msg type, hp::Reader &r) { onMessage(type, r); },
 			    [this](DWORD code) { onExit(code); }, nullptr, error)) {
 			blog(LOG_WARNING, "%s previews: %s", kLog, error.c_str());
 			helper.reset();

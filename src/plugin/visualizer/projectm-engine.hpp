@@ -77,6 +77,10 @@ public:
 		// The preset rendered cleanly for a while after loading, or was
 		// left (another preset, a clean stop) without trouble.
 		std::function<void(const std::string &path)> presetSettled;
+		// It crashed, but not through its own fault (the graphics driver
+		// went down with a Remote Desktop disconnect): not blamed, and no
+		// longer loading. Only from the helper process (projectm-renderer).
+		std::function<void(const std::string &path)> presetExcused;
 		// A new frame is ready for takeFrame().
 		std::function<void()> frameReady;
 	};

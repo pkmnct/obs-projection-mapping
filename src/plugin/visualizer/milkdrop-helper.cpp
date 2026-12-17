@@ -1,9 +1,9 @@
 // pm-milkdrop-helper.exe: runs projectM (the engine, projectm-engine.*) for
 // the plugin, in a process of its own. See helper-protocol.hpp.
 //
-//   pm-milkdrop-helper.exe --in <pipe handle> --out <pipe handle>
+//   pm-milkdrop-helper.exe --in <pipe name> --out <pipe name>
 //
-// The handles are inherited pipe ends. The first message is a Config; a
+// The pipes are the plugin's named pipes, opened here. The first message is a Config; a
 // width of 0 starts preview mode (thumbnails and previews), anything else
 // a live renderer. The helper ends when the plugin says Quit or its pipe
 // closes, and after a crash it caught (kExitAfterCrash).
@@ -93,8 +93,9 @@ void sendEvent(hp::EventKind kind, const std::string &path, const std::string &t
 
 int runLive(const hp::Config &config)
 {
-	// Frames go out through shared memory the plugin made.
-	HANDLE mapping = OpenFileMappingA(FILE_MAP_WRITE | FILE_MAP_READ, FALSE, config.frameMemory.c_str());
+	// Frames go out through shared memory the plugin made, its handle
+	// duplicated into this process.
+	const auto mapping = reinterpret_cast<HANDLE>((uintptr_t)config.frameMapping);
 	auto *memory = mapping ? static_cast<uint8_t *>(MapViewOfFile(mapping, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0,
 								       hp::frameMemorySize(config.width, config.height)))
 			       : nullptr;
@@ -271,11 +272,10 @@ void os_set_thread_name(const char *name)
 int main(int argc, char **argv)
 {
 	for (int i = 1; i + 1 < argc; i += 2) {
-		const HANDLE h = reinterpret_cast<HANDLE>((uintptr_t)std::strtoull(argv[i + 1], nullptr, 10));
 		if (std::strcmp(argv[i], "--in") == 0) {
-			in = h;
+			in = CreateFileA(argv[i + 1], GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
 		} else if (std::strcmp(argv[i], "--out") == 0) {
-			out = h;
+			out = CreateFileA(argv[i + 1], GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
 		}
 	}
 	if (in == INVALID_HANDLE_VALUE || out == INVALID_HANDLE_VALUE) {

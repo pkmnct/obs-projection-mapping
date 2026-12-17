@@ -15,5 +15,7 @@ namespace pm::viz {
 void registerMilkdropSource();
 // OBS_FRONTEND_EVENT_EXIT: stops background preview rendering.
 void shutdownMilkdrop();
+// obs_module_unload: waits for renderers still stopping (their helpers).
+void unloadMilkdrop();
 
 } // namespace pm::viz

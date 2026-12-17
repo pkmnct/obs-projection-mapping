@@ -379,4 +379,5 @@ void obs_module_unload(void)
 	pm::tempo::Service::shutdown();
 	pm::render::shutdown();
 	pm::clip::shutdownSources();
+	pm::viz::unloadMilkdrop();
 }

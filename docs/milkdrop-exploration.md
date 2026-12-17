@@ -12,7 +12,7 @@ Today the user window-captures a separate MilkDrop app into a "Milkdrop" mixer c
 
 ## Summary
 
-- **Renderer:** libprojectM 4.1.8 (LGPL-2.1, C API), linked statically into the plugin. It is built once at configure time by `cmake/projectm.cmake`.
+- **Renderer:** libprojectM 4.1.8 (LGPL-2.1, C API), linked statically: on Windows into the helper process `pm-milkdrop-helper.exe` (see section 7, item 8), on macOS into the plugin. It is built once at configure time by `cmake/projectm.cmake`.
 - **Prototype:** `pm_milkdrop_source` ("MilkDrop Visualizer") renders presets from a folder in the development OBS (Windows, Direct3D 11). It reacts to any OBS audio source or to the output mix. Presets change by hand, every few seconds, or every N bars of the Tempo clock.
 - **Bad presets:** crashes, hangs and presets projectM rejects are contained, blocked and skipped. That is the failure the user hit live with OpenDrop VJ.
 - **OpenDrop VJ's work is reused** rather than recomputed:
@@ -178,7 +178,7 @@ The source's properties have "Unblock presets that crashed or failed (N)".
   - It never crashed again: not alone, not after its predecessor in a soft cut (both builds), not replaying the session's exact 19-preset sequence in real time with the same audio, and not under AddressSanitizer (that sequence, then 100 alternations: no bad memory access in projectM's code).
   - 155 loads of it inside OBS ran without a crash.
   - Remaining explanations: a fault in the AMD driver, something random (presets use `rand()`), or an OBS-only condition. The guard didn't record where the crash happened, so this can't be settled from that crash.
-- **Evidence capture added:** a caught crash now logs the faulting module and offset (`atio6axx.dll+…` would point at the AMD driver, `obs-projection-mapping.dll+…` at projectM) and, for an access violation, the address read or written. It also writes a minidump to `plugin_config/obs-projection-mapping/milkdrop-crashes/`, which opens in WinDbg with a full symbolic stack (checked with a deliberate crash). The next real crash will say where it happened.
+- **Evidence capture added:** a caught crash now logs the faulting module and offset (`atio6axx.dll+â€¦` would point at the AMD driver, `obs-projection-mapping.dll+â€¦` at projectM) and, for an access violation, the address read or written. It also writes a minidump to `plugin_config/obs-projection-mapping/milkdrop-crashes/`, which opens in WinDbg with a full symbolic stack (checked with a deliberate crash). The next real crash will say where it happened.
 - **Known projectM bugs:**
   - projectM#1053 (open, affects 4.1.8) is an out-of-bounds write in the shader tokenizer, triggered by an identifier over 255 characters. That is the kind of bug that corrupts memory silently. None of the 10,269 presets here have one; the source now refuses such presets before projectM sees them (`knownProjectMBug`, tested).
   - projectM#1028 (out-of-bounds read in custom waves) is fixed in 4.1.8.
@@ -294,7 +294,7 @@ Windows 11, OBS 32.2.2, Direct3D 11, Radeon RX 580, AMD driver 27.20.1034.6 (202
 - **Untested paths:**
   - zero-copy texture sharing;
   - the macOS build;
-  - the hang watchdog and the SEH guard under a real crash or hang (there is no known reproducible crasher in this pack).
+  - a preset that really crashes or hangs projectM: there is no known reproducible one in this pack. The watchdog, the SEH guard and the helper's recovery were tested with injected faults, and against the real driver crashes of a Remote Desktop disconnect.
 - **Missing features:**
   - a UI for thumbnails;
   - several decks with crossfades;
@@ -332,13 +332,14 @@ Windows 11, OBS 32.2.2, Direct3D 11, Radeon RX 580, AMD driver 27.20.1034.6 (202
    - Pin and re-test each update against a preset set.
 5. **Build time:** the first configure builds projectM (~2 min here, ~5 min with GLEW), and with a multi-config MSVC generator a Debug copy too, for Debug builds of the plugin (`PM_PROJECTM_DEBUG`, on by default there). CI caches `build_x64/projectm` or uses a prebuilt artefact.
 6. **AMD's Windows OpenGL performance** (measured above) may make ANGLE (D3D11) the better path on AMD even with interop available. Measure on current drivers first.
-7. **Preset safety** is in-process and best effort (section 4).
+7. **Preset safety:** on Windows, projectM runs in a helper process that can crash or be killed without OBS (item 8). On macOS it is in-process and best effort (section 4).
 8. **No display, no OpenGL:** on this machine, while the Remote Desktop session is *disconnected*, AMD's driver blocks inside `wglCreateContext` until a display is back (seen in a stack dump). OBS (Direct3D 11) keeps running. The source logs a warning, blames no preset, and starts rendering once the driver answers. Readback and interop both need the context, so only ANGLE or a D3D backend would avoid this. Worth knowing for headless or remote streaming machines.
    - A disconnect *while rendering* behaves differently: the frame in progress stalls, and a new context can then fail outright (`wglCreateContext failed`). A 2 h 40 min soak test hit this. The watchdog blamed and blocked the preset on screen, and the source gave up and stayed frozen after the session reconnected.
    - Fixed. A renderer that can't start is retried, after 5 s and then backing off to every 60 s, and picks up where it was. A preset the renderer hung on is blocked only once its replacement renders. If the replacement can't start either, the driver stopped, not the preset, and nothing is blocked. Both cases were checked in the dev OBS with a simulated driver stall.
    - **But a real disconnect mid-render can't be recovered in-process.** In a second soak test (three sources, 4,789 loads in 26 min, no crash) the session disconnected. All three sources correctly blocked nothing. After reconnecting, though, every retry in that OBS process still failed: the abandoned render threads stay stuck inside `atio6axx.dll` (mid-draw, waiting on the driver forever), and the driver refuses new contexts in that process. A fresh process on the same desktop got an AMD context at once. So recovery from this needs a restart of OBS, or rendering in a helper process that can be restarted.
    - **Done: projectM now runs in a helper process on Windows.** `pm-milkdrop-helper.exe` sits next to the plugin. The plugin starts one helper per MilkDrop source, plus one for thumbnails and previews.
-     - **How it talks to the plugin:** control messages, log lines and status go over two pipes (`helper-protocol.hpp`). Frames come back through shared memory: three slots, swapped without locks.
+     - **How it talks to the plugin:** control messages, log lines and status go over two named pipes (`helper-protocol.hpp`). Frames come back through shared memory: three slots, swapped without locks.
+     - **Nothing is inherited.** The pipes have random names, made first-instance-only; the plugin checks that the process that opened them is its helper. The frame memory has no name: its handle is duplicated into the helper. An inherited handle could leak into any other process OBS starts at that moment (a recording's muxer, say), and would keep a dead helper's pipe open, so its death would go unnoticed.
      - **What runs inside it:** the renderer code is unchanged, as `projectm-engine.*`. The plugin side (`projectm-renderer.*`) keeps the old interface, so the source barely changed.
      - **Recovery:**
        - A crash caught in projectM is reported, and the helper then exits, since its memory can't be trusted afterwards.
@@ -346,8 +347,10 @@ Windows 11, OBS 32.2.2, Direct3D 11, Radeon RX 580, AMD driver 27.20.1034.6 (202
        - A hang or a wedged driver: the watchdog kills the helper.
        - In each case a new helper takes over after 1 s, backing off up to 60 s if it can't start.
      - **Containment:** helpers sit in a job object, so they die with OBS. The helper links no libobs or Qt.
+     - **Teardown off the graphics thread:** stopping a helper waits for it (up to 3 s to quit, then it is killed). Renderers being replaced are handed to a reaper thread, so OBS's graphics thread never waits on one; the module waits for them at unload.
+     - **Which preset to blame for a helper that dies:** the one it said it was loading (sent before projectM sees it), or else the one it was rendering. A crash excused by a disconnect also clears the preset from the crash journal, so it gets no strike at the next start either.
      - **Checked in the dev OBS** with fake faults: a caught crash, an uncaught one, a preset hang and a driver stall each recovered as intended, with the right presets blocked. Frames animate in OBS at 60 fps.
-     - **Cost:** the extra copy into shared memory is about 1 ms a frame (readback 2.6 ms, up from 1.2–1.5).
+     - **Cost:** the extra copy into shared memory is about 1 ms a frame (readback 2.6 ms, up from 1.2â€“1.5).
      - **Not yet tested:** a real Remote Desktop disconnect.
      - macOS still renders in OBS's process.
    - **A real disconnect, tested twice** (three sources, away for 40 s and then for 10 min): rendering resumed in every source the moment the session reconnected, with no OBS restart.

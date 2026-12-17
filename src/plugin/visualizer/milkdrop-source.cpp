@@ -9,13 +9,17 @@
 #include <QFileInfo>
 #include <obs-module.h>
 #include <util/platform.h>
+#include <util/threading.h>
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace pm::viz {
@@ -61,6 +65,82 @@ struct Flags {
 };
 
 std::unique_ptr<PreviewRenderer> previews;
+
+// Renderers being let go are destroyed on a thread of their own: stopping
+// one waits on its helper process (up to 3 s to quit, longer if it has to
+// be killed), and that must not hold OBS's graphics thread or the source.
+class Reaper {
+public:
+	void retire(std::unique_ptr<ProjectMRenderer> renderer)
+	{
+		if (!renderer) {
+			return;
+		}
+		{
+			std::lock_guard lock(mutex_);
+			if (!stopped_) {
+				if (!thread_.joinable()) {
+					thread_ = std::thread([this] { run(); });
+				}
+				queue_.push_back(std::move(renderer));
+			}
+		}
+		wake_.notify_all();
+		renderer.reset(); // only after stop(): nothing left to wait for
+	}
+
+	// At module unload: waits for those still stopping.
+	void stop()
+	{
+		{
+			std::lock_guard lock(mutex_);
+			stopped_ = true;
+		}
+		wake_.notify_all();
+		if (thread_.joinable()) {
+			thread_.join();
+		}
+	}
+
+private:
+	void run()
+	{
+		os_set_thread_name("milkdrop-reaper");
+		std::unique_lock lock(mutex_);
+		for (;;) {
+			wake_.wait(lock, [&] { return stopped_ || !queue_.empty(); });
+			if (queue_.empty()) {
+				return;
+			}
+			std::unique_ptr<ProjectMRenderer> renderer = std::move(queue_.front());
+			queue_.pop_front();
+			lock.unlock();
+			renderer.reset();
+			lock.lock();
+		}
+	}
+
+	std::mutex mutex_;
+	std::condition_variable wake_;
+	std::deque<std::unique_ptr<ProjectMRenderer>> queue_;
+	std::thread thread_;
+	bool stopped_ = false;
+
+public:
+	~Reaper()
+	{
+		if (thread_.joinable()) { // stop() never ran: don't terminate
+			thread_.detach();
+		}
+	}
+};
+
+Reaper reaper;
+
+void retire(std::unique_ptr<ProjectMRenderer> renderer)
+{
+	reaper.retire(std::move(renderer));
+}
 
 struct Milkdrop {
 	obs_source_t *source = nullptr;
@@ -213,6 +293,7 @@ void Milkdrop::makeRenderer()
 	// Journal writes happen on the render thread, not OBS's graphics thread.
 	events.presetLoading = [](const std::string &path) { PresetLibrary::instance().beginLoad(path); };
 	events.presetSettled = [](const std::string &path) { PresetLibrary::instance().endLoad(path); };
+	events.presetExcused = [](const std::string &path) { PresetLibrary::instance().endLoad(path); };
 
 	renderer = std::make_unique<ProjectMRenderer>(config, std::move(events));
 	warnedNoContext = false;
@@ -327,7 +408,7 @@ void Milkdrop::tick(float seconds)
 			return;
 		}
 		waiting->release(); // the driver answers again
-		waiting.reset();
+		retire(std::move(waiting));
 	}
 	if (!renderer) {
 		makeRenderer();
@@ -352,7 +433,7 @@ void Milkdrop::tick(float seconds)
 			     (unsigned long long)(retryDelayNs / kSecondNs));
 		} else if (now >= retryAtNs) {
 			retryAtNs = 0;
-			renderer.reset();
+			retire(std::move(renderer));
 			// Not again with a preset that just crashed it.
 			if (flags->reblock.exchange(false)) {
 				applyBlocked();
@@ -401,7 +482,7 @@ void Milkdrop::tick(float seconds)
 		blog(LOG_ERROR, "%s '%s': the renderer stopped responding on '%s'; starting a new one", kLog,
 		     obs_source_get_name(source), path.c_str());
 		renderer->abandon();
-		renderer.reset();
+		retire(std::move(renderer));
 		suspect = path; // blocked once the new one renders (see suspect)
 		const int next = picker.next(current);
 		current = -1;
@@ -551,7 +632,6 @@ void update(void *data, obs_data_t *settings)
 		     thumbs, scannedFolder->names.size(), scannedFolder->root.c_str(), fromOpenDrop);
 	}
 
-	std::unique_ptr<ProjectMRenderer> old; // stopped after the lock is released
 	std::lock_guard lock(m->mutex);
 	m->switchMode = (Switch)std::clamp<long long>(obs_data_get_int(settings, kSwitch), 0, 2);
 	m->switchBars = (int)std::clamp<long long>(obs_data_get_int(settings, kSwitchBars), 1, 256);
@@ -600,12 +680,12 @@ void update(void *data, obs_data_t *settings)
 		if (m->renderer->startedNs() == 0 && m->renderer->error().empty()) {
 			if (m->waiting) {
 				m->renderer->release();
-				m->renderer.reset();
+				retire(std::move(m->renderer));
 			} else {
 				m->waiting = std::move(m->renderer);
 			}
 		} else {
-			old = std::move(m->renderer);
+			retire(std::move(m->renderer));
 		}
 	}
 }
@@ -671,13 +751,13 @@ void destroy(void *data)
 		renderer = std::move(m->renderer);
 		waiting = std::move(m->waiting);
 	}
-	// Not under the lock: it may wait (up to 3 s) for a stuck thread. One
-	// still waiting on the driver is let go at once.
+	// Stopped on the reaper's thread: OBS may destroy a source on its
+	// graphics thread. One still waiting on the driver is let go at once.
 	for (auto *r : {&renderer, &waiting}) {
 		if (*r && (*r)->startedNs() == 0) {
 			(*r)->release();
 		}
-		r->reset();
+		retire(std::move(*r));
 	}
 	obs_enter_graphics();
 	if (m->texture) {
@@ -915,6 +995,11 @@ void registerMilkdropSource()
 void shutdownMilkdrop()
 {
 	previews.reset();
+}
+
+void unloadMilkdrop()
+{
+	reaper.stop();
 }
 
 } // namespace pm::viz

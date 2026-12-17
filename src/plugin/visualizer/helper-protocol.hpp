@@ -1,7 +1,13 @@
 #pragma once
 
 // The MilkDrop helper process (pm-milkdrop-helper.exe) and the plugin talk
-// over two pipes, in messages, and frames come back through shared memory.
+// over two named pipes, in messages, and frames come back through shared
+// memory. Nothing is inherited: the helper opens the pipes by their names
+// (random, made with FILE_FLAG_FIRST_PIPE_INSTANCE; the plugin checks the
+// client is its helper), and the plugin duplicates the frame memory's
+// handle into it. An inherited handle could also leak into any other
+// process OBS starts at that moment, which would keep a dead helper's pipe
+// open.
 //
 // Why a process: projectM runs preset code from files we don't control,
 // and the OpenGL driver can wedge a process for good (AMD's, when a Remote
@@ -140,14 +146,14 @@ struct Config {
 	double fps = 60.0, softCutSeconds = 3.0;
 	float beatSensitivity = 1.0f;
 	std::string dumpFolder;
-	std::string frameMemory; // the shared memory's name
+	uint64_t frameMapping = 0; // the frame memory's handle, in the helper
 	std::vector<std::string> texturePaths;
 
 	std::vector<uint8_t> write() const
 	{
 		Writer w(Msg::Config);
 		w.u32(width).u32(height).u32(meshWidth).u32(meshHeight).f64(fps).f64(softCutSeconds).f32(beatSensitivity);
-		w.str(dumpFolder).str(frameMemory).u32((uint32_t)texturePaths.size());
+		w.str(dumpFolder).u64(frameMapping).u32((uint32_t)texturePaths.size());
 		for (const std::string &p : texturePaths) {
 			w.str(p);
 		}
@@ -163,7 +169,7 @@ struct Config {
 		softCutSeconds = r.f64();
 		beatSensitivity = r.f32();
 		dumpFolder = r.str();
-		frameMemory = r.str();
+		frameMapping = r.u64();
 		const uint32_t n = r.u32();
 		for (uint32_t i = 0; i < n && r.ok(); ++i) {
 			texturePaths.push_back(r.str());
