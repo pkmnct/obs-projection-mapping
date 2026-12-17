@@ -82,6 +82,13 @@ static void testRoundTrip()
 	CHECK(loaded.settings.mixScene == "Program Mix");
 	CHECK(loaded.settings.gridShader == "C:/Shaders/Grid.shader");
 	CHECK(loaded.settings.distortShader == state.settings.distortShader);
+
+	// The old one-machine default paths load as the built-ins.
+	MixerState legacy;
+	legacy.settings.gridShader = MixerSettings::kLegacyGridShader;
+	legacy.settings.distortShader = MixerSettings::kLegacyDistortShader;
+	MixerState migrated = roundTrip(legacy);
+	CHECK(migrated.settings.gridShader.empty() && migrated.settings.distortShader.empty());
 	CHECK(loaded.settings.channelCount == 6);
 	CHECK(loaded.settings.transitionMs == 400 && loaded.settings.blackoutMs == 0);
 	CHECK(loaded.settings.previewFps == 15 && !loaded.settings.livePreviews);

@@ -1,15 +1,24 @@
 #include "plugin/mixer/channel-manager.hpp"
+#include "core/blend.hpp"
+#include "plugin/mixer/compositor-filter.hpp"
+#include "plugin/module-paths.hpp"
+#include "plugin/tempo/tempo-service.hpp"
 
 #include <obs-frontend-api.h>
 
 #include <QDateTime>
+#include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QStringList>
 #include <QTimer>
+
+#include <util/platform.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 
 namespace pm {
 
@@ -22,6 +31,8 @@ static_assert(kAlignTopLeft == (OBS_ALIGN_LEFT | OBS_ALIGN_TOP), "core alignment
 
 namespace {
 
+constexpr const char *kClipSourceId = "pm_clip_source";
+
 // Filter names. obs-midi-mg binds to them by name, so they are fixed.
 constexpr const char *kColorFilter = "Color Correction";
 constexpr const char *kGridFilter = "Grid";
@@ -29,6 +40,7 @@ constexpr const char *kDistortFilter = "Distort";
 constexpr const char *kKeyFilter = "Chroma Key";
 constexpr const char *kOpacityFilter = "Opacity";
 constexpr const char *kMasterFilter = "Master";
+constexpr const char *kCompositorFilter = "Blend";
 
 constexpr const char *kColorFilterId = "color_filter_v2";
 constexpr const char *kShaderFilterId = "shader_filter";
@@ -273,6 +285,101 @@ double settingDouble(obs_source_t *source, const char *key, double fallback)
 	return obs_data_get_double(settings, key);
 }
 
+// --- Distort ----------------------------------------------------------------
+//
+// Distort's amount (0-100) is kept in the filter's settings under
+// kDistortAmount. A shader that declares its own `threshold` slider (an
+// older custom copy of VHS.shader) gets the amount there. obs-shaderfilter's
+// stock VHS.shader has none, so the amount scales its four strength sliders
+// from none to full instead, which is what that custom copy's threshold
+// did. Wave size and alpha are left alone.
+
+constexpr const char *kDistortAmount = "pm_distort_amount";
+
+struct VhsStrength {
+	const char *key;
+	double none; // the value at amount 0
+	double full; // the stock shader's default, at amount 100
+};
+// noiseQuality is a line count the shader divides by (its slider starts at
+// 1), so it starts at 1 and not 0: at 0 the whole channel went black.
+constexpr VhsStrength kVhsStrengths[] = {
+	{"offsetIntensity", 0.0, 0.02},
+	{"noiseQuality", 1.0, 250.0},
+	{"noiseIntensity", 0.0, 0.88},
+	{"colorOffsetIntensity", 0.0, 1.3},
+};
+
+// Whether the shader file declares a `threshold` uniform. Read once per path.
+bool shaderHasThreshold(const std::string &path)
+{
+	static std::map<std::string, bool> known;
+	if (path.empty()) {
+		return false;
+	}
+	if (auto it = known.find(path); it != known.end()) {
+		return it->second;
+	}
+	QFile file(QString::fromStdString(path));
+	const bool has = file.open(QIODevice::ReadOnly) &&
+			 QString::fromUtf8(file.readAll()).contains(QRegularExpression("uniform\\s+float\\s+threshold\\b"));
+	known[path] = has;
+	return has;
+}
+
+void setDistortSettings(obs_data_t *settings, double amount, bool threshold)
+{
+	obs_data_set_double(settings, kDistortAmount, amount);
+	if (threshold) {
+		obs_data_set_double(settings, "threshold", amount);
+		return;
+	}
+	for (const VhsStrength &s : kVhsStrengths) {
+		obs_data_set_double(settings, s.key, s.none + (s.full - s.none) * amount / 100.0);
+	}
+}
+
+// Filters made before kDistortAmount existed kept it in `threshold`.
+double distortAmountOf(obs_source_t *distort)
+{
+	OBSDataAutoRelease settings = obs_source_get_settings(distort);
+	if (obs_data_has_user_value(settings, kDistortAmount)) {
+		return obs_data_get_double(settings, kDistortAmount);
+	}
+	return settingDouble(distort, "threshold", 0.0);
+}
+
+// A channel's Grid or Distort filter follows the shader the mixer uses now:
+// the path in the settings or the built-in one. A filter made earlier can
+// point elsewhere: the old one-machine default (MixerSettings::kLegacy*), a
+// path since changed in the settings, or a built-in file that has moved (a
+// portable OBS opened by an installed one). It keeps its other settings; a
+// distort's amount is rewritten for the new shader, which also repairs a
+// stock VHS filter saved with noiseQuality 0 (it divides by it: all black).
+void followShaderPath(int ch, obs_source_t *f, const std::string &path, bool distort)
+{
+	if (!f || path.empty()) {
+		return;
+	}
+	OBSDataAutoRelease settings = obs_source_get_settings(f);
+	const bool moved = path != obs_data_get_string(settings, "shader_file_name");
+	const bool threshold = shaderHasThreshold(path);
+	const bool broken = distort && !threshold && obs_data_get_double(settings, "noiseQuality") < 1.0;
+	if (!moved && !broken) {
+		return;
+	}
+	OBSDataAutoRelease changes = obs_data_create();
+	obs_data_set_string(changes, "shader_file_name", path.c_str());
+	if (distort) {
+		setDistortSettings(changes, std::clamp(distortAmountOf(f), 0.0, 100.0), threshold);
+	}
+	obs_source_update(f, changes);
+	if (moved) {
+		blog(LOG_INFO, "[projection-mapping] mixer: CH %d %s now uses %s", ch, obs_source_get_name(f),
+		     path.c_str());
+	}
+}
+
 } // namespace
 
 ChannelManager::ChannelManager(QObject *parent)
@@ -477,6 +584,7 @@ void ChannelManager::detach()
 void ChannelManager::resetForCollectionChange()
 {
 	++generation_;
+	cancelPendingLoads();
 	saveTimer_->stop();
 	detach();
 	state_ = MixerState{};
@@ -487,6 +595,7 @@ void ChannelManager::resetForCollectionChange()
 void ChannelManager::shutdown()
 {
 	++generation_;
+	cancelPendingLoads();
 	saveTimer_->stop();
 	canvasTimer_->stop();
 	detach();
@@ -506,14 +615,36 @@ bool ChannelManager::shaderFilterAvailable() const
 	return obs_source_get_display_name(kShaderFilterId) != nullptr;
 }
 
+std::string ChannelManager::gridShaderPath() const
+{
+	if (!state_.settings.gridShader.empty()) {
+		return state_.settings.gridShader;
+	}
+	return moduleDataPath("shaders/repeat-grid.shader").toStdString();
+}
+
+std::string ChannelManager::distortShaderPath() const
+{
+	if (!state_.settings.distortShader.empty()) {
+		return state_.settings.distortShader;
+	}
+	obs_module_t *shaderFilter = obs_get_module("obs-shaderfilter");
+	char *path = shaderFilter ? obs_find_module_file(shaderFilter, "examples/VHS.shader") : nullptr;
+	std::string result = path ? path : "";
+	bfree(path);
+	return result;
+}
+
 bool ChannelManager::gridShaderFound() const
 {
-	return QFileInfo::exists(QString::fromStdString(state_.settings.gridShader));
+	const std::string path = gridShaderPath();
+	return !path.empty() && QFileInfo::exists(QString::fromStdString(path));
 }
 
 bool ChannelManager::distortShaderFound() const
 {
-	return QFileInfo::exists(QString::fromStdString(state_.settings.distortShader));
+	const std::string path = distortShaderPath();
+	return !path.empty() && QFileInfo::exists(QString::fromStdString(path));
 }
 
 void ChannelManager::ensureStructure()
@@ -547,18 +678,21 @@ void ChannelManager::ensureChannel(int ch)
 		if (gridShaderFound()) {
 			OBSDataAutoRelease s = obs_data_create();
 			obs_data_set_bool(s, "from_file", true);
-			obs_data_set_string(s, "shader_file_name", state_.settings.gridShader.c_str());
+			obs_data_set_string(s, "shader_file_name", gridShaderPath().c_str());
 			obs_data_set_int(s, "gridWidth", 2);
 			obs_data_set_int(s, "gridHeight", 2);
 			grid = ensureFilter(fx, kGridFilter, kShaderFilterId, s, false);
+			followShaderPath(ch, grid, gridShaderPath(), false);
 		}
 		if (distortShaderFound()) {
 			OBSDataAutoRelease s = obs_data_create();
 			obs_data_set_bool(s, "from_file", true);
-			obs_data_set_string(s, "shader_file_name", state_.settings.distortShader.c_str());
-			obs_data_set_double(s, "threshold", 0.0);
+			const std::string path = distortShaderPath();
+			obs_data_set_string(s, "shader_file_name", path.c_str());
+			setDistortSettings(s, 0.0, shaderHasThreshold(path));
 			obs_data_set_double(s, "Alpha_Percentage", 100.0);
 			distort = ensureFilter(fx, kDistortFilter, kShaderFilterId, s, false);
+			followShaderPath(ch, distort, path, true);
 		}
 	}
 	size_t position = 0;
@@ -661,6 +795,34 @@ void ChannelManager::ensureMaster()
 	obs_data_set_double(full, "opacity", state_.masterLevel);
 	OBSSourceAutoRelease master = ensureFilter(mix, kMasterFilter, kColorFilterId, full, true);
 	placeFilter(mix, master, 0, true);
+
+	// Shader blend modes: innermost, so Master fades the finished mix. It
+	// does nothing (and costs nothing) until a channel uses one.
+	OBSDataAutoRelease none = obs_data_create();
+	OBSSourceAutoRelease compositor = ensureFilter(mix, kCompositorFilter, mixer::kCompositorFilterId, none, true);
+	placeFilter(mix, compositor, 0);
+}
+
+OBSSourceAutoRelease ChannelManager::compositorFilter() const
+{
+	OBSSourceAutoRelease mix = mixSource();
+	return mix ? OBSSourceAutoRelease(obs_source_get_filter_by_name(mix, kCompositorFilter))
+		   : OBSSourceAutoRelease();
+}
+
+std::string ChannelManager::blendOf(int ch) const
+{
+	obs_sceneitem_t *item = mixItem(ch);
+	if (!item) {
+		return "normal";
+	}
+	OBSSourceAutoRelease compositor = compositorFilter();
+	const std::string shader = mixer::compositorBlend(compositor, channelSceneName(ch).c_str());
+	// A mode set on the item itself wins, as in the compositor.
+	if (blend::isShader(shader) && obs_sceneitem_get_blending_mode(item) == OBS_BLEND_NORMAL) {
+		return shader;
+	}
+	return blendName(obs_sceneitem_get_blending_mode(item));
 }
 
 void ChannelManager::applyHiddenChannels()
@@ -1087,7 +1249,7 @@ ChannelControls ChannelManager::controls(int ch) const
 	c.distortAvailable = shaders && distort;
 	if (distort) {
 		c.distortEnabled = obs_source_enabled(distort);
-		c.distortAmount = settingDouble(distort, "threshold", 0.0);
+		c.distortAmount = distortAmountOf(distort);
 	}
 	OBSSourceAutoRelease key = keyFilter(ch);
 	c.keyAvailable = key;
@@ -1104,7 +1266,7 @@ ChannelControls ChannelManager::controls(int ch) const
 	if (obs_sceneitem_t *item = mixItem(ch)) {
 		c.inMix = true;
 		c.visible = obs_sceneitem_visible(item);
-		c.blend = blendName(obs_sceneitem_get_blending_mode(item));
+		c.blend = blendOf(ch);
 	}
 	return c;
 }
@@ -1114,6 +1276,8 @@ void ChannelManager::assign(int ch, const std::string &uuid)
 	if (!state_.configured || ch < 1 || ch > shownCount()) {
 		return;
 	}
+	// Loaded now: a load waiting for its boundary is overtaken.
+	cancelPendingLoad(ch);
 	finishPendingSwap(ch);
 	if (state_.channels[(size_t)ch - 1].sourceUuid == uuid && (uuid.empty() || loadedItem(ch))) {
 		return;
@@ -1223,7 +1387,147 @@ void ChannelManager::finishPendingSwap(int ch)
 
 void ChannelManager::clearChannel(int ch)
 {
+	cancelPendingLoad(ch);
 	assign(ch, {});
+}
+
+// --- Quantized loads ---------------------------------------------------------
+
+namespace {
+
+// A pre-rolled clip shows within this long or is loaded as it is.
+constexpr uint64_t kPrerollTimeoutNs = 3'000'000'000ull;
+constexpr int kReadyPollMs = 10;
+
+bool isClipSource(obs_source_t *source)
+{
+	const char *id = source ? obs_source_get_unversioned_id(source) : nullptr;
+	return id && std::strcmp(id, kClipSourceId) == 0;
+}
+
+bool clipReady(obs_source_t *source)
+{
+	calldata_t data;
+	calldata_init(&data);
+	bool ready = true; // a clip without the proc: nothing to wait for
+	if (proc_handler_call(obs_source_get_proc_handler(source), "is_ready", &data)) {
+		ready = calldata_bool(&data, "ready");
+	}
+	calldata_free(&data);
+	return ready;
+}
+
+} // namespace
+
+void ChannelManager::load(int ch, const std::string &uuid)
+{
+	if (!state_.configured || ch < 1 || ch > shownCount()) {
+		return;
+	}
+	cancelPendingLoad(ch);
+	if (state_.channels[(size_t)ch - 1].sourceUuid == uuid && (uuid.empty() || loadedItem(ch))) {
+		return;
+	}
+	OBSSourceAutoRelease source = uuid.empty() ? nullptr : obs_get_source_by_uuid(uuid.c_str());
+	tempo::Service *tempo = tempo::Service::instance();
+	const tempo::Service::LaunchPoint launch = tempo ? tempo->nextLaunch() : tempo::Service::LaunchPoint{};
+
+	PendingLoad pending;
+	pending.uuid = uuid;
+	pending.dueNs = launch.ns ? launch.ns : os_gettime_ns();
+	// On air, or seen in another channel (even one only in the studio
+	// preview or a lane preview), a clip is left alone: a relaunch would
+	// jump it there.
+	const bool seenElsewhere = source && obs_source_showing(source) && !channelsWithSource(uuid).empty();
+	if (source && isClipSource(source) && !obs_source_active(source) && !seenElsewhere) {
+		// Showing opens the clip's frames now, so it is playing from the
+		// boundary on.
+		obs_source_inc_showing(source);
+		pending.preroll = source.Get();
+		if (tempo) {
+			calldata_t data;
+			calldata_init(&data);
+			calldata_set_float(&data, "beat", launch.beat);
+			proc_handler_call(obs_source_get_proc_handler(source), "launch_at", &data);
+			calldata_free(&data);
+		}
+	} else if (launch.ms <= 0) {
+		assign(ch, uuid);
+		return;
+	}
+
+	pending.timer = new QTimer(this);
+	pending.timer->setSingleShot(true);
+	pending.timer->setTimerType(Qt::PreciseTimer);
+	const unsigned generation = generation_;
+	connect(pending.timer, &QTimer::timeout, this, [this, ch, generation] {
+		if (generation == generation_) {
+			checkPendingLoad(ch);
+		}
+	});
+	pending.timer->start(std::max(0, launch.ms));
+	pendingLoads_[ch] = std::move(pending);
+	emit pendingLoadsChanged();
+}
+
+void ChannelManager::checkPendingLoad(int ch)
+{
+	auto it = pendingLoads_.find(ch);
+	if (it == pendingLoads_.end()) {
+		return;
+	}
+	PendingLoad &pending = it->second;
+	const uint64_t now = os_gettime_ns();
+	if (now + 2'000'000ull < pending.dueNs) {
+		// The timer woke early (it counts milliseconds).
+		pending.timer->start((int)((pending.dueNs - now) / 1'000'000ull));
+		return;
+	}
+	if (pending.preroll && !clipReady(pending.preroll) && now < pending.dueNs + kPrerollTimeoutNs) {
+		pending.timer->start(kReadyPollMs);
+		return;
+	}
+	const std::string uuid = pending.uuid;
+	OBSSource preroll = pending.preroll;
+	pending.timer->deleteLater();
+	pendingLoads_.erase(it);
+	assign(ch, uuid);
+	// Released after the swap, so a clip shown by the channel never hides
+	// in between.
+	if (preroll) {
+		obs_source_dec_showing(preroll);
+	}
+	emit pendingLoadsChanged();
+}
+
+void ChannelManager::cancelPendingLoad(int ch)
+{
+	auto it = pendingLoads_.find(ch);
+	if (it == pendingLoads_.end()) {
+		return;
+	}
+	if (it->second.preroll) {
+		obs_source_dec_showing(it->second.preroll);
+	}
+	delete it->second.timer;
+	pendingLoads_.erase(it);
+	emit pendingLoadsChanged();
+}
+
+void ChannelManager::cancelPendingLoads()
+{
+	while (!pendingLoads_.empty()) {
+		cancelPendingLoad(pendingLoads_.begin()->first);
+	}
+}
+
+std::map<int, std::string> ChannelManager::pendingLoads() const
+{
+	std::map<int, std::string> loads;
+	for (const auto &[ch, pending] : pendingLoads_) {
+		loads[ch] = pending.uuid;
+	}
+	return loads;
 }
 
 void ChannelManager::setOpacity(int ch, double opacity)
@@ -1276,7 +1580,14 @@ void ChannelManager::setDistortEnabled(int ch, bool enabled)
 void ChannelManager::setDistortAmount(int ch, double amount)
 {
 	OBSSourceAutoRelease f = filter(ch, kDistortFilter);
-	updateFilter(f, "threshold", std::clamp(amount, 0.0, 100.0));
+	if (!f) {
+		return;
+	}
+	OBSDataAutoRelease settings = obs_source_get_settings(f);
+	OBSDataAutoRelease changes = obs_data_create();
+	setDistortSettings(changes, std::clamp(amount, 0.0, 100.0),
+			   shaderHasThreshold(obs_data_get_string(settings, "shader_file_name")));
+	obs_source_update(f, changes);
 }
 
 void ChannelManager::setKeyEnabled(int ch, bool enabled)
@@ -1328,10 +1639,16 @@ void ChannelManager::setKeySpill(int ch, int value)
 	updateFilter(f, "spill", std::clamp(value, 1, 1000), true);
 }
 
-void ChannelManager::setBlend(int ch, const std::string &blend)
+void ChannelManager::setBlend(int ch, const std::string &mode)
 {
 	if (obs_sceneitem_t *item = mixItem(ch)) {
-		obs_sceneitem_set_blending_mode(item, blendType(blend));
+		// A shader mode lives in the compositor; the scene item stays
+		// Normal, which is also what a collection opened without the
+		// plugin shows. Unknown names (a newer version's) are Normal.
+		const bool shader = blend::isShader(mode);
+		OBSSourceAutoRelease compositor = compositorFilter();
+		mixer::setCompositorBlend(compositor, channelSceneName(ch).c_str(), shader ? mode.c_str() : "");
+		obs_sceneitem_set_blending_mode(item, shader ? OBS_BLEND_NORMAL : blendType(mode));
 		emit controlsChanged();
 	}
 }
@@ -1602,6 +1919,49 @@ OBSSource ChannelManager::createSource(const char *type, const std::string &name
 	return source.Get();
 }
 
+QString ChannelManager::clipFile(obs_source_t *source)
+{
+	if (!isClipSource(source)) {
+		return {};
+	}
+	OBSDataAutoRelease settings = obs_source_get_settings(source);
+	const char *file = obs_data_get_string(settings, "file");
+	return file && *file ? QFileInfo(QString::fromUtf8(file)).absoluteFilePath() : QString();
+}
+
+OBSSource ChannelManager::clipSourceFor(const QString &path) const
+{
+	const QString wanted = QFileInfo(path).absoluteFilePath();
+#if defined(_WIN32) || defined(__APPLE__)
+	const Qt::CaseSensitivity cs = Qt::CaseInsensitive;
+#else
+	const Qt::CaseSensitivity cs = Qt::CaseSensitive;
+#endif
+	for (const OBSSource &source : librarySources()) {
+		const QString file = clipFile(source);
+		if (!file.isEmpty() && file.compare(wanted, cs) == 0) {
+			return source;
+		}
+	}
+	return nullptr;
+}
+
+OBSSource ChannelManager::createClipSource(const QString &path)
+{
+	if (!state_.configured) {
+		return nullptr;
+	}
+	OBSDataAutoRelease settings = obs_data_create();
+	obs_data_set_string(settings, "file", QFileInfo(path).absoluteFilePath().toUtf8().constData());
+	const std::string name = uniqueSourceName(QFileInfo(path).completeBaseName().toStdString());
+	OBSSourceAutoRelease source = obs_source_create(kClipSourceId, name.c_str(), settings, nullptr);
+	if (!source) {
+		return nullptr;
+	}
+	addToLibrary(source);
+	return source.Get();
+}
+
 ChannelManager::LibraryRemoval ChannelManager::checkRemoval(const std::string &uuid) const
 {
 	LibraryRemoval removal;
@@ -1714,7 +2074,10 @@ std::vector<MasterFilter> ChannelManager::masterFilters() const
 		mix,
 		[](obs_source_t *, obs_source_t *f, void *param) {
 			const char *name = obs_source_get_name(f);
-			if (strcmp(name, kMasterFilter) == 0) {
+			// The master fader is its own control; the compositor is plumbing,
+			// and a checkbox for it would silently turn off every shader blend.
+			if (strcmp(name, kMasterFilter) == 0 ||
+			    strcmp(obs_source_get_unversioned_id(f), mixer::kCompositorFilterId) == 0) {
 				return;
 			}
 			MasterFilter m;
@@ -1859,7 +2222,7 @@ ChannelSnapshot ChannelManager::captureChannel(int ch) const
 	ChannelSnapshot s;
 	s.sourceUuid = state_.channels[(size_t)ch - 1].sourceUuid;
 	if (obs_sceneitem_t *item = mixItem(ch)) {
-		s.blendMode = blendName(obs_sceneitem_get_blending_mode(item));
+		s.blendMode = blendOf(ch);
 		s.visible = obs_sceneitem_visible(item);
 	}
 	OBSSourceAutoRelease color = filter(ch, kColorFilter);
@@ -1929,6 +2292,37 @@ void ChannelManager::stepSnapshot(int direction)
 }
 
 void ChannelManager::recallSnapshot(int index)
+{
+	if (!state_.configured || index < 0 || index >= (int)state_.snapshots.size()) {
+		return;
+	}
+	const tempo::Service *tempo = tempo::Service::instance();
+	const int wait = tempo ? tempo->msUntilLaunch() : 0;
+	if (wait <= 0) {
+		if (launchTimer_) {
+			launchTimer_->stop();
+		}
+		recallSnapshotNow(index);
+		return;
+	}
+	if (!launchTimer_) {
+		launchTimer_ = new QTimer(this);
+		launchTimer_->setSingleShot(true);
+		launchTimer_->setTimerType(Qt::PreciseTimer);
+		connect(launchTimer_, &QTimer::timeout, this, [this] {
+			if (pendingSnapshot_ >= 0 && pendingSnapshot_ < (int)state_.snapshots.size()) {
+				recallSnapshotNow(pendingSnapshot_);
+			}
+			pendingSnapshot_ = -1;
+		});
+	}
+	// Stepping counts from the waiting snapshot.
+	lastSnapshot_ = index;
+	pendingSnapshot_ = index;
+	launchTimer_->start(wait);
+}
+
+void ChannelManager::recallSnapshotNow(int index)
 {
 	if (!state_.configured || index < 0 || index >= (int)state_.snapshots.size()) {
 		return;

@@ -101,6 +101,11 @@ enum class Param {
 	PreviousSnapshot,
 	BankUp,
 	BankDown,
+	// Tempo
+	TempoTap,
+	TempoResync,
+	TempoNudgeBack,
+	TempoNudgeForward,
 };
 
 enum class ParamKind {

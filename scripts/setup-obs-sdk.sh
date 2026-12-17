@@ -8,21 +8,25 @@
 # prefix paths in .deps/prefix-path.txt, which CMakeLists.txt picks up, so
 # `cmake --preset macos` works without a full OBS build.
 #
-# Rerunning it is a no-op once the SDK matches buildspec.json.
+# Rerunning it is a no-op once the SDK matches buildspec.json. --buildspec
+# names another spec file, such as ci/buildspec-obs33.json, to build the SDK
+# of a different OBS release.
 #
-# Usage: scripts/setup-obs-sdk.sh [--arch arm64|x86_64] [--deps-dir DIR] [--configuration RelWithDebInfo]
+# Usage: scripts/setup-obs-sdk.sh [--arch arm64|x86_64] [--deps-dir DIR] [--configuration RelWithDebInfo] [--buildspec FILE]
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 deps_dir="$root/.deps"
 configuration="RelWithDebInfo"
 arch="$(uname -m)"
+buildspec="$root/buildspec.json"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --arch) arch="$2"; shift 2 ;;
         --deps-dir) deps_dir="$2"; shift 2 ;;
         --configuration) configuration="$2"; shift 2 ;;
+        --buildspec) buildspec="$2"; shift 2 ;;
         *) echo "Unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -51,9 +55,9 @@ for key in sys.argv[3:]:
 print(dep)' "$presets" "$@"
 }
 
-version="$(json "$root/buildspec.json" obs-studio version)"
-commit="$(json "$root/buildspec.json" obs-studio commit)"
-repository="$(json "$root/buildspec.json" obs-studio repository)"
+version="$(json "$buildspec" obs-studio version)"
+commit="$(json "$buildspec" obs-studio commit)"
+repository="$(json "$buildspec" obs-studio repository)"
 
 mkdir -p "$deps_dir"
 deps_dir="$(cd "$deps_dir" && pwd)"

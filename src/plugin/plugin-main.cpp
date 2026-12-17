@@ -1,12 +1,20 @@
+#include "plugin/audio/audio-feed.hpp"
 #include "plugin/control-dock.hpp"
 #include "plugin/dock-layouts.hpp"
 #include "plugin/layout-store.hpp"
 #include "plugin/mapping-controller.hpp"
 #include "plugin/renderer.hpp"
 #include "plugin/mixer/channel-manager.hpp"
+#include "plugin/mixer/compositor-filter.hpp"
 #include "plugin/mixer/mixer-dock.hpp"
 #include "plugin/mixer/mixer-store.hpp"
 #include "plugin/midi/midi-router.hpp"
+#include "plugin/tempo/beat-modulate-filter.hpp"
+#include "plugin/tempo/tempo-dock.hpp"
+#include "plugin/tempo/tempo-service.hpp"
+#include "plugin/clip/clip-source.hpp"
+#include "plugin/visualizer/milkdrop-source.hpp"
+#include "plugin/visualizer/preset-browser-dock.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-hotkey.h>
@@ -49,6 +57,7 @@ constexpr int kSnapshotHotkeys = 8;
 // pointer.
 QPointer<pm::MappingController> controller;
 QPointer<pm::ChannelManager> mixer;
+QPointer<pm::MixerDock> mixerDock;
 QPointer<pm::MidiRouter> midiRouter;
 
 // Global hotkeys. Output windows are frameless, topmost and hide the
@@ -232,6 +241,13 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
 		pm::showSplitDocksOnce(static_cast<QMainWindow *>(obs_frontend_get_main_window()));
 		break;
+	case OBS_FRONTEND_EVENT_SCRIPTING_SHUTDOWN:
+		// The first event of OBS closing, just before it clears the scene
+		// collection: keep the VJ panels from flashing their setup page.
+		if (mixerDock) {
+			mixerDock->freezeForExit();
+		}
+		break;
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
 		controller->resetForCollectionChange();
 		if (mixer) {
@@ -249,6 +265,11 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		if (mixer) {
 			mixer->shutdown();
 		}
+		pm::viz::shutdownPresetBrowser();
+		pm::viz::shutdownMilkdrop();
+		pm::tempo::Service::shutdown();
+		// Line-in capture sources go while libobs still has its sources.
+		pm::audio::Feed::shutdownAll();
 		pm::render::shutdown();
 		obs_frontend_remove_save_callback(onSave, nullptr);
 		for (Hotkey &hotkey : hotkeys) {
@@ -287,6 +308,12 @@ bool obs_module_load(void)
 		return false;
 	}
 
+	pm::tempo::Service::startup();
+	pm::tempo::registerBeatModulateFilter();
+	pm::mixer::registerCompositorFilter();
+	pm::clip::registerSource();
+	pm::viz::registerMilkdropSource();
+
 	auto *mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	controller = new pm::MappingController(mainWindow);
 
@@ -296,7 +323,7 @@ bool obs_module_load(void)
 	mixer = new pm::ChannelManager(mainWindow);
 	midiRouter = new pm::MidiRouter(mixer, mainWindow);
 	midiRouter->load();
-	auto *mixerDock = new pm::MixerDock(mixer, midiRouter, mainWindow);
+	mixerDock = new pm::MixerDock(mixer, midiRouter, mainWindow);
 	// A dock OBS refuses (its id taken) is not OBS's to delete; the panels
 	// would otherwise live on, holding their sources as showing.
 	QWidget *libraryPanel = mixerDock->libraryPanel();
@@ -318,6 +345,19 @@ bool obs_module_load(void)
 				 [mainWindow] { pm::resetVjLayout(mainWindow); });
 		QObject::connect(mixerDock, &pm::MixerDock::panelsRequested, mainWindow,
 				 [mainWindow] { pm::showSplitDocks(mainWindow); });
+	}
+
+	auto *tempoDock = new pm::tempo::TempoDock(mainWindow);
+	if (!obs_frontend_add_dock_by_id("pm-tempo", "Tempo", tempoDock)) {
+		blog(LOG_ERROR, "[projection-mapping] could not add the Tempo dock");
+		delete tempoDock;
+	}
+	pm::tempo::addTempoStatusBar(mainWindow);
+
+	QWidget *presetDock = pm::viz::createPresetBrowserDock(mainWindow);
+	if (!obs_frontend_add_dock_by_id("pm-milkdrop-presets", "MilkDrop Presets", presetDock)) {
+		blog(LOG_ERROR, "[projection-mapping] could not add the MilkDrop Presets dock");
+		delete presetDock;
 	}
 
 	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("Projection Mapping Editor"));
@@ -350,5 +390,9 @@ void obs_module_unload(void)
 {
 	// Normally already done on OBS_FRONTEND_EVENT_EXIT; harmless if not
 	// (render::shutdown is idempotent and a no-op without graphics).
+	pm::tempo::Service::shutdown();
+	pm::audio::Feed::shutdownAll();
 	pm::render::shutdown();
+	pm::clip::shutdownSources();
+	pm::viz::unloadMilkdrop();
 }

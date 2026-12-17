@@ -1,9 +1,11 @@
 // Standalone tests for the VJ mixer core (no OBS, no framework).
 
+#include "core/blend.hpp"
 #include "core/mixer.hpp"
 
 #include <cmath>
 #include <cstdio>
+#include <string>
 
 using namespace pm;
 
@@ -192,8 +194,45 @@ static void testNamesAndHints()
 	CHECK(hardwareHint(7) == "mouse only");
 }
 
+static void testBlendTable()
+{
+	CHECK(blend::find("normal") && blend::find("normal")->shaderMode == 0);
+	CHECK(blend::find("multiply") && !blend::isShader("multiply"));
+	CHECK(blend::isShader("overlay") && blend::isShader("luma_key"));
+	CHECK(!blend::find("not-a-mode"));
+	// Keys and shader ids are unique, and shader ids are 1..n in order.
+	int expected = 1;
+	for (int i = 0; i < blend::kModeCount; ++i) {
+		for (int j = i + 1; j < blend::kModeCount; ++j) {
+			CHECK(std::string_view(blend::kModes[i].key) != blend::kModes[j].key);
+		}
+		if (blend::kModes[i].shaderMode != 0) {
+			CHECK(blend::kModes[i].shaderMode == expected++);
+		}
+	}
+}
+
+static void testLibraryGroups()
+{
+	CHECK(classifyLibrarySource("scene", SourceIcon::Unknown, true) == LibraryGroup::Scenes);
+	CHECK(classifyLibrarySource("pm_clip_source", SourceIcon::Media, false) == LibraryGroup::Clips);
+	CHECK(classifyLibrarySource("ffmpeg_source", SourceIcon::Media, false) == LibraryGroup::Clips);
+	CHECK(classifyLibrarySource("dshow_input", SourceIcon::Camera, false) == LibraryGroup::Captures);
+	CHECK(classifyLibrarySource("monitor_capture", SourceIcon::DesktopCapture, false) == LibraryGroup::Captures);
+	CHECK(classifyLibrarySource("ndi_source", SourceIcon::Unknown, false) == LibraryGroup::Captures);
+	CHECK(classifyLibrarySource("spout_capture", SourceIcon::Unknown, false) == LibraryGroup::Captures);
+	CHECK(classifyLibrarySource("browser_source", SourceIcon::Browser, false) == LibraryGroup::Generative);
+	CHECK(classifyLibrarySource("pm_milkdrop_source", SourceIcon::Unknown, false) == LibraryGroup::Generative);
+	CHECK(classifyLibrarySource("shadertastic_source", SourceIcon::Custom, false) == LibraryGroup::Generative);
+	CHECK(classifyLibrarySource("text_gdiplus", SourceIcon::Text, false) == LibraryGroup::Other);
+	CHECK(classifyLibrarySource("color_source", SourceIcon::Color, false) == LibraryGroup::Other);
+	CHECK(classifyLibrarySource("image_source", SourceIcon::Image, false) == LibraryGroup::Other);
+	CHECK(std::string(libraryGroupKey(LibraryGroup::Generative)) == "generative");
+}
+
 int main()
 {
+	testBlendTable();
 	testAssignAndClear();
 	testChannelCountKeepsExtraChannels();
 	testPlacementRoundTrip();
@@ -202,6 +241,7 @@ int main()
 	testSaveSnapshotOverwritesByName();
 	testRecallPlanSkipsUnchangedAndMissing();
 	testNamesAndHints();
+	testLibraryGroups();
 
 	if (failures) {
 		std::printf("%d check(s) failed\n", failures);
