@@ -84,12 +84,29 @@ the same as native Normal rather than "correct".
 
 ### Verification
 
-Opaque gradient layers vs a numpy implementation of the W3C formulas, as
-read back from the running OBS (8-bit): max error about 1 for overlay, soft,
-hard, linear light, pin, difference, exclusion, divide, hue, colour,
-luminosity (2-4 for saturation and luma key); isolated boundary pixels
-differ at the discontinuities of hard mix, vivid light, dodge and burn.
-Stencil and silhouette are exact; luma mask's alpha equals the layer luma.
+Read back from a running OBS 32.2.2 (8-bit, 2048x1536), against a numpy
+implementation of the W3C formulas.
+
+- Plain image layers (no filters on the source): overlay, soft, hard, linear
+  light, pin, difference, exclusion, divide, hue, colour and luminosity
+  within about 1 level; saturation and luma key within 2-4; isolated boundary
+  pixels differ at the discontinuities of hard mix, vivid light, dodge and
+  burn. Stencil and silhouette are exact; luma mask's alpha equals the layer
+  luma.
+- Real mixer channels (Opacity filters on, a stretched 1920x1080 source that
+  carries its own filters, including a third-party shader filter that is not
+  sRGB-aware): overlay max 1.1, difference max 1.0, soft light max 1.0 levels
+  over the opaque pixels. With no backdrop, overlay, soft light and
+  difference reproduce the channel exactly (max difference 0 against
+  native rendering).
+
+An earlier version of this note claimed "about 1" from plain images only.
+That check missed a bug: the compositor forced framebuffer sRGB on while
+rendering the channels, but OBS leaves it off during scene rendering and
+switches it on only around its own draws. Sources whose filters are not
+sRGB-aware write raw encoded values and relied on that, so they came out
+encoded twice (brighter, with a content-dependent scale factor). Framebuffer
+sRGB is now enabled only around the compositor's own passes.
 
 ## 2. Layer stacks (design)
 

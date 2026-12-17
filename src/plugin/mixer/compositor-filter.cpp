@@ -204,6 +204,14 @@ bool isIdentity(const matrix4 &m)
 	return true;
 }
 
+// Framebuffer sRGB on for our own draws (sampled textures are read through
+// their sRGB views), restored afterwards.
+struct SrgbDraw {
+	bool previous = gs_framebuffer_srgb_enabled();
+	SrgbDraw() { gs_enable_framebuffer_srgb(true); }
+	~SrgbDraw() { gs_enable_framebuffer_srgb(previous); }
+};
+
 void clearTarget()
 {
 	vec4 clear;
@@ -215,6 +223,7 @@ void clearTarget()
 // "Draw" technique with the current blend state, under `transform`.
 void drawTexture(Compositor *c, gs_texture_t *tex, uint32_t w, uint32_t h, const matrix4 *transform)
 {
+	SrgbDraw srgb;
 	gs_effect_set_texture_srgb(c->imageParam, tex);
 	if (transform) {
 		gs_matrix_push();
@@ -308,8 +317,11 @@ void render(void *data, gs_effect_t *)
 		c->placed = gs_texrender_create(format, GS_ZS_NONE);
 	}
 
-	const bool framebufferSrgb = gs_framebuffer_srgb_enabled();
-	gs_enable_framebuffer_srgb(true);
+	// OBS leaves framebuffer sRGB off while it renders scenes and switches it
+	// on only around its own draws, so sources render the way they do natively.
+	// Forcing it on here made sources that write raw encoded values (filters
+	// that are not sRGB-aware) get encoded twice. We switch it on only for
+	// our own passes (see SrgbDraw).
 	gs_blend_state_push();
 
 	int cur = 0;
@@ -321,7 +333,6 @@ void render(void *data, gs_effect_t *)
 
 	if (!ok) {
 		gs_blend_state_pop();
-		gs_enable_framebuffer_srgb(framebufferSrgb);
 		for (Layer &l : layers) {
 			obs_source_release(l.source);
 		}
@@ -378,6 +389,7 @@ void render(void *data, gs_effect_t *)
 		clearTarget();
 		gs_blend_function_separate(GS_BLEND_ONE, GS_BLEND_ZERO, GS_BLEND_ONE, GS_BLEND_ZERO);
 		gs_blend_op(GS_BLEND_OP_ADD);
+		SrgbDraw srgb;
 		gs_effect_set_texture_srgb(c->backdropParam, gs_texrender_get_texture(c->accum[cur]));
 		gs_effect_set_texture_srgb(c->layerParam, flat);
 		gs_effect_set_int(c->modeParam, layer.shaderMode);
@@ -402,7 +414,6 @@ void render(void *data, gs_effect_t *)
 		drawTexture(c, result, cx, cy, nullptr);
 	}
 	gs_blend_state_pop();
-	gs_enable_framebuffer_srgb(framebufferSrgb);
 
 	for (Layer &l : layers) {
 		obs_source_release(l.source);

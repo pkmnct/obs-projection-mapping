@@ -1752,7 +1752,10 @@ std::vector<MasterFilter> ChannelManager::masterFilters() const
 		mix,
 		[](obs_source_t *, obs_source_t *f, void *param) {
 			const char *name = obs_source_get_name(f);
-			if (strcmp(name, kMasterFilter) == 0) {
+			// The master fader is its own control; the compositor is plumbing,
+			// and a checkbox for it would silently turn off every shader blend.
+			if (strcmp(name, kMasterFilter) == 0 ||
+			    strcmp(obs_source_get_unversioned_id(f), mixer::kCompositorFilterId) == 0) {
 				return;
 			}
 			MasterFilter m;
