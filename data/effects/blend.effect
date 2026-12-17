@@ -1,0 +1,308 @@
+// VJ Compositor blend effect: one pass composites a layer over the backdrop
+// with a Photoshop / W3C compositing blend mode.
+//
+// Colour handling. OBS 32 composites in linear light (8-bit scenes use sRGB
+// texture and render-target views, so shaders see and write linear values)
+// and keeps premultiplied alpha in scene textures. Both textures here are
+// premultiplied and linear. The blend function itself is evaluated on
+// gamma-encoded (sRGB) colour by default, which is what Photoshop, Resolume
+// and the W3C spec do (an overlay of mid-grey over a photo looks as people
+// expect); "linear" evaluates it on linear light instead. The result is mixed
+// back with the W3C formula in the canvas's own (linear) space:
+//
+//   Co = Cs*(1-ab) + Cb*(1-as) + as*ab*B(Cb', Cs')      (premultiplied)
+//   ao = as + ab - as*ab
+//
+// where Cs', Cb' are the unpremultiplied colours and B the blend function.
+
+uniform float4x4 ViewProj;
+uniform texture2d backdrop;
+uniform texture2d layer;
+uniform texture2d image;
+
+uniform int mode;
+uniform float key_threshold;
+uniform float key_softness;
+uniform bool use_gamma;   // evaluate blend functions on sRGB-encoded colour
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertInOut {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+	VertInOut vert_out;
+	vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = vert_in.uv;
+	return vert_out;
+}
+
+// --- transfer functions ---------------------------------------------------
+
+float3 to_gamma(float3 c)
+{
+	c = saturate(c);
+	float3 lo = c * 12.92;
+	float3 hi = 1.055 * pow(max(c, float3(0.0031308, 0.0031308, 0.0031308)), float3(1.0 / 2.4, 1.0 / 2.4, 1.0 / 2.4)) - 0.055;
+	return float3(c.r <= 0.0031308 ? lo.r : hi.r, c.g <= 0.0031308 ? lo.g : hi.g, c.b <= 0.0031308 ? lo.b : hi.b);
+}
+
+float3 to_linear(float3 c)
+{
+	c = saturate(c);
+	float3 lo = c / 12.92;
+	float3 hi = pow((max(c, float3(0.04045, 0.04045, 0.04045)) + 0.055) / 1.055, float3(2.4, 2.4, 2.4));
+	return float3(c.r <= 0.04045 ? lo.r : hi.r, c.g <= 0.04045 ? lo.g : hi.g, c.b <= 0.04045 ? lo.b : hi.b);
+}
+
+// --- separable blend functions (per channel, cb = backdrop, cs = layer) ----
+
+float3 b_multiply(float3 cb, float3 cs) { return cb * cs; }
+float3 b_screen(float3 cb, float3 cs) { return cb + cs - cb * cs; }
+
+float3 b_hard_light(float3 cb, float3 cs)
+{
+	float3 m = cb * (2.0 * cs);
+	float3 s = b_screen(cb, 2.0 * cs - 1.0);
+	return float3(cs.r <= 0.5 ? m.r : s.r, cs.g <= 0.5 ? m.g : s.g, cs.b <= 0.5 ? m.b : s.b);
+}
+
+float3 b_overlay(float3 cb, float3 cs) { return b_hard_light(cs, cb); }
+
+float soft_d(float x)
+{
+	return x <= 0.25 ? ((16.0 * x - 12.0) * x + 4.0) * x : sqrt(x);
+}
+
+float soft_one(float cb, float cs)
+{
+	if (cs <= 0.5) {
+		return cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
+	}
+	return cb + (2.0 * cs - 1.0) * (soft_d(cb) - cb);
+}
+
+float3 b_soft_light(float3 cb, float3 cs)
+{
+	return float3(soft_one(cb.r, cs.r), soft_one(cb.g, cs.g), soft_one(cb.b, cs.b));
+}
+
+float dodge_one(float cb, float cs)
+{
+	if (cb <= 0.0) {
+		return 0.0;
+	}
+	if (cs >= 1.0) {
+		return 1.0;
+	}
+	return min(1.0, cb / (1.0 - cs));
+}
+
+float burn_one(float cb, float cs)
+{
+	if (cb >= 1.0) {
+		return 1.0;
+	}
+	if (cs <= 0.0) {
+		return 0.0;
+	}
+	return 1.0 - min(1.0, (1.0 - cb) / cs);
+}
+
+float3 b_color_dodge(float3 cb, float3 cs)
+{
+	return float3(dodge_one(cb.r, cs.r), dodge_one(cb.g, cs.g), dodge_one(cb.b, cs.b));
+}
+
+float3 b_color_burn(float3 cb, float3 cs)
+{
+	return float3(burn_one(cb.r, cs.r), burn_one(cb.g, cs.g), burn_one(cb.b, cs.b));
+}
+
+float vivid_one(float cb, float cs)
+{
+	if (cs < 0.5) {
+		return burn_one(cb, 2.0 * cs);
+	}
+	return dodge_one(cb, 2.0 * (cs - 0.5));
+}
+
+float3 b_vivid_light(float3 cb, float3 cs)
+{
+	return float3(vivid_one(cb.r, cs.r), vivid_one(cb.g, cs.g), vivid_one(cb.b, cs.b));
+}
+
+float3 b_linear_light(float3 cb, float3 cs) { return saturate(cb + 2.0 * cs - 1.0); }
+
+float pin_one(float cb, float cs)
+{
+	if (cs < 0.5) {
+		return min(cb, 2.0 * cs);
+	}
+	return max(cb, 2.0 * cs - 1.0);
+}
+
+float3 b_pin_light(float3 cb, float3 cs)
+{
+	return float3(pin_one(cb.r, cs.r), pin_one(cb.g, cs.g), pin_one(cb.b, cs.b));
+}
+
+float3 b_hard_mix(float3 cb, float3 cs)
+{
+	return float3(cb.r + cs.r >= 1.0 ? 1.0 : 0.0, cb.g + cs.g >= 1.0 ? 1.0 : 0.0, cb.b + cs.b >= 1.0 ? 1.0 : 0.0);
+}
+
+float3 b_linear_burn(float3 cb, float3 cs) { return saturate(cb + cs - 1.0); }
+float3 b_difference(float3 cb, float3 cs) { return abs(cb - cs); }
+float3 b_exclusion(float3 cb, float3 cs) { return cb + cs - 2.0 * cb * cs; }
+
+float3 b_divide(float3 cb, float3 cs)
+{
+	return saturate(cb / max(cs, float3(0.00001, 0.00001, 0.00001)));
+}
+
+// --- non-separable (hue, saturation, colour, luminosity) -------------------
+
+float lum(float3 c) { return dot(c, float3(0.3, 0.59, 0.11)); }
+
+float3 clip_color(float3 c)
+{
+	float l = lum(c);
+	float n = min(c.r, min(c.g, c.b));
+	float x = max(c.r, max(c.g, c.b));
+	if (n < 0.0) {
+		c = l + (c - l) * l / max(l - n, 0.00001);
+	}
+	if (x > 1.0) {
+		c = l + (c - l) * (1.0 - l) / max(x - l, 0.00001);
+	}
+	return c;
+}
+
+float3 set_lum(float3 c, float l)
+{
+	float d = l - lum(c);
+	return clip_color(c + d);
+}
+
+float sat(float3 c) { return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)); }
+
+float3 set_sat(float3 c, float s)
+{
+	float mn = min(c.r, min(c.g, c.b));
+	float mx = max(c.r, max(c.g, c.b));
+	float range = mx - mn;
+	if (range <= 0.0) {
+		return float3(0.0, 0.0, 0.0);
+	}
+	return (c - mn) * s / range;
+}
+
+// --- mode ids (keep in step with blend-modes in compositor-filter.cpp) -----
+//  1 overlay        2 soft light     3 hard light     4 vivid light
+//  5 linear light   6 pin light      7 hard mix       8 difference
+//  9 exclusion     10 colour dodge  11 colour burn   12 linear burn
+// 13 divide        14 hue           15 saturation    16 colour
+// 17 luminosity    18 luma key      19 inverse luma key
+// 20 stencil       21 silhouette    22 luma mask
+// Anything else is normal.
+
+float3 blend_function(int m, float3 cb, float3 cs)
+{
+	if (m == 1)  { return b_overlay(cb, cs); }
+	if (m == 2)  { return b_soft_light(cb, cs); }
+	if (m == 3)  { return b_hard_light(cb, cs); }
+	if (m == 4)  { return b_vivid_light(cb, cs); }
+	if (m == 5)  { return b_linear_light(cb, cs); }
+	if (m == 6)  { return b_pin_light(cb, cs); }
+	if (m == 7)  { return b_hard_mix(cb, cs); }
+	if (m == 8)  { return b_difference(cb, cs); }
+	if (m == 9)  { return b_exclusion(cb, cs); }
+	if (m == 10) { return b_color_dodge(cb, cs); }
+	if (m == 11) { return b_color_burn(cb, cs); }
+	if (m == 12) { return b_linear_burn(cb, cs); }
+	if (m == 13) { return b_divide(cb, cs); }
+	if (m == 14) { return set_lum(set_sat(cs, sat(cb)), lum(cb)); }
+	if (m == 15) { return set_lum(set_sat(cb, sat(cs)), lum(cb)); }
+	if (m == 16) { return set_lum(cs, lum(cb)); }
+	if (m == 17) { return set_lum(cb, lum(cs)); }
+	return cs;
+}
+
+float4 PSBlend(VertInOut vert_in) : TARGET
+{
+	float4 b = backdrop.Sample(def_sampler, vert_in.uv);
+	float4 l = layer.Sample(def_sampler, vert_in.uv);
+
+	float ab = b.a;
+	float as_ = l.a;
+
+	float3 cb = ab > 0.0 ? b.rgb / ab : float3(0.0, 0.0, 0.0);
+	float3 cs = as_ > 0.0 ? l.rgb / as_ : float3(0.0, 0.0, 0.0);
+
+	// Alpha modes act on the backdrop and ignore the layer's colour.
+	if (mode == 20) {
+		return b * as_;
+	}
+	if (mode == 21) {
+		return b * (1.0 - as_);
+	}
+
+	float3 eb = use_gamma ? to_gamma(cb) : cb;
+	float3 es = use_gamma ? to_gamma(cs) : cs;
+
+	if (mode == 22) {
+		return b * (lum(es) * as_);
+	}
+
+	// Luma keys fade the layer's own alpha, then composite normally.
+	if (mode == 18 || mode == 19) {
+		float luma = lum(to_gamma(cs));
+		float lo = key_threshold - key_softness * 0.5;
+		float hi = key_threshold + key_softness * 0.5;
+		float k = smoothstep(lo, max(hi, lo + 0.00001), luma);
+		if (mode == 19) {
+			k = 1.0 - k;
+		}
+		return l * k + b * (1.0 - as_ * k);
+	}
+
+	float3 blended = blend_function(mode, eb, es);
+	float3 result = use_gamma ? to_linear(blended) : blended;
+
+	float3 rgb = l.rgb * (1.0 - ab) + b.rgb * (1.0 - as_) + as_ * ab * result;
+	float a = as_ + ab - as_ * ab;
+	return float4(rgb, a);
+}
+
+// Draws the image unchanged; the caller picks the blend state (OBS's own
+// fixed-function item modes) and the transform.
+float4 PSDraw(VertInOut vert_in) : TARGET
+{
+	return image.Sample(def_sampler, vert_in.uv);
+}
+
+technique Blend
+{
+	pass
+	{
+		vertex_shader = VSDefault(vert_in);
+		pixel_shader  = PSBlend(vert_in);
+	}
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(vert_in);
+		pixel_shader  = PSDraw(vert_in);
+	}
+}

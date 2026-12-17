@@ -1,5 +1,6 @@
 // Standalone tests for the VJ mixer core (no OBS, no framework).
 
+#include "core/blend.hpp"
 #include "core/mixer.hpp"
 
 #include <cmath>
@@ -192,8 +193,27 @@ static void testNamesAndHints()
 	CHECK(hardwareHint(7) == "mouse only");
 }
 
+static void testBlendTable()
+{
+	CHECK(blend::find("normal") && blend::find("normal")->shaderMode == 0);
+	CHECK(blend::find("multiply") && !blend::isShader("multiply"));
+	CHECK(blend::isShader("overlay") && blend::isShader("luma_key"));
+	CHECK(!blend::find("not-a-mode"));
+	// Keys and shader ids are unique, and shader ids are 1..n in order.
+	int expected = 1;
+	for (int i = 0; i < blend::kModeCount; ++i) {
+		for (int j = i + 1; j < blend::kModeCount; ++j) {
+			CHECK(std::string_view(blend::kModes[i].key) != blend::kModes[j].key);
+		}
+		if (blend::kModes[i].shaderMode != 0) {
+			CHECK(blend::kModes[i].shaderMode == expected++);
+		}
+	}
+}
+
 int main()
 {
+	testBlendTable();
 	testAssignAndClear();
 	testChannelCountKeepsExtraChannels();
 	testPlacementRoundTrip();

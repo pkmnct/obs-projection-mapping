@@ -1,4 +1,5 @@
 #include "plugin/mixer/mixer-dock.hpp"
+#include "core/blend.hpp"
 #include "plugin/flow-layout.hpp"
 #include "plugin/mixer/channel-manager.hpp"
 #include "plugin/mixer/preview-atlas.hpp"
@@ -6,6 +7,8 @@
 #include "plugin/midi/midi-router.hpp"
 
 #include <obs-frontend-api.h>
+
+#include <cstring>
 
 #include <QApplication>
 #include <QButtonGroup>
@@ -59,8 +62,6 @@ constexpr const char *kSourceMime = "application/x-vj-mixer-source";
 constexpr int kLanePreviewWidth = 320; // atlas box; drawn smaller in the lane
 constexpr QSize kTileBox(160, 120);
 constexpr int kLaneWidth = 200;
-
-const char *const kBlendModes[] = {"normal", "additive", "subtract", "screen", "multiply", "lighten", "darken"};
 
 // OBS stores colours as 0xBBGGRR.
 QColor colorFromObs(uint32_t c)
@@ -635,12 +636,18 @@ public:
 
 		auto *blendRow = new QHBoxLayout;
 		blend_ = new QComboBox;
-		for (const char *mode : kBlendModes) {
-			QString label = QString::fromUtf8(mode);
-			label[0] = label[0].toUpper();
-			blend_->addItem(label, QString::fromUtf8(mode));
+		const char *group = nullptr;
+		for (const blend::Info &mode : blend::kModes) {
+			if (!group || std::strcmp(group, mode.group) != 0) {
+				if (group) {
+					blend_->insertSeparator(blend_->count());
+				}
+				group = mode.group;
+			}
+			blend_->addItem(QString::fromUtf8(mode.label), QString::fromUtf8(mode.key));
 		}
-		blend_->setToolTip("Blend mode of the channel in the mix scene");
+		blend_->setToolTip("Blend mode of the channel in the mix scene. Basic modes are OBS's own; the others "
+				   "are drawn by the VJ Compositor and show as Normal without this plugin.");
 		transition_ = new QSpinBox;
 		transition_->setRange(-1, 10000);
 		transition_->setSingleStep(100);

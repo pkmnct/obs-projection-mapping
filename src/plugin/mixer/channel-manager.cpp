@@ -1,4 +1,6 @@
 #include "plugin/mixer/channel-manager.hpp"
+#include "core/blend.hpp"
+#include "plugin/mixer/compositor-filter.hpp"
 #include "plugin/module-paths.hpp"
 #include "plugin/tempo/tempo-service.hpp"
 
@@ -34,6 +36,7 @@ constexpr const char *kDistortFilter = "Distort";
 constexpr const char *kKeyFilter = "Chroma Key";
 constexpr const char *kOpacityFilter = "Opacity";
 constexpr const char *kMasterFilter = "Master";
+constexpr const char *kCompositorFilter = "Blend";
 
 constexpr const char *kColorFilterId = "color_filter_v2";
 constexpr const char *kShaderFilterId = "shader_filter";
@@ -786,6 +789,34 @@ void ChannelManager::ensureMaster()
 	obs_data_set_double(full, "opacity", state_.masterLevel);
 	OBSSourceAutoRelease master = ensureFilter(mix, kMasterFilter, kColorFilterId, full, true);
 	placeFilter(mix, master, 0, true);
+
+	// Shader blend modes: innermost, so Master fades the finished mix. It
+	// does nothing (and costs nothing) until a channel uses one.
+	OBSDataAutoRelease none = obs_data_create();
+	OBSSourceAutoRelease compositor = ensureFilter(mix, kCompositorFilter, mixer::kCompositorFilterId, none, true);
+	placeFilter(mix, compositor, 0);
+}
+
+OBSSourceAutoRelease ChannelManager::compositorFilter() const
+{
+	OBSSourceAutoRelease mix = mixSource();
+	return mix ? OBSSourceAutoRelease(obs_source_get_filter_by_name(mix, kCompositorFilter))
+		   : OBSSourceAutoRelease();
+}
+
+std::string ChannelManager::blendOf(int ch) const
+{
+	obs_sceneitem_t *item = mixItem(ch);
+	if (!item) {
+		return "normal";
+	}
+	OBSSourceAutoRelease compositor = compositorFilter();
+	const std::string shader = mixer::compositorBlend(compositor, channelSceneName(ch).c_str());
+	// A mode set on the item itself wins, as in the compositor.
+	if (blend::isShader(shader) && obs_sceneitem_get_blending_mode(item) == OBS_BLEND_NORMAL) {
+		return shader;
+	}
+	return blendName(obs_sceneitem_get_blending_mode(item));
 }
 
 void ChannelManager::applyHiddenChannels()
@@ -1229,7 +1260,7 @@ ChannelControls ChannelManager::controls(int ch) const
 	if (obs_sceneitem_t *item = mixItem(ch)) {
 		c.inMix = true;
 		c.visible = obs_sceneitem_visible(item);
-		c.blend = blendName(obs_sceneitem_get_blending_mode(item));
+		c.blend = blendOf(ch);
 	}
 	return c;
 }
@@ -1460,10 +1491,16 @@ void ChannelManager::setKeySpill(int ch, int value)
 	updateFilter(f, "spill", std::clamp(value, 1, 1000), true);
 }
 
-void ChannelManager::setBlend(int ch, const std::string &blend)
+void ChannelManager::setBlend(int ch, const std::string &mode)
 {
 	if (obs_sceneitem_t *item = mixItem(ch)) {
-		obs_sceneitem_set_blending_mode(item, blendType(blend));
+		// A shader mode lives in the compositor; the scene item stays
+		// Normal, which is also what a collection opened without the
+		// plugin shows. Unknown names (a newer version's) are Normal.
+		const bool shader = blend::isShader(mode);
+		OBSSourceAutoRelease compositor = compositorFilter();
+		mixer::setCompositorBlend(compositor, channelSceneName(ch).c_str(), shader ? mode.c_str() : "");
+		obs_sceneitem_set_blending_mode(item, shader ? OBS_BLEND_NORMAL : blendType(mode));
 		emit controlsChanged();
 	}
 }
@@ -1846,7 +1883,10 @@ std::vector<MasterFilter> ChannelManager::masterFilters() const
 		mix,
 		[](obs_source_t *, obs_source_t *f, void *param) {
 			const char *name = obs_source_get_name(f);
-			if (strcmp(name, kMasterFilter) == 0) {
+			// The master fader is its own control; the compositor is plumbing,
+			// and a checkbox for it would silently turn off every shader blend.
+			if (strcmp(name, kMasterFilter) == 0 ||
+			    strcmp(obs_source_get_unversioned_id(f), mixer::kCompositorFilterId) == 0) {
 				return;
 			}
 			MasterFilter m;
@@ -1991,7 +2031,7 @@ ChannelSnapshot ChannelManager::captureChannel(int ch) const
 	ChannelSnapshot s;
 	s.sourceUuid = state_.channels[(size_t)ch - 1].sourceUuid;
 	if (obs_sceneitem_t *item = mixItem(ch)) {
-		s.blendMode = blendName(obs_sceneitem_get_blending_mode(item));
+		s.blendMode = blendOf(ch);
 		s.visible = obs_sceneitem_visible(item);
 	}
 	OBSSourceAutoRelease color = filter(ch, kColorFilter);
