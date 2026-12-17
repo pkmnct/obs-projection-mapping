@@ -353,10 +353,11 @@ bool Feed::createLineIn()
 		blog(LOG_WARNING, "[projection-mapping] audio: could not create a '%s' for line in", kind);
 		return false;
 	}
-	// Belt and braces: no output track and no monitoring, should it ever
-	// be put where OBS mixes.
+	// Belt and braces: no output track, should it ever be put where OBS
+	// mixes. Monitoring is already off for a new source in OBS 32 and 33
+	// (the call that sets it was renamed in 33 and the old one deprecated,
+	// so it is left alone rather than called).
 	obs_source_set_audio_mixers(source, 0);
-	obs_source_set_monitoring_type(source, OBS_MONITORING_TYPE_NONE);
 	obs_source_add_audio_capture_callback(source, onSourceAudio, this);
 	{
 		std::lock_guard lock(sourceMutex_);
