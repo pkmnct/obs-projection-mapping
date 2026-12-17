@@ -119,8 +119,15 @@ struct Snapshot {
 
 struct MixerSettings {
 	std::string mixScene = "VJ Mix";
+	// obs-shaderfilter shader files, set in the mixer settings. The Windows
+	// defaults are the author's own install; elsewhere there is nothing to guess.
+#ifdef _WIN32
 	std::string gridShader = "D:/OBS Config/Shaders/Repeat Grid.shader";
 	std::string distortShader = "D:/OBS Config/Shaders/Custom VHS.shader";
+#else
+	std::string gridShader;
+	std::string distortShader;
+#endif
 	int channelCount = kHardwareStrips; // channels shown; extra ones are kept
 	int transitionMs = 0;               // default crossfade on swap, 0 = cut
 	int blackoutMs = 500;

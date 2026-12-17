@@ -1546,11 +1546,12 @@ void MixerDock::onStructureChanged()
 	if (!mixer_->shaderFilterAvailable()) {
 		status << "obs-shaderfilter not installed: grid and distort are off";
 	} else {
+		const auto &settings = mixer_->state().settings;
 		if (!mixer_->gridShaderFound()) {
-			status << "grid shader not found";
+			status << (settings.gridShader.empty() ? "grid shader not set" : "grid shader not found");
 		}
 		if (!mixer_->distortShaderFound()) {
-			status << "distort shader not found";
+			status << (settings.distortShader.empty() ? "distort shader not set" : "distort shader not found");
 		}
 	}
 	statusLabel_->setText(status.join("; "));
@@ -1777,9 +1778,12 @@ void MixerDock::refreshControls()
 	if (!shaders) {
 		shaderTip = "Needs the obs-shaderfilter plugin";
 	} else {
+		const auto shown = [](const std::string &path) {
+			return path.empty() ? QString("(not set)") : QString::fromStdString(path);
+		};
 		shaderTip = QString("Shader file not found:\n%1\n%2\n(set the paths in the mixer settings)")
-				    .arg(QString::fromStdString(mixer_->state().settings.gridShader),
-					 QString::fromStdString(mixer_->state().settings.distortShader));
+				    .arg(shown(mixer_->state().settings.gridShader),
+					 shown(mixer_->state().settings.distortShader));
 	}
 	for (MixerLane *lane : lanes_) {
 		lane->refresh(mixer_->controls(lane->channel()), shaderTip);
