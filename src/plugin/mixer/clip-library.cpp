@@ -23,6 +23,10 @@
 #include <algorithm>
 #include <cmath>
 
+#ifdef Q_OS_MACOS
+#include <sys/stat.h>
+#endif
+
 namespace pm {
 
 namespace {
@@ -36,6 +40,35 @@ constexpr int kMaxFiles = 4000;
 QString cleanFolder(const QString &folder)
 {
 	return QDir::cleanPath(QFileInfo(folder).absoluteFilePath());
+}
+
+// Whether two clean folder paths are the same directory. Volumes that ignore
+// case (APFS and NTFS by default) reach one folder by many spellings; listing
+// each would show every clip once per spelling.
+bool sameFolder(const QString &a, const QString &b)
+{
+	if (a == b) {
+		return true;
+	}
+#if defined(Q_OS_MACOS)
+	if (a.compare(b, Qt::CaseInsensitive) != 0) {
+		return false;
+	}
+	// Same letters apart from case: the same folder only if the volume says so
+	// (a case-sensitive volume can hold both).
+	struct stat sa{}, sb{};
+	return ::stat(a.toLocal8Bit().constData(), &sa) == 0 && ::stat(b.toLocal8Bit().constData(), &sb) == 0 &&
+	       sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#elif defined(Q_OS_WIN)
+	return a.compare(b, Qt::CaseInsensitive) == 0;
+#else
+	return false;
+#endif
+}
+
+bool hasFolder(const QStringList &folders, const QString &folder)
+{
+	return std::any_of(folders.begin(), folders.end(), [&](const QString &f) { return sameFolder(f, folder); });
 }
 
 } // namespace
@@ -88,7 +121,7 @@ void ClipLibrary::load()
 	}
 	const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
 	for (const QJsonValue &v : root.value("folders").toArray()) {
-		if (!v.toString().isEmpty() && !folders_.contains(v.toString())) {
+		if (!v.toString().isEmpty() && !hasFolder(folders_, v.toString())) {
 			folders_ << v.toString();
 		}
 	}
@@ -121,7 +154,7 @@ void ClipLibrary::save() const
 void ClipLibrary::addFolder(const QString &folder)
 {
 	const QString clean = cleanFolder(folder);
-	if (clean.isEmpty() || folders_.contains(clean)) {
+	if (clean.isEmpty() || hasFolder(folders_, clean)) {
 		return;
 	}
 	folders_ << clean;
