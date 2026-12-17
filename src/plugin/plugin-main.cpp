@@ -244,10 +244,14 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		pm::onboarding::closeSetupWizard();
 		break;
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
+		pm::onboarding::setupWizardCollectionCleanup();
 		controller->resetForCollectionChange();
 		if (mixer) {
 			mixer->resetForCollectionChange();
 		}
+		break;
+	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
+		pm::onboarding::setupWizardCollectionChanged();
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
 		pm::onboarding::closeSetupWizard();

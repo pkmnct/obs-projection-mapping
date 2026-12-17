@@ -18,6 +18,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QDockWidget>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -180,15 +181,36 @@ public:
 
 	void done(int result) override
 	{
+		// closeSetupWizard can close the wizard while one of the message
+		// boxes below waits: that inner call finishes it, so the outer one
+		// must not finish it again.
+		if (finished_) {
+			return;
+		}
 		if (result == QDialog::Accepted) {
 			QString report;
 			if (!apply(&report)) {
 				QMessageBox::warning(this, "Quick Setup", report);
 				return; // stay open so the choice can change
 			}
-			QMessageBox::information(window_, "Quick Setup", report);
+			// The wizard's child (not the main window's), so that closing
+			// the wizard also closes it.
+			QMessageBox::information(this, "Quick Setup", report);
+			if (finished_) {
+				return;
+			}
 		}
+		finished_ = true;
 		QWizard::done(result);
+	}
+
+	// OBS is closing: dismiss a waiting message box, then cancel.
+	void closeForExit()
+	{
+		for (QMessageBox *box : findChildren<QMessageBox *>()) {
+			box->reject();
+		}
+		close();
 	}
 
 private:
@@ -573,13 +595,72 @@ private:
 	QLineEdit *clipFolder_ = nullptr;
 	QLabel *clipCount_ = nullptr;
 	QCheckBox *demo_ = nullptr;
+	bool finished_ = false;
 };
 
 QPointer<SetupWizard> openWizard;
 // The first run's delayed check, while it waits.
 QPointer<QTimer> pendingFirstRun;
+// The first run's check still has to run (its timer may be cancelled by a
+// collection change, then armed again).
+bool firstRunDue = false;
+QPointer<ChannelManager> firstRunMixer;
+QPointer<QMainWindow> firstRunWindow;
 // Set once OBS starts closing: from then on the wizard never opens.
 bool closing = false;
+
+// Pushes the first-run check back while a close of the main window is under
+// way. If OBS goes on to close, SCRIPTING_SHUTDOWN cancels the check; if the
+// close is refused (a prompt, outputs still stopping), it runs later.
+class CloseWatcher : public QObject {
+public:
+	using QObject::QObject;
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		if (event->type() == QEvent::Close && pendingFirstRun && pendingFirstRun->isActive()) {
+			pendingFirstRun->start();
+		}
+		return QObject::eventFilter(watched, event);
+	}
+};
+
+void runFirstRunCheck()
+{
+	if (closing || !firstRunDue) {
+		return;
+	}
+	firstRunDue = false;
+	ChannelManager *mixer = firstRunMixer;
+	QMainWindow *window = firstRunWindow;
+	blog(LOG_INFO, "[projection-mapping] first-run wizard check: mixer %s, configured %d", mixer ? "ok" : "gone",
+	     mixer ? (int)mixer->configured() : -1);
+	if (mixer && window && !mixer->configured()) {
+		showSetupWizard(mixer, window);
+	}
+}
+
+// The collection's saved mixer state is applied while it loads; the check
+// waits a little past that.
+void armFirstRunCheck()
+{
+	delete pendingFirstRun;
+	if (closing || !firstRunDue || !firstRunWindow) {
+		return;
+	}
+	QMainWindow *window = firstRunWindow;
+	pendingFirstRun = new QTimer(window);
+	pendingFirstRun->setSingleShot(true);
+	pendingFirstRun->setInterval(1500);
+	auto *watcher = new CloseWatcher(pendingFirstRun);
+	window->installEventFilter(watcher);
+	QObject::connect(pendingFirstRun, &QTimer::timeout, window, [] {
+		pendingFirstRun->deleteLater();
+		runFirstRunCheck();
+	});
+	pendingFirstRun->start();
+}
 
 } // namespace
 
@@ -611,27 +692,24 @@ void showSetupWizardOnce(ChannelManager *mixer, QMainWindow *mainWindow)
 	// up by hand does not need the tour.
 	config_set_bool(config, kSection, kShownKey, true);
 	config_save_safe(config, "tmp", nullptr);
-	QPointer<ChannelManager> guard(mixer);
-	QPointer<QMainWindow> window(mainWindow);
-	// The collection's saved mixer state is applied just after loading.
-	// Kept so closeSetupWizard can stop it: OBS runs timers while it closes,
-	// after it has cleared the mixer, which would read as "not set up".
+	firstRunDue = true;
+	firstRunMixer = mixer;
+	firstRunWindow = mainWindow;
+	armFirstRunCheck();
+}
+
+void setupWizardCollectionCleanup()
+{
+	// The mixer state is cleared until the next collection has loaded: a
+	// check now would read it as "not set up".
 	delete pendingFirstRun;
-	pendingFirstRun = new QTimer(mainWindow);
-	pendingFirstRun->setSingleShot(true);
-	pendingFirstRun->setInterval(1500);
-	QObject::connect(pendingFirstRun, &QTimer::timeout, mainWindow, [guard, window] {
-		pendingFirstRun->deleteLater();
-		if (closing) {
-			return;
-		}
-		blog(LOG_INFO, "[projection-mapping] first-run wizard check: mixer %s, configured %d", guard ? "ok" : "gone",
-		     guard ? (int)guard->configured() : -1);
-		if (guard && window && !guard->configured()) {
-			showSetupWizard(guard, window);
-		}
-	});
-	pendingFirstRun->start();
+}
+
+void setupWizardCollectionChanged()
+{
+	if (firstRunDue && !pendingFirstRun) {
+		armFirstRunCheck();
+	}
 }
 
 void closeSetupWizard()
@@ -640,7 +718,7 @@ void closeSetupWizard()
 	delete pendingFirstRun;
 	if (openWizard) {
 		// Rejected: nothing is applied. WA_DeleteOnClose deletes it.
-		openWizard->close();
+		openWizard->closeForExit();
 	}
 }
 

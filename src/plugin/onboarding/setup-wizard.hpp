@@ -22,6 +22,11 @@ void showSetupWizard(ChannelManager *mixer, QMainWindow *mainWindow);
 // this collection. Used up whether the user finishes or cancels.
 void showSetupWizardOnce(ChannelManager *mixer, QMainWindow *mainWindow);
 
+// A scene collection change: the first run's pending check waits until the
+// next collection has loaded, since the mixer state is empty in between.
+void setupWizardCollectionCleanup();
+void setupWizardCollectionChanged();
+
 // OBS is closing: cancels the first run's pending check, closes an open
 // wizard without applying it, and keeps the wizard from opening again.
 void closeSetupWizard();
