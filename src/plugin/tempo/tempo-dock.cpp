@@ -2,7 +2,17 @@
 
 #include "plugin/tempo/tempo-service.hpp"
 
+#include <obs-frontend-api.h>
+#include <util/config-file.h>
+
+#include <QCheckBox>
 #include <QComboBox>
+#include <QContextMenuEvent>
+#include <QDockWidget>
+#include <QMainWindow>
+#include <QMenu>
+#include <QMouseEvent>
+#include <QStatusBar>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -28,9 +38,9 @@ namespace pm::tempo {
 // the beat, so the phase is readable at a glance.
 class BeatIndicator : public QWidget {
 public:
-	explicit BeatIndicator(QWidget *parent = nullptr) : QWidget(parent)
+	explicit BeatIndicator(QWidget *parent = nullptr, int height = 18) : QWidget(parent), height_(height)
 	{
-		setMinimumHeight(18);
+		setMinimumHeight(height_);
 		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 	}
 
@@ -46,7 +56,7 @@ public:
 		update();
 	}
 
-	QSize sizeHint() const override { return {160, 18}; }
+	QSize sizeHint() const override { return {160, height_}; }
 
 protected:
 	void paintEvent(QPaintEvent *) override
@@ -79,6 +89,7 @@ protected:
 	}
 
 private:
+	int height_;
 	int quantum_ = kDefaultQuantum;
 	int beat_ = 0;
 	double phase_ = 0.0;
@@ -88,6 +99,111 @@ private:
 namespace {
 
 constexpr double kDockNudgeBeats = 0.05;
+
+// Whether the status bar shows the tempo: OBS's user config, so it follows
+// the user rather than the scene collection.
+constexpr const char *kConfigSection = "ProjectionMapping";
+constexpr const char *kConfigStatusBar = "TempoInStatusBar";
+
+bool statusBarWanted()
+{
+	config_t *config = obs_frontend_get_user_config();
+	if (!config) {
+		return true;
+	}
+	config_set_default_bool(config, kConfigSection, kConfigStatusBar, true);
+	return config_get_bool(config, kConfigSection, kConfigStatusBar);
+}
+
+void setTempoStatusBarShown(bool shown);
+
+void showTempoDock(QWidget *from)
+{
+	auto *mainWindow = qobject_cast<QMainWindow *>(from ? from->window() : nullptr);
+	auto *dock = mainWindow ? mainWindow->findChild<QDockWidget *>("pm-tempo") : nullptr;
+	if (dock) {
+		dock->show();
+		dock->raise();
+	}
+}
+
+// BPM and the beat boxes, small, for OBS's status bar.
+class TempoStatus : public QWidget {
+public:
+	explicit TempoStatus(QWidget *parent = nullptr) : QWidget(parent)
+	{
+		auto *layout = new QHBoxLayout(this);
+		layout->setContentsMargins(6, 0, 6, 0);
+		layout->setSpacing(6);
+		beats_ = new BeatIndicator(this, 10);
+		beats_->setFixedWidth(64);
+		bpm_ = new QLabel("---.- BPM", this);
+		layout->addWidget(beats_, 0, Qt::AlignVCenter);
+		layout->addWidget(bpm_, 0, Qt::AlignVCenter);
+		setCursor(Qt::PointingHandCursor);
+
+		auto *timer = new QTimer(this);
+		timer->setInterval(33);
+		connect(timer, &QTimer::timeout, this, &TempoStatus::refresh);
+		timer->start();
+	}
+
+protected:
+	void mouseReleaseEvent(QMouseEvent *event) override
+	{
+		if (event->button() == Qt::LeftButton) {
+			showTempoDock(this);
+		}
+	}
+
+	void contextMenuEvent(QContextMenuEvent *event) override
+	{
+		QMenu menu(this);
+		menu.addAction("Show Tempo dock", this, [this] { showTempoDock(this); });
+		menu.addAction("Tempo Settings...", this, [this] { showTempoSettings(this); });
+		menu.addSeparator();
+		menu.addAction("Hide from status bar", this, [] { setTempoStatusBarShown(false); });
+		menu.exec(event->globalPos());
+	}
+
+private:
+	void refresh()
+	{
+		if (!isVisible()) {
+			return;
+		}
+		Service *s = Service::instance();
+		if (!s) {
+			return;
+		}
+		const Snapshot snap = s->snapshot();
+		bpm_->setText(QString::number(snap.bpm, 'f', 1) + " BPM");
+		QString tip = QString("Tempo: ") + sourceLabel(snap.source);
+		if (!snap.playing) {
+			tip += " (stopped)";
+		}
+		tip += ". Click for the Tempo dock.";
+		if (toolTip() != tip) {
+			setToolTip(tip);
+		}
+		beats_->setState(snap.quantum, snap.beatInBar(), snap.beatPhase(), snap.source != Source::Internal);
+	}
+
+	BeatIndicator *beats_;
+	QLabel *bpm_;
+};
+
+QPointer<TempoStatus> statusWidget;
+
+void setTempoStatusBarShown(bool shown)
+{
+	if (config_t *config = obs_frontend_get_user_config()) {
+		config_set_bool(config, kConfigSection, kConfigStatusBar, shown);
+	}
+	if (statusWidget) {
+		statusWidget->setVisible(shown);
+	}
+}
 
 QPushButton *button(const QString &text, const QString &tip)
 {
@@ -338,6 +454,14 @@ void showTempoSettings(QWidget *parent)
 	scroll->setWidgetResizable(true);
 	auto *content = new QWidget;
 	auto *sections = new QVBoxLayout(content);
+	auto *display = new QGroupBox("Display");
+	auto *displayLayout = new QVBoxLayout(display);
+	auto *statusBar = new QCheckBox("Show the tempo in OBS's status bar");
+	statusBar->setToolTip("BPM and the beat of the bar, at the bottom right of the OBS window");
+	statusBar->setChecked(statusBarWanted());
+	QObject::connect(statusBar, &QCheckBox::toggled, statusBar, [](bool on) { setTempoStatusBarShown(on); });
+	displayLayout->addWidget(statusBar);
+	sections->addWidget(display);
 	for (const auto &input : s->inputs()) {
 		auto *box = new QGroupBox(sourceLabel(input->source()));
 		auto *layout = new QVBoxLayout(box);
@@ -361,6 +485,18 @@ void showTempoSettings(QWidget *parent)
 	root->addWidget(buttons);
 	dialog->resize(480, 520);
 	dialog->show();
+}
+
+void addTempoStatusBar(QMainWindow *mainWindow)
+{
+	if (!mainWindow || statusWidget) {
+		return;
+	}
+	statusWidget = new TempoStatus;
+	// Leftmost of the permanent widgets, before OBS's own stream and
+	// recording stats.
+	mainWindow->statusBar()->insertPermanentWidget(0, statusWidget);
+	statusWidget->setVisible(statusBarWanted());
 }
 
 } // namespace pm::tempo
