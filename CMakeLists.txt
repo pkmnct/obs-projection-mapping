@@ -304,8 +304,14 @@ if(WIN32)
   target_sources(obs-projection-mapping PRIVATE src/plugin/monitors-windows.cpp)
   target_compile_definitions(obs-projection-mapping PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 elseif(APPLE)
-  target_sources(obs-projection-mapping PRIVATE src/plugin/monitors-macos.cpp src/plugin/output-window-macos.mm)
-  target_link_libraries(obs-projection-mapping PRIVATE "-framework Cocoa" "-framework ApplicationServices" "-framework CoreFoundation")
+  target_sources(
+    obs-projection-mapping PRIVATE src/plugin/monitors-macos.cpp src/plugin/output-window-macos.mm
+                                   src/plugin/audio/mic-permission-macos.mm
+  )
+  target_link_libraries(
+    obs-projection-mapping PRIVATE "-framework Cocoa" "-framework ApplicationServices" "-framework CoreFoundation"
+                                   "-framework AVFoundation"
+  )
   # OBS loads macOS plugins as bundles, either from
   # ~/Library/Application Support/obs-studio/plugins/<name>.plugin or from
   # inside OBS.app. The data folder lives in Contents/Resources.

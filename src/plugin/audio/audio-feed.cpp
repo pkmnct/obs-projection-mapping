@@ -1,4 +1,5 @@
 #include "plugin/audio/audio-feed.hpp"
+#include "plugin/audio/mic-permission.hpp"
 
 #include <obs-module.h>
 #include <util/platform.h>
@@ -740,6 +741,10 @@ std::string Feed::statusText() const
 		std::lock_guard lock(sourceMutex_);
 		if (!owned_) {
 			return name + ": could not open the device (retrying)";
+		}
+		if (microphoneDenied()) {
+			return name + ": no microphone access. Allow OBS in System Settings > Privacy & Security > "
+				      "Microphone, then pick the input again";
 		}
 	}
 	return name + (hasAudio() ? ": listening" : ": no audio");
